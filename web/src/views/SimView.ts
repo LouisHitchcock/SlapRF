@@ -2174,8 +2174,8 @@ export class SimView extends Component {
       }
       if (descEl) {
         const want = isFPVUSBNet
-          ? "Virtual FPVGate S3 / C5MK AIO timer over USB Net (Windows and Linux). Power the timer on or off, plug in or unplug its USB-C cable, switch between 8-pilot C5 (10-bit) and 1-pilot RX5808, or toggle gate LED/audio race mirroring."
-          : "Virtual FPVGate S3 / C5MK AIO timers (HTTP + SSE /api/rh/* on port 80) over FPVGate Wi-Fi AP (192.168.4.1), router LAN (192.168.1.x), or Ethernet. Power timers on or off, plug in or unplug their network link, switch between 8-pilot C5 (10-bit) and 1-pilot RX5808, or toggle gate LED/audio race mirroring.";
+          ? "Virtual FPVGate S3 / C5MK AIO timer over USB Net (Windows and Linux). Power the timer on or off, plug in or unplug its USB-C cable, switch between 8-pilot C5 (10-bit) and 1-pilot RX5808, or toggle timer LED/audio race mirroring."
+          : "Virtual FPVGate S3 / C5MK AIO timers (HTTP + SSE /api/rh/* on port 80) over FPVGate Wi-Fi AP (192.168.4.1), router LAN (192.168.1.x), or Ethernet. Power timers on or off, plug in or unplug their network link, switch between 8-pilot C5 (10-bit) and 1-pilot RX5808, or toggle timer LED/audio race mirroring.";
         if (descEl.textContent !== want) descEl.textContent = want;
       }
       if (footNoteEl) {
@@ -2262,7 +2262,7 @@ export class SimView extends Component {
                     data-timer-id="${u.timerId}"
                     ${u.mirrorRace ? "checked" : ""}
                   />
-                  <span>Gate LED/Audio</span>
+                  <span>Timer LED/Audio</span>
                 </label>
               </div>
 

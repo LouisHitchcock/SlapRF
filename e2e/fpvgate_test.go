@@ -70,7 +70,7 @@ func TestFPVGateSimulatedMultiDeviceAndRealHTTPSSEHandshake(t *testing.T) {
 		})
 	}
 
-	// 4. Open Network page (#/network) and verify both F1 and F2 show 10-bit C5 · 8 nodes and Gate LED/Audio badges.
+	// 4. Open Network page (#/network) and verify both F1 and F2 show 10-bit C5 · 8 nodes and Timer LED/Audio badges.
 	h.NavigateSidebar("network")
 	h.MustBeVisible(fpvSec, "FPVGate Network section")
 	h.WaitUntil("NetworkView shows both F1 and F2 with 10-bit C5 · 8 nodes", 5*time.Second, func() (bool, error) {

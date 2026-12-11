@@ -40,7 +40,7 @@ Open **Network** in the native SlapRF desktop, Android, or iOS app and select yo
   2. Open **Network** and select **FPVGate (Network)** in **Timing system**.
   3. Click **Discover** to scan `192.168.4.1`, `fpvgate.local`, and your local LAN subnet automatically, or enter the timer IP address and click **Connect**.
   4. Verify the timer card displays `10-bit C5 · 8 nodes` (for [FPVGate C5MK AIO](https://fpvgate.xyz/shop?id=FPVGate+C5MK+AIO)) or `RX5808 · 1 node`, `Synced` microsecond clock offset, and live `0`-`255` RSSI bars (`20 Hz` peak-held stream).
-  5. Optional: Toggle **Gate LED/Audio** on the timer card to mirror SlapRF race starts and stops to the timer's built-in WS2812 LEDs, speaker, and LCD.
+  5. Optional: Toggle **Timer LED/Audio** on the timer card to mirror SlapRF race starts and stops to the timer's built-in WS2812 LEDs, speaker, and LCD.
   {{< /tab >}}
   {{< tab name="FPVGate (USB Net)" >}}
   ### FPVGate (USB Net)

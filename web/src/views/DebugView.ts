@@ -748,15 +748,46 @@ export class DebugView extends Component {
     return isLapRFMode(this.hwMode());
   }
 
+  private activeFPVGateDiag() {
+    if (!this.store || !this.isFPVGateFamilyMode()) return null;
+    const snaps = sharedFPVGateLink.snapshots(this.store);
+    if (snaps.length === 0) return null;
+    if (this.selectedRhTimerId !== null) {
+      const exact = snaps.find((s) => s.timerId === this.selectedRhTimerId);
+      if (exact) return exact;
+    }
+    return snaps.find((s) => s.connected) ?? snaps[0];
+  }
+
+  private hasFPVGateV1ScanSupport(): boolean {
+    const m = this.hwMode();
+    if (m !== "fpvgate" && m !== "fpvgate_usbnet") return false;
+    const snap = this.activeFPVGateDiag();
+    if (!snap) return false;
+    const isC5 = (snap.rawMax ?? 0) >= 1023 || snap.radio === 2 || snap.nodeCount >= 8;
+    if (!isC5) return false;
+    if (Array.isArray(snap.capabilities) && snap.capabilities.some((c) => c.toLowerCase() === "scan")) {
+      return true;
+    }
+    return Boolean((snap.schemaVersion ?? 0) >= 1 || snap.wsConnected || (snap.apiLevel ?? 0) >= 3);
+  }
+
+  private isNode255SpectrumScanMode(): boolean {
+    return this.isRotorHazardUSBMode() || this.hasFPVGateV1ScanSupport();
+  }
+
   private activeSweepHz(): number {
     if (this.isRotorHazardUSBMode()) return 25;
-    if (this.hwMode() === "fpvgate" || this.hwMode() === "fpvgate_usbnet") return 20;
+    if (this.hwMode() === "fpvgate" || this.hwMode() === "fpvgate_usbnet") {
+      const hz = this.activeFPVGateDiag()?.sampleHz;
+      return hz && hz > 0 ? hz : 20;
+    }
     if (this.isRotorHazardMode()) return 10;
     return this.status?.sweepHz ?? 50;
   }
 
   private hasSpectrumScanSupport(): boolean {
-    return this.isSlapRFMode() || this.isRotorHazardUSBMode();
+    return this.isSlapRFMode() || this.isNode255SpectrumScanMode();
   }
 
   private scanYBounds(): {
@@ -769,7 +800,8 @@ export class DebugView extends Component {
     maxFreqMHz: number;
     rssiScale: boolean;
   } {
-    if (this.isRotorHazardUSBMode()) {
+    if (this.isNode255SpectrumScanMode()) {
+      const maxFreq = this.hasFPVGateV1ScanSupport() ? 5917 : 5945;
       return {
         min: 0,
         max: 255,
@@ -777,7 +809,7 @@ export class DebugView extends Component {
         defaultColorMin: 12,
         defaultColorMax: 185,
         unit: "RSSI",
-        maxFreqMHz: 5945,
+        maxFreqMHz: maxFreq,
         rssiScale: true,
       };
     }
@@ -1122,7 +1154,7 @@ export class DebugView extends Component {
         "Connection",
         isFPVUSBNet
           ? `<p>Select an FPVGate S3 / C5MK AIO timer connected over S3 USB-C networking to inspect its HTTP + SSE link, clock sync, and 20 Hz peak-held RSSI telemetry.</p>`
-          : `<p>Select an FPVGate S3 / C5MK AIO timer over Gate Wi-Fi AP (<span class="mono">192.168.4.1</span>), router LAN, or Ethernet to inspect its HTTP + SSE link, clock sync, and 20 Hz peak-held RSSI telemetry.</p>`
+          : `<p>Select an FPVGate S3 / C5MK AIO timer over Timer Wi-Fi AP (<span class="mono">192.168.4.1</span>), router LAN, or Ethernet to inspect its HTTP + SSE link, clock sync, and 20 Hz peak-held RSSI telemetry.</p>`
       );
       setIntro(
         "self-test",
@@ -3983,7 +4015,7 @@ export class DebugView extends Component {
           const step = this.scanStepMHz;
           this.scanning = true;
           this.renderScan();
-          if (this.isRotorHazardUSBMode()) {
+          if (this.isNode255SpectrumScanMode()) {
             await this.runRhUsbScanCommand("once", start, stop, step).catch((err: Error) => {
               this.scanning = false;
               this.renderScan();
@@ -4002,7 +4034,7 @@ export class DebugView extends Component {
         }
         case "scan-live": {
           this.scanToggleAt = Date.now();
-          if (this.isRotorHazardUSBMode()) {
+          if (this.isNode255SpectrumScanMode()) {
             const sb = this.scanYBounds();
             const start = this.scanStartMHz;
             const stop = Math.min(sb.maxFreqMHz, this.scanStopMHz);
@@ -4796,7 +4828,7 @@ export class DebugView extends Component {
         `${snap0.label} connected at ${snap0.endpoint} (${snap0.transport === "sim" ? "Simulated FPVGate server" : "Native HTTP + SSE /api/rh/*"})`
       );
       add(
-        "Gate & radio",
+        "Timer & radio",
         "pass",
         `FPVGate ${snap0.serverVersion || "v1.x"}${snap0.serverHostname ? ` (${snap0.serverHostname})` : ""} · ${nCount} ${nCount === 8 ? "C5 (10-bit)" : "RX5808"} receiver node${nCount === 1 ? "" : "s"}`
       );
@@ -7453,7 +7485,7 @@ export class DebugView extends Component {
 
   private renderScan(): void {
     if (!this.hasSpectrumScanSupport()) return;
-    const isRHUSB = this.isRotorHazardUSBMode();
+    const isRHUSB = this.isNode255SpectrumScanMode();
     const sb = this.scanYBounds();
     const rhSnap = isRHUSB ? this.activeRhSnapshot() : null;
     const on = isRHUSB ? Boolean(rhSnap?.connected) : this.console.connected;
@@ -7717,7 +7749,7 @@ export class DebugView extends Component {
   }
 
   private updateScanFindings(): void {
-    const isRHUSB = this.isRotorHazardUSBMode();
+    const isRHUSB = this.isNode255SpectrumScanMode();
     const s = this.spectrumAcc.latest;
     const rhOn = isRHUSB ? Boolean(this.activeRhSnapshot()?.connected) : false;
     const emg = isRHUSB ? false : Boolean(this.console.connected && this.status?.emergencyMode);

@@ -2167,6 +2167,7 @@ export class ApiClient {
     port?: number;
     nodeCount?: number;
     mirrorRace?: boolean;
+    on?: boolean;
     nodeIndex?: number;
   }): Promise<void> {
     let state: FullStateResponse;

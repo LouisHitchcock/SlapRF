@@ -16,31 +16,34 @@ import (
 	"sync"
 	"time"
 
+	"github.com/coder/websocket"
+
 	"slaprf/internal/domain"
 )
 
 const (
-	DefaultPort           = 80
-	DefaultHTTPTimeout    = 2 * time.Second
-	StreamReadTimeout     = 20 * time.Second
-	ClockPollInterval     = 5 * time.Second
-	ClockStartupInterval  = 200 * time.Millisecond
-	ClockStartupBurst     = 4
-	ClockWindowSize       = 12
-	ReconnectDelay        = 2 * time.Second
-	PassFragmentWindowUs  = 500_000 // 0.5 s multipath fragment filter matching fpvgate-rh-plugin
-	DefaultRX5808MinMHz   = 5645
-	DefaultRX5808MaxMHz   = 5945
-	DefaultC5MinMHz       = 5180
-	DefaultC5MaxMHz       = 5917
-	FPVGateRadioC5        = 2
+	DefaultPort               = 80
+	DefaultHTTPTimeout        = 2 * time.Second
+	StreamReadTimeout         = 20 * time.Second
+	ClockPollInterval         = 5 * time.Second
+	ClockStartupInterval      = 200 * time.Millisecond
+	ClockStartupBurst         = 4
+	ClockWindowSize           = 12
+	ReconnectDelay            = 2 * time.Second
+	PassFragmentWindowUs      = 500_000 // 0.5 s multipath fragment filter matching fpvgate-rh-plugin
+	DefaultRX5808MinMHz       = 5645
+	DefaultRX5808MaxMHz       = 5945
+	DefaultC5MinMHz           = 5180
+	DefaultC5MaxMHz           = 5917
+	FPVGateRadioC5            = 2
 	DefaultUSBNetAddress      = "192.168.7.1"
 	DefaultGateAPAddress      = "192.168.4.1"
 	DefaultEthFallbackAddress = "192.168.8.1"
 	DefaultMDNSHostname       = "fpvgate.local"
 )
 
-// NodeConfig represents the desired RF frequency and 0..255 dual-hysteresis thresholds for one FPVGate slot (0..7).
+// NodeConfig represents the desired RF frequency, 0..255 dual-hysteresis thresholds, and optional
+// pilot identity metadata (`name`, `phonetic`, `color`) for one FPVGate slot (0..7).
 type NodeConfig struct {
 	Enabled      bool
 	Band         domain.Band
@@ -48,9 +51,13 @@ type NodeConfig struct {
 	FrequencyMHz uint16
 	EnterAtLevel uint8
 	ExitAtLevel  uint8
+	Name         string
+	Phonetic     string
+	Color        string
 }
 
-// HeartbeatEvent delivers a 20 Hz peak-held `rhRssi` update in 0..255 scale (with 0.25-unit precision on C5 rawMax=1023 gates).
+// HeartbeatEvent delivers a live RSSI update (`50/100 Hz` `rssiBatch`, `30 Hz` `rssi`, or `20 Hz` `rhRssi`)
+// in 0..255 scale (with 0.25-unit precision on C5 rawMax=1023 gates).
 type HeartbeatEvent struct {
 	NodeCount    int
 	HostTimeUs   uint64
@@ -60,9 +67,9 @@ type HeartbeatEvent struct {
 	FrequencyMHz [domain.MaxPilotSlots]uint16
 }
 
-// PassEvent delivers an accepted `rhPass` mapped onto SlapRF's monotonic clock.
+// PassEvent delivers an accepted `pass` / `rhPass` mapped onto SlapRF's monotonic clock.
 type PassEvent struct {
-	SlotIndex     int // 1-based node slot (node + 1)
+	SlotIndex     int // 1-based node slot (slot + 1)
 	FrequencyMHz  uint16
 	HostTimeUs    uint64
 	PeakRSSI      float32 // 0..255 scale (rawPeak / 4.0 when rawMax == 1023)
@@ -73,6 +80,16 @@ type PassEvent struct {
 // StatusSnapshot exposes live FPVGate device diagnostics to `#/network`, `#/sim`, and `#/debug`.
 type StatusSnapshot struct {
 	Connected       bool                          `json:"connected"`
+	WSConnected     bool                          `json:"wsConnected,omitempty"`
+	SchemaVersion   int                           `json:"schemaVersion,omitempty"`
+	GateID          string                        `json:"gateId,omitempty"`
+	UID             string                        `json:"uid,omitempty"`
+	GateName        string                        `json:"gateName,omitempty"`
+	BootID          int64                         `json:"bootId,omitempty"`
+	SampleHz        int                           `json:"sampleHz,omitempty"`
+	Gain            int                           `json:"gain,omitempty"`
+	Capabilities    []string                      `json:"capabilities,omitempty"`
+	Identifying     bool                          `json:"identifying,omitempty"`
 	FirmwareVersion string                        `json:"firmwareVersion"`
 	Board           string                        `json:"board,omitempty"`
 	Radio           int                           `json:"radio,omitempty"`
@@ -106,10 +123,13 @@ type ClientHooks struct {
 	OnMeta      func(st StatusSnapshot)
 }
 
-// ClientConfig configures an FPVGate S3 HTTP + SSE client.
+// ClientConfig configures an FPVGate S3 / C5MK AIO WebSocket + HTTP + SSE client.
 type ClientConfig struct {
 	BaseURL              string // e.g. "http://192.168.7.1:80" or "http://192.168.4.1"
-	MirrorRace           bool   // Mirror stage/start/stop/clear to `/timer/*` on the gate
+	MirrorRace           bool   // Mirror stage/start/stop/clear to `/api/v1/race/*` or `/timer/*` on the gate
+	EnableV1             *bool  // Optional override for `ExperimentalV1Enabled()` (`SLAPRF_FPVGATE_V1=1`)
+	SampleHz             int    // Desired v1.9.1 `rssiBatch` sample rate (`50` or `100` Hz; defaults to `50` Hz)
+	DisableWebSocket     bool   // Force `/api/v1/events` SSE instead of `/api/v1/ws` (for SSE fallback testing)
 	Transport            http.RoundTripper
 	HTTPTimeout          time.Duration
 	ClockPollInterval    time.Duration
@@ -130,7 +150,7 @@ type rhInfoNode struct {
 	Name      string `json:"name,omitempty"`
 }
 
-// InfoResponse represents the JSON payload returned by `GET /api/rh/info`.
+// InfoResponse represents the JSON payload returned by legacy `GET /api/rh/info` (FPVGate v1.9.0).
 type InfoResponse struct {
 	API     int          `json:"api"`
 	Version string       `json:"version"`
@@ -179,19 +199,47 @@ type rhRssiMessage struct {
 	In           uint8    `json:"in"`
 }
 
-// Client implements FPVGate S3's `/api/rh/*` HTTP + Server-Sent Events hardware interface.
+// Client implements FPVGate's v1.9.1+ Timing API v1 (`/api/v1/ws` WebSocket + `/api/v1/*`)
+// with seamless automatic fallback to v1.9.0 (`/api/rh/*` HTTP + Server-Sent Events).
 type Client struct {
 	cfg        ClientConfig
 	baseURL    string
 	httpClient *http.Client
 	sseClient  *http.Client
 
-	pushMu  sync.Mutex // Serializes POST /api/rh/node & /timer/* calls (protects ESP32-S3 heap)
-	clockMu sync.Mutex // Serializes GET /api/rh/clock samples
+	pushMu    sync.Mutex // Serializes slot tuning & race-control calls
+	clockMu   sync.Mutex // Serializes clock sync samples
+	wsMu      sync.Mutex
+	wsWriteMu sync.Mutex
 
-	mu              sync.Mutex
-	connected       bool
-	everConnected   bool
+	wsConn        *websocket.Conn
+	wsSeq         int64
+	wsPongWaiters map[int64]chan v1PongMessage
+	wsAckWaiters  map[int64]chan v1AckMessage
+
+	mu               sync.Mutex
+	connected        bool
+	wsConnected      bool
+	everConnected    bool
+	everWSConnected  bool
+	protocolVersion  int // 1 = v1.9.1+ (`/api/v1/*`), 0 = v1.9.0 (`/api/rh/*`)
+	schemaVersion    int
+	gateID           string
+	uid              string
+	gateName         string
+	bootID           int64
+	hasBootID        bool
+	lastPassSeq      int64
+	hasLastPassSeq   bool
+	lastRssiSeq      int64
+	hasLastRssiSeq   bool
+	sampleHz         int
+	maxSampleHz      int
+	maxRssiHz        int
+	gain             int
+	capabilities     []string
+	identifyingUntil time.Time
+
 	firmwareVersion string
 	board           string
 	radio           int
@@ -210,23 +258,32 @@ type Client struct {
 	lastPassGateUs [domain.MaxPilotSlots]int64
 	hasLastPass    [domain.MaxPilotSlots]bool
 
-	hasDesired    bool
-	desiredArmed  bool
-	appliedArmed  int // -1 unknown, 0 stopped, 1 armed
-	desiredNodes  [domain.MaxPilotSlots]NodeConfig
-	appliedFreqs  [domain.MaxPilotSlots]int // -1 unknown
-	appliedEnter  [domain.MaxPilotSlots]int // -1 unknown
-	appliedExit   [domain.MaxPilotSlots]int // -1 unknown
-	reportedFreqs [domain.MaxPilotSlots]uint16
-	reportedEnter [domain.MaxPilotSlots]uint8
-	reportedExit  [domain.MaxPilotSlots]uint8
-	freqErrors    [domain.MaxPilotSlots]string
+	hasDesired       bool
+	desiredArmed     bool
+	appliedArmed     int // -1 unknown, 0 stopped, 1 armed
+	desiredGain      *int
+	appliedGain      int // -1 unknown
+	desiredNodes     [domain.MaxPilotSlots]NodeConfig
+	appliedSlotsV1   [domain.MaxPilotSlots]v1SlotWriteEntry
+	appliedSlotValid [domain.MaxPilotSlots]bool
+	appliedFreqs     [domain.MaxPilotSlots]int // -1 unknown
+	appliedEnter     [domain.MaxPilotSlots]int // -1 unknown
+	appliedExit      [domain.MaxPilotSlots]int // -1 unknown
+	reportedFreqs    [domain.MaxPilotSlots]uint16
+	reportedEnter    [domain.MaxPilotSlots]uint8
+	reportedExit     [domain.MaxPilotSlots]uint8
+	freqErrors       [domain.MaxPilotSlots]string
 
 	slotRSSI       [domain.MaxPilotSlots]float32
 	crossingFlags  [domain.MaxPilotSlots]bool
 	heartbeatsRx   uint64
 	passesRx       uint64
 	passingCounter uint32
+
+	scanLive       bool
+	scanSeq        uint64
+	lastScan       *domain.RHScanPass
+	scanPassWaiter chan domain.RHScanPass
 
 	syncWakeCh chan struct{}
 }
@@ -261,7 +318,7 @@ func NormalizeBaseURL(raw string, defaultPort int) string {
 	return s[:schemeIdx+3] + hostPort
 }
 
-// NewClient constructs a stateful FPVGate S3 HTTP + SSE client.
+// NewClient constructs a stateful FPVGate WebSocket + HTTP + SSE client.
 func NewClient(cfg ClientConfig) *Client {
 	if cfg.HTTPTimeout <= 0 {
 		cfg.HTTPTimeout = DefaultHTTPTimeout
@@ -303,6 +360,7 @@ func NewClient(cfg ClientConfig) *Client {
 		maxMHz:       DefaultC5MaxMHz,
 		mirrorRace:   cfg.MirrorRace,
 		appliedArmed: -1,
+		appliedGain:  -1,
 		syncWakeCh:   make(chan struct{}, 1),
 	}
 	c.resetAppliedLocked()
@@ -311,6 +369,9 @@ func NewClient(cfg ClientConfig) *Client {
 
 func (c *Client) resetAppliedLocked() {
 	c.appliedArmed = -1
+	c.appliedGain = -1
+	c.appliedSlotsV1 = [domain.MaxPilotSlots]v1SlotWriteEntry{}
+	c.appliedSlotValid = [domain.MaxPilotSlots]bool{}
 	for i := 0; i < domain.MaxPilotSlots; i++ {
 		c.appliedFreqs[i] = -1
 		c.appliedEnter[i] = -1
@@ -325,7 +386,7 @@ func (c *Client) nowUs() uint64 {
 	return uint64(time.Now().UnixMicro())
 }
 
-// SetMirrorRace updates whether heat arm/disarm transitions mirror to `/timer/*` on the gate.
+// SetMirrorRace updates whether heat arm/disarm transitions mirror to the gate's race controller.
 func (c *Client) SetMirrorRace(enabled bool) {
 	c.mu.Lock()
 	changed := c.mirrorRace != enabled
@@ -338,7 +399,19 @@ func (c *Client) SetMirrorRace(enabled bool) {
 	}
 }
 
-// SyncNodesAndArm updates desired RF channels, 0..255 Enter/Exit levels, and gate arming state.
+// SetGain updates the desired C5 receiver gain (`0..89` on FPVGate v1.9.1+).
+func (c *Client) SetGain(gain int) {
+	c.mu.Lock()
+	g := gain
+	c.desiredGain = &g
+	connected := c.connected
+	c.mu.Unlock()
+	if connected {
+		c.wakeSyncWorker()
+	}
+}
+
+// SyncNodesAndArm updates desired RF channels, 0..255 Enter/Exit levels, pilot metadata, and gate arming state.
 func (c *Client) SyncNodesAndArm(nodes [domain.MaxPilotSlots]NodeConfig, armed bool) {
 	c.mu.Lock()
 	c.hasDesired = true
@@ -377,8 +450,31 @@ func (c *Client) snapshotLocked() StatusSnapshot {
 		// Worst-case symmetric clock uncertainty is half the minimum RTT (`rtt_ms / 2`).
 		syncMs = math.Round(float64(minRtt)/200.0) / 10.0
 	}
+	var lastScanCopy *domain.RHScanPass
+	if c.lastScan != nil {
+		cp := *c.lastScan
+		if cp.Values != nil {
+			cp.Values = append([]float32(nil), cp.Values...)
+		}
+		lastScanCopy = &cp
+	}
+	identifying := !c.identifyingUntil.IsZero() && time.Now().Before(c.identifyingUntil)
+	var capsCopy []string
+	if len(c.capabilities) > 0 {
+		capsCopy = append([]string(nil), c.capabilities...)
+	}
 	return StatusSnapshot{
 		Connected:       c.connected,
+		WSConnected:     c.wsConnected,
+		SchemaVersion:   c.schemaVersion,
+		GateID:          c.gateID,
+		UID:             c.uid,
+		GateName:        c.gateName,
+		BootID:          c.bootID,
+		SampleHz:        c.sampleHz,
+		Gain:            c.gain,
+		Capabilities:    capsCopy,
+		Identifying:     identifying,
 		FirmwareVersion: c.firmwareVersion,
 		Board:           c.board,
 		Radio:           c.radio,
@@ -399,20 +495,61 @@ func (c *Client) snapshotLocked() StatusSnapshot {
 		NodeExitLevels:  c.reportedExit,
 		NodeFreqsMHz:    c.reportedFreqs,
 		FreqErrors:      c.freqErrors,
+		ScanLive:        c.scanLive,
+		LastScan:        lastScanCopy,
 	}
 }
 
-// TriggerTestPass invokes `POST /api/rh/testPass?node=n` (0-based node index) on the connected gate.
+// TriggerTestPass invokes `POST /api/v1/passes/test` (v1.9.1+) or `POST /api/rh/testPass?node=n` (v1.9.0)
+// on the connected gate (0-based slot/node index).
 func (c *Client) TriggerTestPass(ctx context.Context, nodeIdx int) error {
 	if c.baseURL == "" {
 		return errors.New("missing FPVGate address")
 	}
 	c.mu.Lock()
 	nc := c.nodeCount
+	protoVer := c.protocolVersion
+	enter := c.reportedEnter[0]
+	if nodeIdx >= 0 && nodeIdx < domain.MaxPilotSlots {
+		enter = c.reportedEnter[nodeIdx]
+		if c.hasDesired && c.desiredNodes[nodeIdx].EnterAtLevel > 0 {
+			enter = c.desiredNodes[nodeIdx].EnterAtLevel
+		}
+	}
 	c.mu.Unlock()
 	if nodeIdx < 0 || nodeIdx >= nc {
-		return fmt.Errorf("invalid FPVGate node %d (gate has %d node(s))", nodeIdx+1, nc)
+		return fmt.Errorf("invalid FPVGate node %d (timer has %d node(s))", nodeIdx+1, nc)
 	}
+
+	if protoVer >= 1 {
+		peak := int(enter) + 32
+		if peak < 120 {
+			peak = 180
+		}
+		if peak > 250 {
+			peak = 250
+		}
+		raw, _ := json.Marshal(map[string]any{
+			"slot": nodeIdx,
+			"peak": peak,
+		})
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/v1/passes/test", bytes.NewReader(raw))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := c.httpClient.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return fmt.Errorf("FPVGate /api/v1/passes/test returned HTTP %d", resp.StatusCode)
+		}
+		return nil
+	}
+
 	u := fmt.Sprintf("%s/api/rh/testPass?node=%d", c.baseURL, nodeIdx)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, nil)
 	if err != nil {
@@ -430,8 +567,9 @@ func (c *Client) TriggerTestPass(ctx context.Context, nodeIdx int) error {
 	return nil
 }
 
-// Run maintains the `/api/rh/info` + `/api/rh/clock` + `/api/rh/events` SSE lifecycle until `ctx` is cancelled.
-// If `firstReady` is non-nil, it is invoked at most once when the initial SSE stream connects or fails.
+// Run maintains the FPVGate v1.9.1+ (`/api/v1/ws` WebSocket or `/api/v1/events` SSE) or v1.9.0 (`/api/rh/*` SSE)
+// connection lifecycle until `ctx` is cancelled.
+// If `firstReady` is non-nil, it is invoked at most once when the initial stream connects or fails.
 func (c *Client) Run(ctx context.Context, firstReady func(error)) error {
 	var once sync.Once
 	report := func(err error) {
@@ -482,6 +620,9 @@ func (c *Client) setConnected(connected bool) {
 	changed := c.connected != connected
 	c.connected = connected
 	if !connected {
+		c.wsConnected = false
+		c.scanLive = false
+		c.identifyingUntil = time.Time{}
 		c.slotRSSI = [domain.MaxPilotSlots]float32{}
 		c.crossingFlags = [domain.MaxPilotSlots]bool{}
 		c.resetAppliedLocked()
@@ -516,6 +657,10 @@ func (c *Client) fetchInfo(ctx context.Context) (InfoResponse, error) {
 
 func (c *Client) applyInfo(info InfoResponse) {
 	c.mu.Lock()
+	c.protocolVersion = 0
+	c.schemaVersion = 0
+	c.wsConnected = false
+	c.sampleHz = 20
 	nc := len(info.Nodes)
 	if nc <= 0 {
 		if info.Radio == FPVGateRadioC5 {
@@ -589,6 +734,22 @@ func (c *Client) sampleClock(ctx context.Context) error {
 }
 
 func (c *Client) sampleClockLocked(ctx context.Context) error {
+	c.mu.Lock()
+	protoVer := c.protocolVersion
+	c.mu.Unlock()
+
+	if protoVer >= 1 {
+		c.wsMu.Lock()
+		wsConn := c.wsConn
+		c.wsMu.Unlock()
+		if wsConn != nil {
+			if err := c.sampleV1ClockWS(ctx, wsConn); err == nil {
+				return nil
+			}
+		}
+		return c.sampleV1ClockHTTP(ctx)
+	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/rh/clock", nil)
 	if err != nil {
 		return err
@@ -608,48 +769,7 @@ func (c *Client) sampleClockLocked(ctx context.Context) error {
 	if decErr != nil {
 		return decErr
 	}
-
-	var rttUs uint64
-	midHostUs := t0
-	if t1 >= t0 {
-		rttUs = t1 - t0
-		midHostUs = t0 + rttUs/2
-	}
-	offsetUs := int64(midHostUs) - clk.Us
-
-	c.mu.Lock()
-	if c.hasLastClock && clk.Us < c.lastGateClock {
-		// Gate rebooted its esp_timer_get_time() clock; discard prior samples and fragment state.
-		c.clockSamples = c.clockSamples[:0]
-		c.hasLastPass = [domain.MaxPilotSlots]bool{}
-	}
-	c.lastGateClock = clk.Us
-	c.hasLastClock = true
-	if len(c.clockSamples) >= ClockWindowSize {
-		copy(c.clockSamples, c.clockSamples[1:])
-		c.clockSamples = c.clockSamples[:ClockWindowSize-1]
-	}
-	c.clockSamples = append(c.clockSamples, clockSample{
-		rttUs:    rttUs,
-		offsetUs: offsetUs,
-	})
-	best := c.clockSamples[0]
-	for _, s := range c.clockSamples[1:] {
-		if s.rttUs < best.rttUs {
-			best = s
-		}
-	}
-	c.clockOffsetUs = best.offsetUs
-	wasSynced := c.clockSynced
-	c.clockSynced = true
-	snap := c.snapshotLocked()
-	conn := c.connected
-	metaCb := c.cfg.Hooks.OnMeta
-	c.mu.Unlock()
-
-	if !wasSynced && conn && metaCb != nil {
-		metaCb(snap)
-	}
+	c.recordClockMeasurement(t0, t1, clk.Us, 0)
 	return nil
 }
 
@@ -704,8 +824,13 @@ func (c *Client) pushPendingChanges(ctx context.Context) {
 	defer c.pushMu.Unlock()
 
 	c.mu.Lock()
-	if !c.connected || !c.hasDesired {
+	if !c.connected || !c.hasDesired || c.scanLive {
 		c.mu.Unlock()
+		return
+	}
+	if c.protocolVersion >= 1 {
+		c.mu.Unlock()
+		c.pushPendingChangesV1(ctx)
 		return
 	}
 	nc := c.nodeCount
@@ -732,7 +857,7 @@ func (c *Client) pushPendingChanges(ctx context.Context) {
 				targetFreq = want.FrequencyMHz
 			} else {
 				c.mu.Lock()
-				errMsg := fmt.Sprintf("Node %d: %d MHz outside gate range (%d-%d MHz)", i+1, want.FrequencyMHz, minMHz, maxMHz)
+				errMsg := fmt.Sprintf("Node %d: %d MHz outside timer range (%d-%d MHz)", i+1, want.FrequencyMHz, minMHz, maxMHz)
 				if c.freqErrors[i] != errMsg {
 					c.freqErrors[i] = errMsg
 					metaChanged = true
@@ -781,7 +906,7 @@ func (c *Client) pushPendingChanges(ctx context.Context) {
 			c.appliedFreqs[i] = int(targetFreq)
 			c.reportedFreqs[i] = stored.Frequency
 			if targetFreq > 0 && stored.Frequency != targetFreq {
-				c.freqErrors[i] = fmt.Sprintf("Node %d: requested %d MHz, gate stored %d MHz", i+1, targetFreq, stored.Frequency)
+				c.freqErrors[i] = fmt.Sprintf("Node %d: requested %d MHz, timer stored %d MHz", i+1, targetFreq, stored.Frequency)
 			} else if targetFreq > 0 {
 				c.freqErrors[i] = ""
 			}
@@ -870,6 +995,17 @@ func (c *Client) postTimerActionLocked(ctx context.Context, path string) error {
 }
 
 func (c *Client) connectAndStreamOnce(ctx context.Context, reportFirst func(error)) error {
+	// 1. Auto-negotiate FPVGate v1.9.1+ Timing API v1 (`GET /api/v1/info`) when feature-flagged on.
+	if c.isV1Allowed() {
+		if v1Info, ok, v1Err := c.fetchV1Info(ctx); ok {
+			sameBoot := c.applyV1Info(v1Info)
+			return c.connectAndStreamV1(ctx, v1Info, sameBoot, reportFirst)
+		} else if v1Err != nil && ctx.Err() != nil {
+			return v1Err
+		}
+	}
+
+	// 2. FPVGate v1.9.0 `/api/rh/*` HTTP + SSE.
 	info, err := c.fetchInfo(ctx)
 	if err != nil {
 		return err
@@ -907,7 +1043,16 @@ func (c *Client) connectAndStreamOnce(ctx context.Context, reportFirst func(erro
 	c.wakeSyncWorker()
 	reportFirst(nil)
 
-	// Watchdog: FPVGate sends `rhRssi` 10-20x/sec; if silent > StreamReadTimeout, reconnect.
+	return c.readSSEStream(streamCtx, streamCancel, resp.Body, c.handleSSEEvent)
+}
+
+func (c *Client) readSSEStream(
+	streamCtx context.Context,
+	streamCancel context.CancelFunc,
+	body io.Reader,
+	onEvent func(event, rawData string),
+) error {
+	// Watchdog: FPVGate emits RSSI 10-30x/sec; if silent > StreamReadTimeout, reconnect.
 	lastActivityCh := make(chan struct{}, 1)
 	touch := func() {
 		select {
@@ -937,7 +1082,7 @@ func (c *Client) connectAndStreamOnce(ctx context.Context, reportFirst func(erro
 		}
 	}()
 
-	reader := bufio.NewReaderSize(resp.Body, 2048)
+	reader := bufio.NewReaderSize(body, 4096)
 	var curEvent string
 	var curData []string
 
@@ -948,7 +1093,7 @@ func (c *Client) connectAndStreamOnce(ctx context.Context, reportFirst func(erro
 			trimmed := strings.TrimRight(line, "\r\n")
 			if trimmed == "" {
 				if curEvent != "" && len(curData) > 0 {
-					c.handleSSEEvent(curEvent, strings.Join(curData, "\n"))
+					onEvent(curEvent, strings.Join(curData, "\n"))
 				}
 				curEvent = ""
 				curData = curData[:0]
@@ -960,7 +1105,7 @@ func (c *Client) connectAndStreamOnce(ctx context.Context, reportFirst func(erro
 		}
 		if readErr != nil {
 			if len(curData) > 0 && curEvent != "" {
-				c.handleSSEEvent(curEvent, strings.Join(curData, "\n"))
+				onEvent(curEvent, strings.Join(curData, "\n"))
 			}
 			return readErr
 		}
@@ -979,6 +1124,9 @@ func (c *Client) handleSSEEvent(event, rawData string) {
 		if json.Unmarshal([]byte(rawData), &msg) == nil {
 			c.handleRssi(msg)
 		}
+	default:
+		// Allow `FeedSSEEvent` to dispatch v1 event frames (`rssiBatch`, `pass`, `enter`, `exit`, `rssi`, `slot`) too.
+		c.handleV1TypedFrame(event, []byte(rawData))
 	}
 }
 
@@ -1078,7 +1226,7 @@ func (c *Client) handleRssi(msg rhRssiMessage) {
 
 		sampleHostUs := msgHostUs
 		if hasGateUs && useRaw && len(msg.PeakAge) >= 2*(i+1) {
-			avgAgeUs := ( int64(msg.PeakAge[2*i]) + int64(msg.PeakAge[2*i+1]) ) / 2
+			avgAgeUs := (int64(msg.PeakAge[2*i]) + int64(msg.PeakAge[2*i+1])) / 2
 			if avgAgeUs >= 0 && avgAgeUs <= 5_000_000 {
 				sampleHostUs = c.mapGateTimeUsLocked(msgGateUs - avgAgeUs)
 			}
@@ -1104,9 +1252,29 @@ func (c *Client) handleRssi(msg rhRssiMessage) {
 	}
 }
 
-// ConnectDirect performs synchronous `/api/rh/info` discovery and `/api/rh/clock` synchronization
+// ConnectDirect performs synchronous `/api/v1/info` (or `/api/rh/info` fallback) discovery and clock synchronization
 // against `Transport` (used by deterministic in-memory simulation / WASM stepping without background goroutines).
 func (c *Client) ConnectDirect(ctx context.Context) error {
+	if c.isV1Allowed() {
+		if v1Info, ok, _ := c.fetchV1Info(ctx); ok {
+			c.applyV1Info(v1Info)
+			c.mu.Lock()
+			if c.radio == FPVGateRadioC5 {
+				c.sampleHz = DefaultV1SampleHz
+			} else {
+				c.sampleHz = 30
+			}
+			c.mu.Unlock()
+			if err := c.resyncClock(ctx); err != nil {
+				c.setConnected(false)
+				return err
+			}
+			c.setConnected(true)
+			c.pushPendingChanges(ctx)
+			return nil
+		}
+	}
+
 	info, err := c.fetchInfo(ctx)
 	if err != nil {
 		c.setConnected(false)
@@ -1127,17 +1295,17 @@ func (c *Client) DisconnectDirect() {
 	c.setConnected(false)
 }
 
-// PollClockDirect runs one synchronous `GET /api/rh/clock` sample.
+// PollClockDirect runs one synchronous clock sample (`/api/v1/clock` or `/api/rh/clock`).
 func (c *Client) PollClockDirect(ctx context.Context) error {
 	return c.sampleClock(ctx)
 }
 
-// SyncDirect synchronously flushes any pending `SyncNodesAndArm` changes via `POST /api/rh/node` and `/timer/*`.
+// SyncDirect synchronously flushes any pending `SyncNodesAndArm` changes.
 func (c *Client) SyncDirect(ctx context.Context) {
 	c.pushPendingChanges(ctx)
 }
 
-// FeedSSEEvent feeds one raw Server-Sent Event (`"rhPass"` or `"rhRssi"`) into the client parser.
+// FeedSSEEvent feeds one raw Server-Sent Event (`"rhPass"`, `"rhRssi"`, or v1 event type) into the client parser.
 func (c *Client) FeedSSEEvent(event, rawData string) {
 	c.handleSSEEvent(event, rawData)
 }

@@ -39,7 +39,7 @@ type simFPVGateUnitState struct {
 
 // SimFPVGateActionRequest mutates simulated FPVGate timing devices in Simulation Mode.
 type SimFPVGateActionRequest struct {
-	Action     string `json:"action"` // "toggle-power" | "connect" | "toggle-connect" | "connect-host" | "connect-port" | "disconnect" | "update" | "add" | "delete" | "reset" | "test-pass"
+	Action     string `json:"action"` // "toggle-power" | "connect" | "toggle-connect" | "connect-host" | "connect-port" | "disconnect" | "update" | "add" | "delete" | "reset" | "test-pass" | "identify"
 	TimerID    uint8  `json:"timerId,omitempty"`
 	Label      string `json:"label,omitempty"`
 	Transport  string `json:"transport,omitempty"`
@@ -49,6 +49,7 @@ type SimFPVGateActionRequest struct {
 	Port       int    `json:"port,omitempty"`
 	NodeCount  int    `json:"nodeCount,omitempty"` // 1 (RX5808) or 8 (ESP32-C5)
 	MirrorRace *bool  `json:"mirrorRace,omitempty"`
+	IdentifyOn *bool  `json:"on,omitempty"`
 	NodeIndex  int    `json:"nodeIndex,omitempty"` // 0-based for "test-pass"
 }
 
@@ -211,19 +212,28 @@ func (u *simFPVGateUnitState) initProtocolObjectsLocked() {
 		return
 	}
 
-	// Network HTTP + SSE (`FPVGateC5MKAIO` 8-pilot C5 or `FPVGateSolo` 1-pilot RX5808)
+	// Network WebSocket + HTTP + SSE (`FPVGateC5MKAIO` 8-pilot C5 or `FPVGateSolo` 1-pilot RX5808)
 	radio := fpvgate.FPVGateRadioC5
 	if u.NodeCount == 1 {
 		radio = 1
 	}
 	u.Radio = radio
+	v1On := fpvgate.ExperimentalV1Enabled()
+	defC5Fw := "1.9.0-Multi-Alpha-6"
+	defSoloFw := "1.9.0-Solo"
+	defAPI := 2
+	if v1On {
+		defC5Fw = "1.9.1"
+		defSoloFw = "1.9.1-Solo"
+		defAPI = 3
+	}
 	if radio == fpvgate.FPVGateRadioC5 {
 		u.RawMax = 1023
 		if u.Board == "" {
 			u.Board = "FPVGateC5MKAIO"
 		}
 		if u.FirmwareVersion == "" {
-			u.FirmwareVersion = "1.9.0-Multi-Alpha-6"
+			u.FirmwareVersion = defC5Fw
 		}
 	} else {
 		u.RawMax = 0
@@ -231,10 +241,12 @@ func (u *simFPVGateUnitState) initProtocolObjectsLocked() {
 			u.Board = "FPVGateSolo"
 		}
 		if u.FirmwareVersion == "" {
-			u.FirmwareVersion = "1.9.0-Solo"
+			u.FirmwareVersion = defSoloFw
 		}
 	}
-	u.APILevel = 2
+	if u.APILevel == 0 {
+		u.APILevel = defAPI
+	}
 	if u.Port <= 0 {
 		u.Port = fpvgate.DefaultPort
 	}
@@ -324,7 +336,15 @@ func (u *simFPVGateUnitState) syncLinkStateLocked(nowUs uint64) {
 	}
 }
 
+func defaultSimFPVGateVersionMeta() (apiLevel, schemaVer int, fw string) {
+	if fpvgate.ExperimentalV1Enabled() {
+		return 3, 1, "1.9.1"
+	}
+	return 2, 0, "1.9.0-Multi-Alpha-6"
+}
+
 func defaultSimFPVGateUnits() []*simFPVGateUnitState {
+	apiLvl, schemaVer, fw := defaultSimFPVGateVersionMeta()
 	baseRSSI := [domain.MaxPilotSlots]float32{24, 25, 23, 26, 24, 25, 22, 24}
 	units := []*simFPVGateUnitState{
 		{
@@ -337,9 +357,10 @@ func defaultSimFPVGateUnits() []*simFPVGateUnitState {
 				NodeCount:       8,
 				Radio:           fpvgate.FPVGateRadioC5,
 				RawMax:          1023,
-				APILevel:        2,
+				APILevel:        apiLvl,
+				SchemaVersion:   schemaVer,
 				Board:           "FPVGateC5MKAIO",
-				FirmwareVersion: "1.9.0-Multi-Alpha-6",
+				FirmwareVersion: fw,
 				MirrorRace:      true,
 				Color:           domain.DefaultGateColors[0],
 				PoweredOn:       true,
@@ -359,9 +380,10 @@ func defaultSimFPVGateUnits() []*simFPVGateUnitState {
 				NodeCount:       8,
 				Radio:           fpvgate.FPVGateRadioC5,
 				RawMax:          1023,
-				APILevel:        2,
+				APILevel:        apiLvl,
+				SchemaVersion:   schemaVer,
 				Board:           "FPVGateC5MKAIO",
-				FirmwareVersion: "1.9.0-Multi-Alpha-6",
+				FirmwareVersion: fw,
 				MirrorRace:      false,
 				Color:           domain.DefaultGateColors[1],
 				PoweredOn:       true,
@@ -381,6 +403,7 @@ func defaultSimFPVGateUnits() []*simFPVGateUnitState {
 }
 
 func defaultSimFPVGateUSBNetUnits() []*simFPVGateUnitState {
+	apiLvl, schemaVer, fw := defaultSimFPVGateVersionMeta()
 	baseRSSI := [domain.MaxPilotSlots]float32{24, 25, 23, 26, 24, 25, 22, 24}
 	units := []*simFPVGateUnitState{
 		{
@@ -393,9 +416,10 @@ func defaultSimFPVGateUSBNetUnits() []*simFPVGateUnitState {
 				NodeCount:       8,
 				Radio:           fpvgate.FPVGateRadioC5,
 				RawMax:          1023,
-				APILevel:        2,
+				APILevel:        apiLvl,
+				SchemaVersion:   schemaVer,
 				Board:           "FPVGateC5MKAIO",
-				FirmwareVersion: "1.9.0-Multi-Alpha-6",
+				FirmwareVersion: fw,
 				MirrorRace:      true,
 				Color:           domain.DefaultGateColors[0],
 				PoweredOn:       true,
@@ -533,6 +557,20 @@ func (s *TrackSimulator) snapshotFPVGateUnitsLocked(gateByTimer map[uint8]string
 			cp.NodeExitLevels = st.NodeExitLevels
 			cp.NodeFreqsMHz = st.NodeFreqsMHz
 			cp.FreqErrors = st.FreqErrors
+			cp.SchemaVersion = st.SchemaVersion
+			cp.WSConnected = st.WSConnected || st.SchemaVersion >= 1
+			cp.GateID = st.GateID
+			cp.UID = st.UID
+			cp.GateName = st.GateName
+			cp.SampleHz = st.SampleHz
+			cp.Gain = st.Gain
+			cp.Capabilities = st.Capabilities
+			if st.APILevel > 0 {
+				cp.APILevel = st.APILevel
+			}
+			if st.LastScan != nil && cp.LastScan == nil {
+				cp.LastScan = st.LastScan
+			}
 			if st.FirmwareVersion != "" {
 				cp.FirmwareVersion = st.FirmwareVersion
 			}
@@ -989,6 +1027,25 @@ func (s *TrackSimulator) ApplyFPVGateAction(req SimFPVGateActionRequest) ([]doma
 		}
 		return s.Snapshot().FPVGateUnits, nil
 
+	case "identify":
+		idx := findIdx(req.TimerID)
+		if idx < 0 {
+			s.mu.Unlock()
+			return nil, tracker.ErrInvalidTimerID
+		}
+		u := s.fpvgateUnits[idx]
+		if !u.PoweredOn || !u.Connected {
+			s.mu.Unlock()
+			return nil, fmt.Errorf("simulated FPVGate timer %s is not connected", u.Label)
+		}
+		on := true
+		if req.IdentifyOn != nil {
+			on = *req.IdentifyOn
+		}
+		u.Identifying = on
+		s.mu.Unlock()
+		return s.Snapshot().FPVGateUnits, nil
+
 	default:
 		s.mu.Unlock()
 		return nil, fmt.Errorf("unknown FPVGate sim action %q", req.Action)
@@ -1061,6 +1118,9 @@ func (s *TrackSimulator) SyncFPVGateNodesNow() {
 						FrequencyMHz: specs[i].FrequencyMHz,
 						EnterAtLevel: specs[i].EnterAtLevel,
 						ExitAtLevel:  specs[i].ExitAtLevel,
+						Name:         specs[i].Name,
+						Phonetic:     specs[i].Phonetic,
+						Color:        specs[i].Color,
 					}
 				}
 			}
@@ -1216,19 +1276,58 @@ func (s *TrackSimulator) stepFPVGateLocked(
 						FrequencyMHz: specs[i].FrequencyMHz,
 						EnterAtLevel: specs[i].EnterAtLevel,
 						ExitAtLevel:  specs[i].ExitAtLevel,
+						Name:         specs[i].Name,
+						Phonetic:     specs[i].Phonetic,
+						Color:        specs[i].Color,
 					}
 				}
 				u.client.SyncNodesAndArm(cfg, isArmed)
 				u.client.SyncDirect(context.Background())
 			}
-			u.clockSyncTicks++
-			// Poll `/api/rh/clock` every 250 ticks (5.0 s at 50 Hz) so the 15 s firmware keepalive never expires!
-			if u.clockSyncTicks == 1 || u.clockSyncTicks%250 == 0 {
-				_ = u.client.PollClockDirect(context.Background())
-			}
-			u.gate.StepPhysics(raw1023, emitHeartbeat)
-			for _, f := range u.gate.DrainPendingFrames() {
-				u.client.FeedSSEEvent(f.Event, f.Data)
+			if u.ScanLive && u.gate != nil {
+				scanTick := !s.prewarming && s.seqCounter%15 == 0
+				if scanTick {
+					emList := s.buildRHUSBSweepEmittersLocked(pilots, gatePosMeters)
+					u.gate.SetSweepEmitter(func(freqMHz uint16) uint8 {
+						val := 22.0
+						f := float64(freqMHz)
+						for _, em := range emList {
+							df := (f - em.freqMHz) / em.halfWidthMHz
+							contrib := em.aboveFloor * math.Exp(-0.5*df*df)
+							if 22.0+contrib > val {
+								val = 22.0 + contrib
+							}
+						}
+						if val > 248 {
+							val = 248
+						}
+						return uint8(math.Round(val))
+					})
+					start := 5180
+					stop := 5917
+					step := 5
+					if u.LastScan != nil && u.LastScan.Step > 0 {
+						start = u.LastScan.Start
+						stop = u.LastScan.Stop
+						step = u.LastScan.Step
+					}
+					if pass, err := u.gate.SynthesizeScanPass(start, stop, step, true); err == nil {
+						if u.LastScan != nil {
+							pass.Seq = u.LastScan.Seq + 1
+						}
+						u.LastScan = &pass
+					}
+				}
+			} else {
+				u.clockSyncTicks++
+				// Poll clock every 250 ticks (5.0 s at 50 Hz) so the 15 s firmware keepalive never expires!
+				if u.clockSyncTicks == 1 || u.clockSyncTicks%250 == 0 {
+					_ = u.client.PollClockDirect(context.Background())
+				}
+				u.gate.StepPhysics(raw1023, emitHeartbeat)
+				for _, f := range u.gate.DrainPendingFrames() {
+					u.client.FeedSSEEvent(f.Event, f.Data)
+				}
 			}
 		}
 
@@ -1245,34 +1344,34 @@ func (s *TrackSimulator) stepFPVGateLocked(
 	return heartbeats, crossings
 }
 
-func (s *TrackSimulator) findConnectedFPVGateUSBUnitLocked(timerID uint8) (*simFPVGateUnitState, error) {
+func (s *TrackSimulator) findConnectedFPVGateScanUnitLocked(timerID uint8) (*simFPVGateUnitState, error) {
 	s.ensureFPVGateUnitsForModeLocked(s.engine.TimingHardwareMode())
 	if timerID > 0 {
 		for _, u := range s.fpvgateUnits {
-			if u.TimerID == timerID && u.isUSB() {
+			if u.TimerID == timerID {
 				if !u.PoweredOn || !u.Connected {
-					return nil, fmt.Errorf("simulated FPVGate USB device %s is offline", u.Label)
+					return nil, fmt.Errorf("simulated FPVGate device %s is offline", u.Label)
 				}
 				return u, nil
 			}
 		}
 	}
 	for _, u := range s.fpvgateUnits {
-		if u.isUSB() && u.PoweredOn && u.Connected {
+		if u.PoweredOn && u.Connected {
 			return u, nil
 		}
 	}
-	return nil, errors.New("no connected simulated FPVGate USB device")
+	return nil, errors.New("no connected simulated FPVGate device")
 }
 
-// RunFPVGateUSBScanOnce performs one synchronous 0..255 RSSI spectrum sweep on a simulated FPVGate USB device.
+// RunFPVGateUSBScanOnce performs one synchronous 0..255 RSSI spectrum sweep on a simulated FPVGate USB or v1.9.1 C5 network device.
 func (s *TrackSimulator) RunFPVGateUSBScanOnce(timerID uint8, startMHz, stopMHz, stepMHz int) (domain.RHScanPass, error) {
 	pilots, gates, _, _, _ := s.engine.StateSnapshot()
 	nowUs := s.engine.NowUs()
 	isArmed := s.engine.IsRaceArmed()
 
 	s.mu.Lock()
-	u, err := s.findConnectedFPVGateUSBUnitLocked(timerID)
+	u, err := s.findConnectedFPVGateScanUnitLocked(timerID)
 	if err != nil {
 		s.mu.Unlock()
 		return domain.RHScanPass{}, err
@@ -1284,11 +1383,54 @@ func (s *TrackSimulator) RunFPVGateUSBScanOnce(timerID uint8, startMHz, stopMHz,
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	u, err = s.findConnectedFPVGateUSBUnitLocked(targetTid)
+	u, err = s.findConnectedFPVGateScanUnitLocked(targetTid)
 	if err != nil {
 		return domain.RHScanPass{}, err
 	}
 	u.syncLinkStateLocked(nowUs)
+
+	gatePosMeters := 0.0
+	if len(gates) > 0 && s.trackLengthMeters > 0 {
+		sectorLen := s.trackLengthMeters / float64(len(gates))
+		for idx := range gates {
+			if gates[idx].AssignedTimerID == u.TimerID {
+				gatePosMeters = float64(idx) * sectorLen
+				break
+			}
+		}
+	}
+	emList := s.buildRHUSBSweepEmittersLocked(pilots, gatePosMeters)
+
+	if !u.isUSB() {
+		if u.gate == nil {
+			return domain.RHScanPass{}, errors.New("simulated FPVGate timer is not initialized")
+		}
+		u.gate.SetSweepEmitter(func(freqMHz uint16) uint8 {
+			val := 22.0
+			f := float64(freqMHz)
+			for _, em := range emList {
+				df := (f - em.freqMHz) / em.halfWidthMHz
+				contrib := em.aboveFloor * math.Exp(-0.5*df*df)
+				if 22.0+contrib > val {
+					val = 22.0 + contrib
+				}
+			}
+			if val > 248 {
+				val = 248
+			}
+			return uint8(math.Round(val))
+		})
+		pass, sErr := u.gate.SynthesizeScanPass(startMHz, stopMHz, stepMHz, false)
+		if sErr != nil {
+			return domain.RHScanPass{}, sErr
+		}
+		if u.LastScan != nil {
+			pass.Seq = u.LastScan.Seq + 1
+		}
+		u.LastScan = &pass
+		return pass, nil
+	}
+
 	if u.usbSess == nil {
 		return domain.RHScanPass{}, errors.New("simulated FPVGate USB serial session is not attached")
 	}
@@ -1305,18 +1447,7 @@ func (s *TrackSimulator) RunFPVGateUSBScanOnce(timerID uint8, startMHz, stopMHz,
 		}
 	}
 	u.usbClient.SyncNodesAndArm(cfg, isArmed)
-
-	gatePosMeters := 0.0
-	if len(gates) > 0 && s.trackLengthMeters > 0 {
-		sectorLen := s.trackLengthMeters / float64(len(gates))
-		for idx := range gates {
-			if gates[idx].AssignedTimerID == u.TimerID {
-				gatePosMeters = float64(idx) * sectorLen
-				break
-			}
-		}
-	}
-	u.sweepEmitters = s.buildRHUSBSweepEmittersLocked(pilots, gatePosMeters)
+	u.sweepEmitters = emList
 
 	resCh := make(chan struct {
 		pass domain.RHScanPass
@@ -1337,24 +1468,67 @@ func (s *TrackSimulator) RunFPVGateUSBScanOnce(timerID uint8, startMHz, stopMHz,
 	return res.pass, res.err
 }
 
-// SetFPVGateUSBScanLive toggles continuous background spectrum scanning on a simulated FPVGate USB device.
+// SetFPVGateUSBScanLive toggles continuous background spectrum scanning on a simulated FPVGate USB or v1.9.1 C5 network device.
 func (s *TrackSimulator) SetFPVGateUSBScanLive(timerID uint8, active bool, startMHz, stopMHz, stepMHz int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !active && timerID == 0 {
 		for _, u := range s.fpvgateUnits {
+			u.ScanLive = false
 			if u.isUSB() && u.usbClient != nil {
 				u.usbClient.SetScanLive(false, startMHz, stopMHz, stepMHz)
 			}
 		}
 		return nil
 	}
-	u, err := s.findConnectedFPVGateUSBUnitLocked(timerID)
+	u, err := s.findConnectedFPVGateScanUnitLocked(timerID)
 	if err != nil {
 		if !active {
 			return nil
 		}
 		return err
+	}
+	if !u.isUSB() {
+		if active && u.NodeCount <= 1 {
+			return errors.New("spectrum scan requires an 8-node ESP32-C5 FPVGate receiver")
+		}
+		u.ScanLive = active
+		if active && u.gate != nil {
+			pilots, gates, _, _, _ := s.engine.StateSnapshot()
+			gatePosMeters := 0.0
+			if len(gates) > 0 && s.trackLengthMeters > 0 {
+				sectorLen := s.trackLengthMeters / float64(len(gates))
+				for idx := range gates {
+					if gates[idx].AssignedTimerID == u.TimerID {
+						gatePosMeters = float64(idx) * sectorLen
+						break
+					}
+				}
+			}
+			emList := s.buildRHUSBSweepEmittersLocked(pilots, gatePosMeters)
+			u.gate.SetSweepEmitter(func(freqMHz uint16) uint8 {
+				val := 22.0
+				f := float64(freqMHz)
+				for _, em := range emList {
+					df := (f - em.freqMHz) / em.halfWidthMHz
+					contrib := em.aboveFloor * math.Exp(-0.5*df*df)
+					if 22.0+contrib > val {
+						val = 22.0 + contrib
+					}
+				}
+				if val > 248 {
+					val = 248
+				}
+				return uint8(math.Round(val))
+			})
+			if pass, sErr := u.gate.SynthesizeScanPass(startMHz, stopMHz, stepMHz, true); sErr == nil {
+				if u.LastScan != nil {
+					pass.Seq = u.LastScan.Seq + 1
+				}
+				u.LastScan = &pass
+			}
+		}
+		return nil
 	}
 	u.usbClient.SetScanLive(active, startMHz, stopMHz, stepMHz)
 	if active && u.usbSess != nil {

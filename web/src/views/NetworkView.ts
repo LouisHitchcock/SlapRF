@@ -1735,6 +1735,18 @@ export class NetworkView extends Component {
         }
         break;
       }
+      case "fpvgate-identify": {
+        const timerId = Number(t.dataset.timerId);
+        const wantOn = t.dataset.identifying !== "1";
+        if (Number.isFinite(timerId)) {
+          await sharedFPVGateLink.identifyDevice(this.store, this.api, timerId, wantOn).catch((err) => {
+            this.fpvgateError = err instanceof Error ? err.message : String(err);
+          });
+          this.lastFpvgateTimersStructSig = "";
+          this.renderAll();
+        }
+        break;
+      }
     }
   }
 
@@ -2714,7 +2726,7 @@ export class NetworkView extends Component {
                      class="btn net-conn-btn"
                      data-action="fpvgate-scan-lan"
                      ${lock.busy || !canUseExternal ? "disabled" : ""}
-                     title="Discover FPVGate S3 timers on Gate Wi-Fi AP (192.168.4.1) or LAN"
+                     title="Discover FPVGate S3 timers on Timer Wi-Fi AP (192.168.4.1) or LAN"
                    >
                      ${icons.target(14)}
                      <span>Discover</span>
@@ -2976,7 +2988,7 @@ export class NetworkView extends Component {
                 <strong class="debug-net-inspector-kpi-val mono" data-laprf-kpi="voltage">—</strong>
               </div>
               <div class="debug-net-inspector-kpi">
-                <span class="debug-net-inspector-kpi-label">Gate state</span>
+                <span class="debug-net-inspector-kpi-label">Timer state</span>
                 <strong class="debug-net-inspector-kpi-val" data-laprf-kpi="gate-state">—</strong>
               </div>
               <div class="debug-net-inspector-kpi">
@@ -3072,7 +3084,7 @@ export class NetworkView extends Component {
                     <strong class="debug-net-inspector-kpi-val mono" data-laprf-kpi="voltage">${voltText}</strong>
                   </div>
                   <div class="debug-net-inspector-kpi">
-                    <span class="debug-net-inspector-kpi-label">Gate state</span>
+                    <span class="debug-net-inspector-kpi-label">Timer state</span>
                     <strong class="debug-net-inspector-kpi-val" data-laprf-kpi="gate-state">${gateText}</strong>
                   </div>
                   <div class="debug-net-inspector-kpi">
@@ -3503,7 +3515,7 @@ export class NetworkView extends Component {
                 <strong class="debug-net-inspector-kpi-val">—</strong>
               </div>
               <div class="debug-net-inspector-kpi">
-                <span class="debug-net-inspector-kpi-label">Gate state</span>
+                <span class="debug-net-inspector-kpi-label">Timer state</span>
                 <strong class="debug-net-inspector-kpi-val" data-rh-kpi="gate-state">—</strong>
               </div>
               <div class="debug-net-inspector-kpi">
@@ -3627,7 +3639,7 @@ export class NetworkView extends Component {
                     <strong class="debug-net-inspector-kpi-val">${esc(serverText)}</strong>
                   </div>
                   <div class="debug-net-inspector-kpi">
-                    <span class="debug-net-inspector-kpi-label">Gate state</span>
+                    <span class="debug-net-inspector-kpi-label">Timer state</span>
                     <strong class="debug-net-inspector-kpi-val" data-rh-kpi="gate-state">${gateText}</strong>
                   </div>
                   <div class="debug-net-inspector-kpi">
@@ -3790,7 +3802,7 @@ export class NetworkView extends Component {
                 <strong class="debug-net-inspector-kpi-val mono">—</strong>
               </div>
               <div class="debug-net-inspector-kpi">
-                <span class="debug-net-inspector-kpi-label">Gate state</span>
+                <span class="debug-net-inspector-kpi-label">Timer state</span>
                 <strong class="debug-net-inspector-kpi-val" data-rh-kpi="gate-state">—</strong>
               </div>
               <div class="debug-net-inspector-kpi">
@@ -3899,7 +3911,7 @@ export class NetworkView extends Component {
                     <strong class="debug-net-inspector-kpi-val mono">${esc(protoText)}</strong>
                   </div>
                   <div class="debug-net-inspector-kpi">
-                    <span class="debug-net-inspector-kpi-label">Gate state</span>
+                    <span class="debug-net-inspector-kpi-label">Timer state</span>
                     <strong class="debug-net-inspector-kpi-val" data-rh-kpi="gate-state">${gateText}</strong>
                   </div>
                   <div class="debug-net-inspector-kpi">
@@ -3938,8 +3950,8 @@ export class NetworkView extends Component {
       timersIntro.dataset.introMode = introKey;
       timersIntro.classList.remove("has-intro-collapse");
       timersIntro.innerHTML = isUSBNet
-        ? `<h2>FPVGate USB Net timer</h2><p>Live 10-bit C5 / RX5808 receiver RSSI readings (0-255 scale), dual Enter/Exit hysteresis thresholds, gate arming state, and microsecond clock sync over S3 USB-C.</p>`
-        : `<h2>FPVGate Network timers</h2><p>Live 10-bit C5 / RX5808 receiver RSSI readings (0-255 scale), dual Enter/Exit hysteresis thresholds, gate arming state, and microsecond clock sync over Wi-Fi or Ethernet.</p>`;
+        ? `<h2>FPVGate USB Net timer</h2><p>Live 10-bit C5 / RX5808 receiver RSSI readings (0-255 scale), dual Enter/Exit hysteresis thresholds, timer arming state, and microsecond clock sync over S3 USB-C.</p>`
+        : `<h2>FPVGate Network timers</h2><p>Live 10-bit C5 / RX5808 receiver RSSI readings (0-255 scale), dual Enter/Exit hysteresis thresholds, timer arming state, and microsecond clock sync over Wi-Fi or Ethernet.</p>`;
       scanSettingsIntroCollapse(timersIntro);
     }
 
@@ -3973,7 +3985,7 @@ export class NetworkView extends Component {
               data-field="fpvgate-host"
               placeholder="192.168.4.1"
               aria-label="FPVGate Host IP"
-              title="FPVGate S3 IP or hostname (192.168.4.1 Gate Wi-Fi AP, fpvgate.local, or router LAN IP)"
+              title="FPVGate S3 IP or hostname (192.168.4.1 Timer Wi-Fi AP, fpvgate.local, or router LAN IP)"
               ${disAttr}
             />
           </div>
@@ -4011,6 +4023,10 @@ export class NetworkView extends Component {
         ver: s.firmwareVersion,
         board: s.board,
         rawMax: s.rawMax,
+        schemaVer: s.schemaVersion ?? 0,
+        wsConn: Boolean(s.wsConnected),
+        sampleHz: s.sampleHz ?? 0,
+        identifying: Boolean(s.identifying),
         mirror: s.mirrorRace,
         nodes: s.nodeCount,
         freqs: s.nodeFreqsMhz ?? [],
@@ -4105,7 +4121,7 @@ export class NetworkView extends Component {
                 <strong class="debug-net-inspector-kpi-val">-</strong>
               </div>
               <div class="debug-net-inspector-kpi">
-                <span class="debug-net-inspector-kpi-label">Gate state</span>
+                <span class="debug-net-inspector-kpi-label">Timer state</span>
                 <strong class="debug-net-inspector-kpi-val" data-fpvgate-kpi="gate-state">-</strong>
               </div>
               <div class="debug-net-inspector-kpi">
@@ -4145,6 +4161,25 @@ export class NetworkView extends Component {
             const rxBadge = isC5
               ? `<span class="badge badge-good">10-bit C5 · ${nodeCount} nodes</span>`
               : `<span class="badge">RX5808 · 1 node</span>`;
+            const isV1 = Boolean((snap.schemaVersion ?? 0) >= 1 || snap.wsConnected || (snap.apiLevel ?? 0) >= 3);
+            const wsBadge = snap.wsConnected
+              ? `<span class="badge badge-good" title="FPVGate Timing API v1 WebSocket (/api/v1/ws)">WS v1${snap.sampleHz ? ` · ${snap.sampleHz} Hz` : ""}</span>`
+              : isV1
+                ? `<span class="badge" title="FPVGate Timing API v1 (/api/v1/*)">API v1${snap.sampleHz ? ` · ${snap.sampleHz} Hz` : ""}</span>`
+                : "";
+            const canIdentify =
+              isV1 ||
+              (Array.isArray(snap.capabilities) && snap.capabilities.some((c) => c.toLowerCase() === "identify"));
+            const identifyBtn = canIdentify
+              ? `<button
+                      type="button"
+                      class="btn btn-ghost btn-xs ${snap.identifying ? "btn-armed" : ""}"
+                      data-action="fpvgate-identify"
+                      data-timer-id="${snap.timerId}"
+                      data-identifying="${snap.identifying ? "1" : "0"}"
+                      title="Pulse this FPVGate timer's LEDs and chirp its buzzer for 15 seconds"
+                    >${snap.identifying ? "Identifying…" : "Identify"}</button>`
+              : "";
             const fwClean = (snap.firmwareVersion ?? "").replace(/^v/i, "");
             const boardText = !snap.connected
               ? "-"
@@ -4205,6 +4240,7 @@ export class NetworkView extends Component {
                   </span>
                   <div class="net-device-head-badges">
                     ${rxBadge}
+                    ${wsBadge}
                     <button
                       type="button"
                       class="btn btn-ghost btn-xs"
@@ -4212,13 +4248,14 @@ export class NetworkView extends Component {
                       data-timer-id="${snap.timerId}"
                       data-mirror="${snap.mirrorRace ? "1" : "0"}"
                       title="Mirror SlapRF race start/stop to this FPVGate S3's built-in LEDs, speaker, and LCD"
-                    >${snap.mirrorRace ? "Gate LED/Audio: On" : "Gate LED/Audio: Off"}</button>
+                    >${snap.mirrorRace ? "Timer LED/Audio: On" : "Timer LED/Audio: Off"}</button>
+                    ${identifyBtn}
                     <button
                       type="button"
                       class="btn btn-ghost btn-xs"
                       data-action="fpvgate-test-pass"
                       data-timer-id="${snap.timerId}"
-                      title="Send a test pass on Node 1 (/api/rh/testPass)"
+                      title="${isV1 ? "Send a synthetic pass on Slot 1 (/api/v1/passes/test)" : "Send a test pass on Node 1 (/api/rh/testPass)"}"
                     >Test pass</button>
                   </div>
                   <div class="net-device-head-btn">
@@ -4234,7 +4271,7 @@ export class NetworkView extends Component {
                     <strong class="debug-net-inspector-kpi-val">${esc(boardText)}</strong>
                   </div>
                   <div class="debug-net-inspector-kpi">
-                    <span class="debug-net-inspector-kpi-label">Gate state</span>
+                    <span class="debug-net-inspector-kpi-label">Timer state</span>
                     <strong class="debug-net-inspector-kpi-val" data-fpvgate-kpi="gate-state">${gateText}</strong>
                   </div>
                   <div class="debug-net-inspector-kpi">
@@ -4378,7 +4415,7 @@ export class NetworkView extends Component {
                 <strong class="debug-net-inspector-kpi-val mono">-</strong>
               </div>
               <div class="debug-net-inspector-kpi">
-                <span class="debug-net-inspector-kpi-label">Gate state</span>
+                <span class="debug-net-inspector-kpi-label">Timer state</span>
                 <strong class="debug-net-inspector-kpi-val" data-fpvgate-kpi="gate-state">-</strong>
               </div>
               <div class="debug-net-inspector-kpi">
@@ -4485,7 +4522,7 @@ export class NetworkView extends Component {
                     <strong class="debug-net-inspector-kpi-val mono">${esc(protoText)}</strong>
                   </div>
                   <div class="debug-net-inspector-kpi">
-                    <span class="debug-net-inspector-kpi-label">Gate state</span>
+                    <span class="debug-net-inspector-kpi-label">Timer state</span>
                     <strong class="debug-net-inspector-kpi-val" data-fpvgate-kpi="gate-state">${gateText}</strong>
                   </div>
                   <div class="debug-net-inspector-kpi">

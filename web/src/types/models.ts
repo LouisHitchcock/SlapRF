@@ -392,6 +392,15 @@ export interface SimFPVGateUnit {
   portName?: string;
   baudRate?: number;
   apiLevel?: number;
+  schemaVersion?: number;
+  wsConnected?: boolean;
+  gateId?: string;
+  uid?: string;
+  gateName?: string;
+  sampleHz?: number;
+  gain?: number;
+  capabilities?: string[];
+  identifying?: boolean;
   host: string;
   port: number;
   nodeCount: number;

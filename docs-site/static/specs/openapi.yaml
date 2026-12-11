@@ -100,7 +100,7 @@ tags:
   - name: FPVGate Hardware
     description: |
       External FPVGate S3 / C5MK AIO network timers (`HTTP` + `SSE` `/api/rh/*` on `:80`) and direct FPVGate C5MK / NodeMode USB serial nodes (`/v1/fpvgate/*`).
-      - **Network & USB Discovery (`network/devices`, `usb/ports`)**: Probe USB-RNDIS (`192.168.7.1`), Gate Wi-Fi AP (`192.168.4.1`), and local LAN subnets for `FPVGate (Network)` timers or enumerate `FPVGate (USB)` binary serial ports (`API 36`).
+      - **Network & USB Discovery (`network/devices`, `usb/ports`)**: Probe USB-RNDIS (`192.168.7.1`), Timer Wi-Fi AP (`192.168.4.1`), and local LAN subnets for `FPVGate (Network)` timers or enumerate `FPVGate (USB)` binary serial ports (`API 36`).
       - **Connections, Scans, Mirroring & Node Sync (`connections`, `:mirrorRace`, `:testPass`, `:scan`, `debug-stream`, `:sync`)**: Connect 8-pilot 10-bit C5 or 1-pilot RX5808 FPVGate timers, mirror race start/stop/clear to gate LEDs and audio, run `5180`-`5945 MHz` spectrum sweeps on USB nodes, and sync node frequencies and Enter/Exit levels.
 
   - name: LapRF 8-Way Emulator

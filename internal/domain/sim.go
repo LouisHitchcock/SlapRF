@@ -151,10 +151,19 @@ type SimRotorHazardUnit struct {
 type SimFPVGateUnit struct {
 	TimerID          uint8                  `json:"timerId"`
 	Label            string                 `json:"label"`
-	Transport        string                 `json:"transport,omitempty"` // "network" | "usb"
+	Transport        string                 `json:"transport,omitempty"` // "network" | "usbnet" | "usb"
 	PortName         string                 `json:"portName,omitempty"`  // e.g. "SIM-FG-USB1"
 	BaudRate         int                    `json:"baudRate,omitempty"`  // e.g. 115200
-	APILevel         int                    `json:"apiLevel,omitempty"`  // 2 (S3 HTTP/SSE) or 36 (C5MK USB)
+	APILevel         int                    `json:"apiLevel,omitempty"`  // 2 (v1.9.0 HTTP/SSE), 3 (v1.9.1 Timing API v1 / WS), or 36 (C5MK USB)
+	SchemaVersion    int                    `json:"schemaVersion,omitempty"`
+	WSConnected      bool                   `json:"wsConnected,omitempty"`
+	GateID           string                 `json:"gateId,omitempty"`
+	UID              string                 `json:"uid,omitempty"`
+	GateName         string                 `json:"gateName,omitempty"`
+	SampleHz         int                    `json:"sampleHz,omitempty"`
+	Gain             int                    `json:"gain,omitempty"`
+	Capabilities     []string               `json:"capabilities,omitempty"`
+	Identifying      bool                   `json:"identifying,omitempty"`
 	Host             string                 `json:"host"`
 	Port             int                    `json:"port"`
 	NodeCount        int                    `json:"nodeCount"`

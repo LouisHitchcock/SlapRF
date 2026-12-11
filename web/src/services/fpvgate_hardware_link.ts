@@ -29,6 +29,12 @@ export interface FPVGateDiscoveredDevice {
   portName?: string;
   baudRate?: number;
   apiLevel?: number;
+  schemaVersion?: number;
+  uid?: string;
+  gateId?: string;
+  gateName?: string;
+  wsPath?: string;
+  capabilities?: string[];
   label?: string;
   timerId?: number;
   nodeCount?: number;
@@ -65,6 +71,16 @@ export interface FPVGateClientDiagSnapshot {
   portName?: string;
   baudRate?: number;
   apiLevel?: number;
+  schemaVersion?: number;
+  wsConnected?: boolean;
+  gateId?: string;
+  uid?: string;
+  gateName?: string;
+  bootId?: number;
+  sampleHz?: number;
+  gain?: number;
+  capabilities?: string[];
+  identifying?: boolean;
   connected: boolean;
   firmwareVersion: string;
   board?: string;
@@ -220,6 +236,15 @@ class FPVGateHardwareLinkService {
             portName: u.portName,
             baudRate: u.baudRate,
             apiLevel: u.apiLevel,
+            schemaVersion: u.schemaVersion,
+            wsConnected: u.wsConnected,
+            gateId: u.gateId,
+            uid: u.uid,
+            gateName: u.gateName,
+            sampleHz: u.sampleHz,
+            gain: u.gain,
+            capabilities: u.capabilities,
+            identifying: Boolean(u.identifying),
             connected: Boolean(u.poweredOn && u.connected),
             firmwareVersion: u.firmwareVersion || "1.9.0-Multi-Alpha-6",
             board: u.board || (isUsb ? "FPVGateC5MK" : "FPVGateC5MKAIO"),
@@ -696,6 +721,33 @@ class FPVGateHardwareLinkService {
       throw new Error(payload.error || `Test pass failed (HTTP ${resp.status})`);
     }
     await api.refresh().catch(() => undefined);
+  }
+
+  public async identifyDevice(
+    store: AppStore,
+    api: ApiClient,
+    timerId: number,
+    on = true
+  ): Promise<void> {
+    if (store.simulatorRunning) {
+      await api.simFPVGateAction({ action: "identify", timerId, on });
+      this.notify();
+      return;
+    }
+    if (!capabilitiesSnapshot().portable) return;
+    const resp = await fetch(
+      resolveBackendUrl(`/v1/fpvgate/connections/${encodeURIComponent(String(timerId))}:identify`),
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ on }),
+      }
+    );
+    if (!resp.ok) {
+      const payload = (await resp.json().catch(() => ({}))) as { error?: string };
+      throw new Error(payload.error || `Identify failed (HTTP ${resp.status})`);
+    }
+    await this.refreshStatus();
   }
 
   public async runUSBScan(

@@ -205,12 +205,12 @@ describe("FPVGate (Network), FPVGate (USB Net) & FPVGate (USB Serial) — Models
     try {
       await flushMicrotasks();
 
-      // SimView renders Simulated FPVGate Network timers with Host:Port, 8 nodes (C5) / 1 node (RX5808), and Gate LED/Audio toggle
+      // SimView renders Simulated FPVGate Network timers with Host:Port, 8 nodes (C5) / 1 node (RX5808), and Timer LED/Audio toggle
       const simTxt = root.querySelector("#sim-fpv")!.textContent ?? "";
       expect(simTxt).toContain("Simulated FPVGate Network timers");
       expect(simTxt).toContain("8 nodes (C5)");
       expect(simTxt).toContain("1 node (RX5808)");
-      expect(simTxt).toContain("Gate LED/Audio");
+      expect(simTxt).toContain("Timer LED/Audio");
 
       const mirrorChk = root.querySelector<HTMLInputElement>(
         '#sim-fpv input[data-field="fpvgate-mirror"][data-timer-id="3"]'
@@ -242,8 +242,8 @@ describe("FPVGate (Network), FPVGate (USB Net) & FPVGate (USB Serial) — Models
       expect(netTxt).toContain("10-bit C5 · 8 nodes");
       expect(netTxt).toContain("RX5808 · 1 node");
       expect(netTxt).toContain("FPVGateC5MKAIO · v1.4.2-c5");
-      expect(netTxt).toContain("Gate LED/Audio: On");
-      expect(netTxt).toContain("Gate LED/Audio: Off");
+      expect(netTxt).toContain("Timer LED/Audio: On");
+      expect(netTxt).toContain("Timer LED/Audio: Off");
 
       // TrackEditor uses 0-255 RSSI Enter / Exit thresholds for FPVGate
       const trkTxt = root.querySelector("#trk-fpv")!.textContent ?? "";
@@ -261,7 +261,7 @@ describe("FPVGate (Network), FPVGate (USB Net) & FPVGate (USB Serial) — Models
       await flushMicrotasks();
       const selfTestTxt = root.querySelector("#dbg-fpv [data-slot='selftest']")!.textContent ?? "";
       expect(selfTestTxt).toContain("HTTP + SSE link");
-      expect(selfTestTxt).toContain("Gate & radio");
+      expect(selfTestTxt).toContain("Timer & radio");
       expect(selfTestTxt).toContain("C5 (10-bit)");
     } finally {
       sb.destroy();

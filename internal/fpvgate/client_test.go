@@ -292,3 +292,305 @@ func TestClient_SingleNodeRX5808AndHTTPProbe(t *testing.T) {
 		t.Fatalf("expected 1-node RX5808 snapshot, got %+v", st)
 	}
 }
+
+func TestClient_V191WebSocket_RssiBatch_Replay_Slots_Identify_Scan_AndUDPDiscovery(t *testing.T) {
+	// Verify v1.9.1 is parked behind `SLAPRF_FPVGATE_V1=1` by default until official FPVGate 1.9.1 release.
+	if ExperimentalV1Enabled() {
+		t.Fatalf("expected ExperimentalV1Enabled() == false by default")
+	}
+	t.Setenv("SLAPRF_FPVGATE_V1", "1")
+	if !ExperimentalV1Enabled() {
+		t.Fatalf("expected SLAPRF_FPVGATE_V1=1 to enable ExperimentalV1Enabled()")
+	}
+
+	var hostNowUs atomic.Uint64
+	hostNowUs.Store(20_000_000) // 20.000000 s on host clock
+
+	gate := NewSimGate(SimGateConfig{
+		FirmwareVersion: "1.9.1",
+		Board:           "WaveshareS3ETH",
+		Radio:           FPVGateRadioC5,
+		GateID:          "E74C09",
+		UID:             "a1b2c3e74c09",
+		GateName:        "Start Arch",
+		BootID:          77,
+		BootOffsetUs:    400_000_000, // Gate clock is +400.000000 s ahead
+		NowUs:           hostNowUs.Load,
+		SweepRSSIFn: func(freqMHz uint16) uint8 {
+			if freqMHz == 5732 {
+				return 212
+			}
+			return 24
+		},
+	})
+	srv := httptest.NewServer(gate)
+	defer srv.Close()
+
+	host, portStr, err := net.SplitHostPort(srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatalf("SplitHostPort: %v", err)
+	}
+	httpPort, _ := strconv.Atoi(portStr)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// 1. Verify UDP `FPVGATE_DISCOVER_V1` discovery + `ProbeInfo` `/api/v1/info`.
+	udpAddr, err := gate.StartUDPResponder(ctx, "127.0.0.1:0", httpPort)
+	if err != nil {
+		t.Fatalf("StartUDPResponder: %v", err)
+	}
+	udpFound := DiscoverUDP(ctx, []string{udpAddr}, 250*time.Millisecond)
+	if len(udpFound) != 1 || udpFound[0].GateID != "E74C09" || udpFound[0].UID != "a1b2c3e74c09" || udpFound[0].Port != httpPort || udpFound[0].WSPath != "/api/v1/ws" {
+		t.Fatalf("unexpected UDP discovery response: %+v", udpFound)
+	}
+	probed, ok := ProbeInfo(ctx, &http.Client{Timeout: time.Second}, host, httpPort)
+	if !ok || probed.SchemaVersion != 1 || probed.Board != "WaveshareS3ETH" || probed.FirmwareVersion != "1.9.1" || probed.RawMax != 1023 {
+		t.Fatalf("unexpected v1.9.1 ProbeInfo: ok=%v dev=%+v", ok, probed)
+	}
+
+	// 2. Connect full-duplex WebSocket client (`/api/v1/ws`) with 100 Hz `rssiBatch`.
+	var mu sync.Mutex
+	var heartbeats []HeartbeatEvent
+	var passes []PassEvent
+
+	c := NewClient(ClientConfig{
+		BaseURL:              srv.URL,
+		MirrorRace:           true,
+		SampleHz:             100,
+		ClockStartupInterval: 10 * time.Millisecond,
+		ClockPollInterval:    120 * time.Millisecond,
+		ReconnectDelay:       25 * time.Millisecond,
+		Hooks: ClientHooks{
+			NowUs: hostNowUs.Load,
+			OnHeartbeat: func(ev HeartbeatEvent) {
+				mu.Lock()
+				heartbeats = append(heartbeats, ev)
+				mu.Unlock()
+			},
+			OnPass: func(ev PassEvent) {
+				mu.Lock()
+				passes = append(passes, ev)
+				mu.Unlock()
+			},
+		},
+	})
+
+	ready := make(chan error, 1)
+	go func() { _ = c.Run(ctx, func(err error) { ready <- err }) }()
+	if err := <-ready; err != nil {
+		t.Fatalf("v1.9.1 WebSocket connect failed: %v", err)
+	}
+
+	st := c.Snapshot()
+	if !st.Connected || !st.WSConnected || st.SchemaVersion != 1 || st.GateID != "E74C09" || st.SampleHz != 100 {
+		t.Fatalf("expected connected v1.9.1 WS snapshot at 100 Hz, got %+v", st)
+	}
+
+	// 3. Push volatile batch `/api/v1/slots` with pilot metadata (>20-byte UTF-8 name truncation, color, gain, and enter<=exit guard).
+	var desired [domain.MaxPilotSlots]NodeConfig
+	desired[0] = NodeConfig{
+		Enabled:      true,
+		FrequencyMHz: 5658,
+		EnterAtLevel: 128,
+		ExitAtLevel:  96,
+		Name:         "CaptainSuperLongCallsign123",
+		Phonetic:     "Captain",
+		Color:        "#ff3366",
+	}
+	desired[1] = NodeConfig{
+		Enabled:      true,
+		FrequencyMHz: 5732,
+		EnterAtLevel: 110,
+		ExitAtLevel:  110, // Equal enter/exit should clamp exit to 109 so `/api/v1/slots` accepts the batch
+		Name:         "Louis",
+		Phonetic:     "Loo-is",
+		Color:        "#00ccff",
+	}
+	c.SetGain(54)
+	c.SyncNodesAndArm(desired, false) // Keep unarmed initially so we can run a C5 spectrum scan first!
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		freqs, enters, exits := gate.NodeStates()
+		_, _, _, gVal := gate.SlotMetadata(0)
+		if freqs[0] == 5658 && enters[0] == 128 && exits[0] == 96 && freqs[1] == 5732 && enters[1] == 110 && exits[1] == 109 && gVal == 54 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	name0, phon0, col0, gain0 := gate.SlotMetadata(0)
+	if len(name0) > 20 || phon0 != "Captain" || col0 != "#FF3366" || gain0 != 54 {
+		t.Fatalf("unexpected slot 0 metadata: name=%q (%dB) phon=%q col=%q gain=%d", name0, len(name0), phon0, col0, gain0)
+	}
+
+	// 4. Test hardware `Identify` cue and C5 `RunScanOnce` (including >160-bin step clamping: 5180..5945 @ 1 MHz -> 5180..5917 @ 5 MHz = 148 bins).
+	if err := c.Identify(ctx, true); err != nil {
+		t.Fatalf("Identify(true) failed: %v", err)
+	}
+	if idOn, idCnt := gate.IdentifyStats(); !idOn || idCnt != 1 || !c.Snapshot().Identifying {
+		t.Fatalf("expected gate identifying=true count=1, got on=%v cnt=%d snap=%v", idOn, idCnt, c.Snapshot().Identifying)
+	}
+	scanPass, err := c.RunScanOnce(ctx, 5180, 5945, 1)
+	if err != nil {
+		t.Fatalf("RunScanOnce failed: %v", err)
+	}
+	if scanPass.Start != 5180 || scanPass.Stop != 5917 || scanPass.Step != 5 || len(scanPass.Values) != 148 {
+		t.Fatalf("expected clamped 5180..5917 @ 5 MHz (148 bins), got start=%d stop=%d step=%d len=%d",
+			scanPass.Start, scanPass.Stop, scanPass.Step, len(scanPass.Values))
+	}
+
+	// 5. Arm race mirroring, stream 2 `rssiBatch` rows + `enter` edge, and trigger `/api/v1/passes/test`.
+	c.SyncNodesAndArm(desired, true)
+	deadline = time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if running, starts, _, _ := gate.MirroredStats(); running && starts == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	hostNowUs.Store(22_000_000)
+	var s1, s2 [domain.MaxPilotSlots]uint16
+	s1[0] = 540 // 135.00 > enter 128 -> emits `enter` edge!
+	s2[0] = 731 // 182.75
+	gate.StepPhysics(s1, false)
+	hostNowUs.Store(22_020_000)
+	gate.StepPhysics(s2, false)
+
+	deadline = time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(heartbeats)
+		mu.Unlock()
+		if n >= 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mu.Lock()
+	if len(heartbeats) < 2 {
+		mu.Unlock()
+		t.Fatalf("expected >=2 rssiBatch heartbeats, got %d", len(heartbeats))
+	}
+	lastHB := heartbeats[len(heartbeats)-1]
+	mu.Unlock()
+	if math.Abs(float64(lastHB.SlotRSSI[0]-182.75)) > 0.001 || !lastHB.CrossingFlag[0] {
+		t.Fatalf("expected rssiBatch 182.75 with CrossingFlag=true from enter edge, got rssi=%.2f cross=%v",
+			lastHB.SlotRSSI[0], lastHB.CrossingFlag[0])
+	}
+
+	hostNowUs.Store(24_000_000)
+	if err := c.TriggerTestPass(ctx, 0); err != nil {
+		t.Fatalf("v1 TriggerTestPass failed: %v", err)
+	}
+	deadline = time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(passes)
+		mu.Unlock()
+		if n == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// 6. Simulate mid-heat Wi-Fi drop (`CloseSubscribers`), emit a pass while offline (same `bootId`),
+	// and verify automatic WebSocket reconnect + `replay` recovers the missed pass without duplicating pass #1!
+	gate.CloseSubscribers()
+	deadline = time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if !c.Snapshot().Connected {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	// Gate clock at host t = 28.500000 s is 428_500_000 us.
+	hostNowUs.Store(28_500_000)
+	gate.EmitPass(1, 428_500_000, 845) // Slot 2 pass while WebSocket is down!
+
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(passes)
+		mu.Unlock()
+		if c.Snapshot().WSConnected && n == 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mu.Lock()
+	if len(passes) != 2 {
+		mu.Unlock()
+		t.Fatalf("expected reconnected WS `replay` to recover missed pass #2 (total 2), got %d", len(passes))
+	}
+	replayed := passes[1]
+	mu.Unlock()
+	if replayed.SlotIndex != 2 || replayed.HostTimeUs != 28_500_000 || math.Abs(float64(replayed.PeakRSSI-211.25)) > 0.001 {
+		t.Fatalf("unexpected replayed pass: %+v", replayed)
+	}
+}
+
+func TestClient_V191SSEFallback(t *testing.T) {
+	t.Setenv("SLAPRF_FPVGATE_V1", "1")
+	var hostNowUs atomic.Uint64
+	hostNowUs.Store(5_000_000)
+
+	gate := NewSimGate(SimGateConfig{
+		FirmwareVersion: "1.9.1",
+		Board:           "FPVGateC5MKAIO",
+		Radio:           FPVGateRadioC5,
+		BootOffsetUs:    100_000_000,
+		NowUs:           hostNowUs.Load,
+	})
+
+	var mu sync.Mutex
+	var passes []PassEvent
+	c := NewClient(ClientConfig{
+		BaseURL:              "http://192.168.4.1",
+		DisableWebSocket:     true,
+		Transport:            gate.RoundTripper(),
+		ClockStartupInterval: 10 * time.Millisecond,
+		ClockPollInterval:    100 * time.Millisecond,
+		Hooks: ClientHooks{
+			NowUs: hostNowUs.Load,
+			OnPass: func(ev PassEvent) {
+				mu.Lock()
+				passes = append(passes, ev)
+				mu.Unlock()
+			},
+		},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	ready := make(chan error, 1)
+	go func() { _ = c.Run(ctx, func(err error) { ready <- err }) }()
+	if err := <-ready; err != nil {
+		t.Fatalf("v1.9.1 SSE fallback connect failed: %v", err)
+	}
+	st := c.Snapshot()
+	if !st.Connected || st.WSConnected || st.SchemaVersion != 1 {
+		t.Fatalf("expected v1.9.1 SSE fallback snapshot (WSConnected=false, SchemaVersion=1), got %+v", st)
+	}
+	hostNowUs.Store(8_000_000)
+	if err := c.TriggerTestPass(ctx, 0); err != nil {
+		t.Fatalf("SSE fallback TriggerTestPass: %v", err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(passes)
+		mu.Unlock()
+		if n == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(passes) != 1 || passes[0].HostTimeUs != 8_000_000 {
+		t.Fatalf("expected 1 SSE fallback pass at 8_000_000 us, got %+v", passes)
+	}
+}

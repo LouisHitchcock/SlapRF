@@ -50,6 +50,16 @@ type FPVGateDiagSnapshot struct {
 	PortName        string                        `json:"portName,omitempty"`
 	BaudRate        int                           `json:"baudRate,omitempty"`
 	APILevel        int                           `json:"apiLevel,omitempty"`
+	SchemaVersion   int                           `json:"schemaVersion,omitempty"`
+	WSConnected     bool                          `json:"wsConnected,omitempty"`
+	GateID          string                        `json:"gateId,omitempty"`
+	UID             string                        `json:"uid,omitempty"`
+	GateName        string                        `json:"gateName,omitempty"`
+	BootID          int64                         `json:"bootId,omitempty"`
+	SampleHz        int                           `json:"sampleHz,omitempty"`
+	Gain            int                           `json:"gain,omitempty"`
+	Capabilities    []string                      `json:"capabilities,omitempty"`
+	Identifying     bool                          `json:"identifying,omitempty"`
 	Connected       bool                          `json:"connected"`
 	FirmwareVersion string                        `json:"firmwareVersion"`
 	Board           string                        `json:"board,omitempty"`
@@ -274,6 +284,9 @@ func (m *fpvgateManager) syncOne(sess *fpvgateManagedSession) {
 				FrequencyMHz: specs[i].FrequencyMHz,
 				EnterAtLevel: specs[i].EnterAtLevel,
 				ExitAtLevel:  specs[i].ExitAtLevel,
+				Name:         specs[i].Name,
+				Phonetic:     specs[i].Phonetic,
+				Color:        specs[i].Color,
 			}
 		}
 		sess.client.SyncNodesAndArm(nodes, armed)
@@ -682,6 +695,16 @@ func (m *fpvgateManager) snapshotOne(sess *fpvgateManagedSession) FPVGateDiagSna
 		Host:            sess.target.Host,
 		Port:            sess.target.Port,
 		APILevel:        st.APILevel,
+		SchemaVersion:   st.SchemaVersion,
+		WSConnected:     st.WSConnected,
+		GateID:          st.GateID,
+		UID:             st.UID,
+		GateName:        st.GateName,
+		BootID:          st.BootID,
+		SampleHz:        st.SampleHz,
+		Gain:            st.Gain,
+		Capabilities:    st.Capabilities,
+		Identifying:     st.Identifying,
 		Connected:       conn && st.Connected,
 		FirmwareVersion: st.FirmwareVersion,
 		Board:           st.Board,
@@ -701,62 +724,90 @@ func (m *fpvgateManager) snapshotOne(sess *fpvgateManagedSession) FPVGateDiagSna
 		NodeFreqsMHz:    st.NodeFreqsMHz,
 		FreqErrors:      st.FreqErrors,
 		LastError:       lastErr,
+		ScanLive:        st.ScanLive,
+		LastScan:        st.LastScan,
 	}
 }
 
-func (m *fpvgateManager) findUSBSession(timerID uint8) (*fpvgateManagedSession, error) {
+func (m *fpvgateManager) Identify(ctx context.Context, timerID uint8, on bool) error {
+	m.mu.RLock()
+	sess := m.sessions[timerID]
+	m.mu.RUnlock()
+	if sess == nil || sess.isUSB() || sess.client == nil {
+		return errors.New("no connected FPVGate network session")
+	}
+	return sess.client.Identify(ctx, on)
+}
+
+func (m *fpvgateManager) findScanSession(timerID uint8) (*fpvgateManagedSession, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if timerID > 0 {
-		if s := m.sessions[timerID]; s != nil && s.isUSB() && s.usbClient != nil {
+		if s := m.sessions[timerID]; s != nil && (s.usbClient != nil || s.client != nil) {
 			return s, nil
 		}
 	}
 	for _, s := range m.sessions {
-		if s.isUSB() && s.usbClient != nil && s.connected {
+		if s.connected && (s.usbClient != nil || s.client != nil) {
 			return s, nil
 		}
 	}
 	for _, s := range m.sessions {
-		if s.isUSB() && s.usbClient != nil {
+		if s.usbClient != nil || s.client != nil {
 			return s, nil
 		}
 	}
-	return nil, errors.New("no FPVGate USB device connected")
+	return nil, errors.New("no FPVGate device connected")
 }
 
 func (m *fpvgateManager) RunScanOnce(ctx context.Context, timerID uint8, startMHz, stopMHz, stepMHz int) (domain.RHScanPass, error) {
-	sess, err := m.findUSBSession(timerID)
+	sess, err := m.findScanSession(timerID)
 	if err != nil {
 		return domain.RHScanPass{}, err
 	}
-	return sess.usbClient.RunScanOnce(ctx, startMHz, stopMHz, stepMHz)
+	if sess.isUSB() && sess.usbClient != nil {
+		return sess.usbClient.RunScanOnce(ctx, startMHz, stopMHz, stepMHz)
+	}
+	if sess.client != nil {
+		return sess.client.RunScanOnce(ctx, startMHz, stopMHz, stepMHz)
+	}
+	return domain.RHScanPass{}, errors.New("no FPVGate scanner available")
 }
 
-func (m *fpvgateManager) SetScanLive(timerID uint8, active bool, startMHz, stopMHz, stepMHz int) error {
+func (m *fpvgateManager) SetScanLive(ctx context.Context, timerID uint8, active bool, startMHz, stopMHz, stepMHz int) error {
 	if !active && timerID == 0 {
 		m.mu.RLock()
 		list := make([]*fpvgateManagedSession, 0, len(m.sessions))
 		for _, s := range m.sessions {
-			if s.isUSB() && s.usbClient != nil {
+			if s.usbClient != nil || s.client != nil {
 				list = append(list, s)
 			}
 		}
 		m.mu.RUnlock()
 		for _, s := range list {
-			s.usbClient.SetScanLive(false, startMHz, stopMHz, stepMHz)
+			if s.isUSB() && s.usbClient != nil {
+				s.usbClient.SetScanLive(false, startMHz, stopMHz, stepMHz)
+			} else if s.client != nil {
+				_ = s.client.SetScanLive(ctx, false, startMHz, stopMHz, stepMHz)
+			}
 			m.syncOne(s)
 		}
 		return nil
 	}
-	sess, err := m.findUSBSession(timerID)
+	sess, err := m.findScanSession(timerID)
 	if err != nil {
 		if !active {
 			return nil
 		}
 		return err
 	}
-	sess.usbClient.SetScanLive(active, startMHz, stopMHz, stepMHz)
+	if sess.isUSB() && sess.usbClient != nil {
+		sess.usbClient.SetScanLive(active, startMHz, stopMHz, stepMHz)
+	} else if sess.client != nil {
+		if err := sess.client.SetScanLive(ctx, active, startMHz, stopMHz, stepMHz); err != nil {
+			return err
+		}
+	}
 	if !active {
 		m.syncOne(sess)
 	}
@@ -963,7 +1014,7 @@ func (s *Server) handleFPVGateSessionAction(w http.ResponseWriter, r *http.Reque
 	timerID := uint8(tid)
 
 	switch action {
-	case "test-pass":
+	case "test-pass", "testPass":
 		var req struct {
 			Node int `json:"node"`
 		}
@@ -977,7 +1028,7 @@ func (s *Server) handleFPVGateSessionAction(w http.ResponseWriter, r *http.Reque
 		s.appLog.Infof("[FPVGate] Triggered test pass on timer=#%d node=%d", timerID, req.Node+1)
 		writeJSONNoStore(w, http.StatusOK, map[string]any{"ok": true})
 
-	case "mirror-race":
+	case "mirror-race", "mirrorRace":
 		var req struct {
 			MirrorRace bool `json:"mirrorRace"`
 		}
@@ -991,6 +1042,20 @@ func (s *Server) handleFPVGateSessionAction(w http.ResponseWriter, r *http.Reque
 		}
 		s.appLog.Infof("[FPVGate] Set mirrorRace=%v on timer=#%d", req.MirrorRace, timerID)
 		writeJSONNoStore(w, http.StatusOK, map[string]any{"ok": true, "mirrorRace": req.MirrorRace})
+
+	case "identify":
+		req := struct {
+			On bool `json:"on"`
+		}{On: true}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+		defer cancel()
+		if err := s.fpvgateMgr.Identify(ctx, timerID, req.On); err != nil {
+			writeJSONNoStore(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+			return
+		}
+		s.appLog.Infof("[FPVGate] Set identify=%v on timer=#%d", req.On, timerID)
+		writeJSONNoStore(w, http.StatusOK, map[string]any{"ok": true, "identifying": req.On})
 
 	case "scan":
 		var req struct {
@@ -1016,7 +1081,9 @@ func (s *Server) handleFPVGateSessionAction(w http.ResponseWriter, r *http.Reque
 			s.appLog.Infof("[FPVGate] Spectrum scan mode=once on timer=#%d (%d..%d MHz)", timerID, req.Start, req.Stop)
 			writeJSONNoStore(w, http.StatusOK, map[string]any{"ok": true, "scan": pass})
 		case "live":
-			if err := s.fpvgateMgr.SetScanLive(timerID, true, req.Start, req.Stop, req.Step); err != nil {
+			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+			defer cancel()
+			if err := s.fpvgateMgr.SetScanLive(ctx, timerID, true, req.Start, req.Stop, req.Step); err != nil {
 				writeJSONNoStore(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 				return
 			}
@@ -1024,7 +1091,9 @@ func (s *Server) handleFPVGateSessionAction(w http.ResponseWriter, r *http.Reque
 			s.appLog.Infof("[FPVGate] Spectrum scan mode=live on timer=#%d (%d..%d MHz)", timerID, req.Start, req.Stop)
 			writeJSONNoStore(w, http.StatusOK, map[string]any{"ok": true, "scanLive": true})
 		case "stop":
-			if err := s.fpvgateMgr.SetScanLive(timerID, false, req.Start, req.Stop, req.Step); err != nil {
+			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+			defer cancel()
+			if err := s.fpvgateMgr.SetScanLive(ctx, timerID, false, req.Start, req.Stop, req.Step); err != nil {
 				writeJSONNoStore(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 				return
 			}

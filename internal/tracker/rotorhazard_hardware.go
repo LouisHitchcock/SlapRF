@@ -9,7 +9,7 @@ import (
 	"slaprf/internal/domain"
 )
 
-// RHNodeHardwareSpec describes one of the RX5808 receiver nodes (0..7) inside a RotorHazard timing device.
+// RHNodeHardwareSpec describes one of the RX5808 / C5 receiver nodes (0..7) inside a RotorHazard or FPVGate timing device.
 type RHNodeHardwareSpec struct {
 	Enabled      bool        `json:"enabled"`
 	Band         domain.Band `json:"band"`
@@ -17,6 +17,9 @@ type RHNodeHardwareSpec struct {
 	FrequencyMHz uint16      `json:"frequencyMhz"`
 	EnterAtLevel uint8       `json:"enterAtLevel"`
 	ExitAtLevel  uint8       `json:"exitAtLevel"`
+	Name         string      `json:"name,omitempty"`
+	Phonetic     string      `json:"phonetic,omitempty"`
+	Color        string      `json:"color,omitempty"`
 }
 
 func normalizeRHTimerLabel(label string, timerID uint8) string {
@@ -295,6 +298,10 @@ func (e *Engine) activeRHNodeSpecsLocked(timerID uint8) [domain.MaxPilotSlots]RH
 		}
 		p := e.pilots[pIdx]
 		en, ex := rhThresholdsFor(boundGate, pIdx, p)
+		phon := strings.TrimSpace(p.PhoneticName)
+		if phon == "" {
+			phon = strings.TrimSpace(p.Callsign)
+		}
 		out[ch] = RHNodeHardwareSpec{
 			Enabled:      true,
 			Band:         p.Band,
@@ -302,6 +309,9 @@ func (e *Engine) activeRHNodeSpecsLocked(timerID uint8) [domain.MaxPilotSlots]RH
 			FrequencyMHz: freqs[ch],
 			EnterAtLevel: uint8(math.Round(float64(en))),
 			ExitAtLevel:  uint8(math.Round(float64(ex))),
+			Name:         strings.TrimSpace(p.Callsign),
+			Phonetic:     phon,
+			Color:        strings.TrimSpace(p.Color),
 		}
 	}
 

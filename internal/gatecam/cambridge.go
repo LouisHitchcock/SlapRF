@@ -385,17 +385,10 @@ func DiscoverCamBridges(ctx context.Context, port int) []CamBridgeDevice {
 
 	targets := collectCamBridgeTargets(port)
 	payload := []byte("DISCOVER?\n")
-	for wave := 0; wave < 2; wave++ {
-		for _, dst := range targets {
-			_, _ = conn.WriteToUDP(payload, &dst)
-		}
-		if wave == 0 {
-			time.Sleep(25 * time.Millisecond)
-		}
-	}
-
 	byEndpoint := make(map[string]CamBridgeDevice)
-	collectReplies := func(wait time.Duration) {
+	rttByEndpoint := make(map[string]time.Duration)
+
+	collectReplies := func(waveStart time.Time, wait time.Duration) {
 		dl := time.Now().Add(wait)
 		if ctxDl, ok := ctx.Deadline(); ok && ctxDl.Before(dl) {
 			dl = ctxDl
@@ -407,6 +400,7 @@ func DiscoverCamBridges(ctx context.Context, port int) []CamBridgeDevice {
 			if rErr != nil {
 				break
 			}
+			rtt := time.Since(waveStart)
 			var dev CamBridgeDevice
 			if json.Unmarshal(buf[:n], &dev) != nil || dev.Type != "cambridge" {
 				continue
@@ -421,14 +415,28 @@ func DiscoverCamBridges(ctx context.Context, port int) []CamBridgeDevice {
 			dev.Port = p
 			dev.Endpoint = ep
 			byEndpoint[ep] = dev
+			if prev, ok := rttByEndpoint[ep]; !ok || rtt < prev {
+				rttByEndpoint[ep] = rtt
+			}
 		}
 	}
 
-	// Wave 1: Fast broadcast + known ARP neighbors (~130 ms)
-	collectReplies(130 * time.Millisecond)
+	// Wave 1: Fast broadcast + known ARP neighbors, reading immediately so sub-ms Gigabit Ethernet wins RTT over Wi-Fi
+	for wave := 0; wave < 2; wave++ {
+		waveStart := time.Now()
+		for _, dst := range targets {
+			_, _ = conn.WriteToUDP(payload, &dst)
+		}
+		wait := 45 * time.Millisecond
+		if wave == 1 {
+			wait = 95 * time.Millisecond
+		}
+		collectReplies(waveStart, wait)
+	}
 
 	// Wave 2: Fallback paced /24 unicast sweep when Wi-Fi AP blocks broadcast or ARP cache is cold (e.g. macOS wake)
 	if len(byEndpoint) == 0 && ctx.Err() == nil {
+		waveStart := time.Now()
 		unicast := collectSubnetUnicastTargets(port)
 		for i, dst := range unicast {
 			_, _ = conn.WriteToUDP(payload, &dst)
@@ -436,7 +444,7 @@ func DiscoverCamBridges(ctx context.Context, port int) []CamBridgeDevice {
 				time.Sleep(3 * time.Millisecond)
 			}
 		}
-		collectReplies(180 * time.Millisecond)
+		collectReplies(waveStart, 180*time.Millisecond)
 	}
 
 	out := make([]CamBridgeDevice, 0, len(byEndpoint))
@@ -444,6 +452,14 @@ func DiscoverCamBridges(ctx context.Context, port int) []CamBridgeDevice {
 		out = append(out, d)
 	}
 	sort.Slice(out, func(i, j int) bool {
+		if out[i].Active != out[j].Active {
+			return out[i].Active
+		}
+		ri := rttByEndpoint[out[i].Endpoint]
+		rj := rttByEndpoint[out[j].Endpoint]
+		if ri != rj {
+			return ri < rj
+		}
 		return out[i].Endpoint < out[j].Endpoint
 	})
 	return out
@@ -990,6 +1006,13 @@ func (p *BridgeCameraProvider) probeClockAndStatus(ep string) {
 		if p.failCount >= 3 {
 			p.remoteStatus.Active = false
 			p.remoteStatus.LastError = fmt.Sprintf("bridge %s unreachable", ep)
+			if strings.TrimSpace(p.cfg.BridgeEndpoint) == "" {
+				// Auto-discovered bridge moved subnets (e.g. home Wi-Fi -> direct field Ethernet); trigger immediate rediscovery.
+				p.endpoint = ""
+				p.clockLocked = false
+				p.samples = nil
+				p.failCount = 0
+			}
 		}
 		p.mu.Unlock()
 		return

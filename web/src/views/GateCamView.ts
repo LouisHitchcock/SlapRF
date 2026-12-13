@@ -1528,7 +1528,7 @@ export class GateCamView extends Component {
               ${this.renderBadge(p.status, p.confidence)}
             </div>
 
-            <div class="gc-vf-stage gc-review-stage" style="aspect-ratio:${fw} / ${fh}">
+            <div class="gc-vf-stage gc-review-stage" id="gc-review-stage" data-gc-act="pin-stage-point" title="Click the drone on the crossing frame to pin &amp; track its flight path" style="aspect-ratio:${fw} / ${fh};cursor:crosshair;">
               ${
                 frames.length > 0
                   ? `<img id="gc-insp-img" class="gc-preview-img" src="${frameSrc}" alt="Frame ${this.inspectFrameIdx}" />
@@ -2134,15 +2134,25 @@ export class GateCamView extends Component {
       } else {
         this.startPlayback();
       }
-    } else if (act === "pin-frame" && this.inspectPass) {
+    } else if ((act === "pin-frame" || act === "pin-stage-point") && this.inspectPass) {
       this.stopPlayback(false);
+      const payload: { frameIdx: number; x?: number; y?: number } = {
+        frameIdx: this.inspectFrameIdx,
+      };
+      if (act === "pin-stage-point") {
+        const rect = actEl.getBoundingClientRect();
+        if (rect.width > 1 && rect.height > 1) {
+          payload.x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+          payload.y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+        }
+      }
       const res = await this.apiJson<{ pass: PassRecord; stats: SessionStats }>(
         `/v1/gatecam/passes/${this.inspectPass.passId}:pin`,
         "POST",
-        { frameIdx: this.inspectFrameIdx }
+        payload
       );
       this.inspectPass = res.pass;
-      this.render();
+      await this.refreshState();
     } else if (act === "restore-auto" && this.inspectPass) {
       this.stopPlayback(false);
       const res = await this.apiJson<{ pass: PassRecord; stats: SessionStats }>(
@@ -2152,7 +2162,7 @@ export class GateCamView extends Component {
       );
       this.inspectPass = res.pass;
       this.inspectFrameIdx = res.pass.crossingFrameIdx;
-      this.render();
+      await this.refreshState();
     } else if (act === "toggle-exclude" && this.inspectPass) {
       this.stopPlayback(false);
       const res = await this.apiJson<{ pass: PassRecord; stats: SessionStats }>(

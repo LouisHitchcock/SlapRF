@@ -1101,7 +1101,9 @@ func (s *Server) handlePassAction(w http.ResponseWriter, r *http.Request) {
 	switch verb {
 	case "pin":
 		var body struct {
-			FrameIdx int `json:"frameIdx"`
+			FrameIdx int      `json:"frameIdx"`
+			X        *float64 `json:"x,omitempty"`
+			Y        *float64 `json:"y,omitempty"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil {
 			s.mu.Unlock()
@@ -1114,19 +1116,57 @@ func (s *Server) handlePassAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		idx := body.FrameIdx
-		p.ManualFrameIdx = &idx
-		p.Status = PassStatusManual
-		p.CrossingFrameIdx = idx
-		p.CamTimestampUs = p.Frames[idx].FrameTimestampUs
-		p.Confidence = 1.0
-		if jpg := s.readPassFrameJPEG(p, idx, false); len(jpg) > 0 {
-			p.ThumbJPEG = jpg
+		jpegs := make([][]byte, len(p.Frames))
+		for k := range p.Frames {
+			jpegs[k] = s.readPassFrameJPEG(p, k, false)
 		}
-		populatePassBias(p, estimateFramePeriodMs(p.Frames))
+		RetrackFromManualPin(p, jpegs, idx, body.X, body.Y, 0, s.camCfg.RollingShutterComp)
+		if len(jpegs[idx]) > 0 {
+			p.ThumbJPEG = jpegs[idx]
+		}
 		s.persistPassKeyframes(p)
 
-	case "restoreAuto":
+	case "restoreAuto", "auto":
 		p.ManualFrameIdx = nil
+		if p.AutoStatus != PassStatusAuto {
+			// Attempt retroactive auto-solve across stored frame JPEGs using updated YCbCr + multi-track solver
+			jpegs := make([][]byte, len(p.Frames))
+			avail := 0
+			for k := range p.Frames {
+				jpegs[k] = s.readPassFrameJPEG(p, k, false)
+				if len(jpegs[k]) > 0 {
+					avail++
+				}
+			}
+			if avail >= 5 {
+				extra := ExtractMotionCandidatesFromJPEGs(jpegs, 10.0)
+				for k := range p.Frames {
+					if k < len(extra) && len(extra[k]) > 0 {
+						p.Frames[k].Candidates = extra[k]
+						p.Frames[k].HasBlob = true
+						p.Frames[k].BlobCX = extra[k][0].CX
+						p.Frames[k].BlobCY = extra[k][0].CY
+						p.Frames[k].BlobBoxX = extra[k][0].BoxX
+						p.Frames[k].BlobBoxY = extra[k][0].BoxY
+						p.Frames[k].BlobBoxW = extra[k][0].BoxW
+						p.Frames[k].BlobBoxH = extra[k][0].BoxH
+						p.Frames[k].BlobAreaPx = extra[k][0].AreaPx
+					}
+				}
+				var offUs int64
+				for _, f := range p.Frames {
+					if f.FrameTimestampUs > 0 && f.SensorTimestampNs > 0 {
+						offUs = int64(f.FrameTimestampUs) - (f.SensorTimestampNs+f.ExposureTimeNs/2)/1000
+						break
+					}
+				}
+				gate := p.GateSnapshot
+				if gate.P1X == 0 && gate.P2X == 0 {
+					gate = s.gate
+				}
+				SolveLookback(p, p.Frames, gate, offUs, s.camCfg.RollingShutterComp)
+			}
+		}
 		p.Status = p.AutoStatus
 		p.CamTimestampUs = p.AutoCamTimestampUs
 		p.CrossingFrameIdx = p.AutoCrossingFrameIdx

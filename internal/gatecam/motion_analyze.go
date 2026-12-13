@@ -65,8 +65,8 @@ func AnalyzeMJPGBurst(rawFrames []CapturedMJPGFrame, req LookbackRequest) ([]Fra
 	refH := gridH * 2
 	pixels := gridW * gridH
 
-	// 1. Decode all MJPG frames in parallel across CPU cores directly into 320xH 8-bit luma planes.
-	lumas := make([][]uint8, n)
+	// 1. Decode all MJPG frames in parallel across CPU cores directly into 320xH 8-bit YCbCr planes.
+	planes := make([][]uint8, n)
 	workers := runtime.NumCPU()
 	if workers < 2 {
 		workers = 2
@@ -90,16 +90,16 @@ func AnalyzeMJPGBurst(rawFrames []CapturedMJPGFrame, req LookbackRequest) ([]Fra
 				if i >= n {
 					return
 				}
-				var luma []uint8
+				var ycbcr []uint8
 				var err error
 				rf := &rawFrames[i]
 				if len(rf.NV12) >= rf.NV12Width*rf.NV12Height && rf.NV12Width > 0 && rf.NV12Height > 0 {
-					luma = downsampleLumaPlane(rf.NV12[:rf.NV12Width*rf.NV12Height], rf.NV12Width, rf.NV12Height, gridW, gridH)
+					ycbcr = downsampleNV12ToYCbCrGrid(rf.NV12, rf.NV12Width, rf.NV12Height, gridW, gridH)
 				} else {
-					luma, err = decodeJPEGToLumaGrid(rf.JPEG, gridW, gridH)
+					ycbcr, err = decodeJPEGToYCbCrGrid(rf.JPEG, gridW, gridH)
 				}
-				if err == nil && len(luma) == pixels {
-					lumas[i] = luma
+				if err == nil && len(ycbcr) == pixels*3 {
+					planes[i] = ycbcr
 				}
 			}
 		}()
@@ -108,11 +108,11 @@ func AnalyzeMJPGBurst(rawFrames []CapturedMJPGFrame, req LookbackRequest) ([]Fra
 
 	// Collect valid decoded frame indices (guarding against any truncated USB frame)
 	validFrames := make([]CapturedMJPGFrame, 0, n)
-	validLumas := make([][]uint8, 0, n)
+	validPlanes := make([][]uint8, 0, n)
 	for i := 0; i < n; i++ {
-		if len(lumas[i]) == pixels {
+		if len(planes[i]) == pixels*3 {
 			validFrames = append(validFrames, rawFrames[i])
-			validLumas = append(validLumas, lumas[i])
+			validPlanes = append(validPlanes, planes[i])
 		}
 	}
 	n = len(validFrames)
@@ -120,128 +120,7 @@ func AnalyzeMJPGBurst(rawFrames []CapturedMJPGFrame, req LookbackRequest) ([]Fra
 		return nil, nil
 	}
 
-	// 2. Build zero-warmup per-pixel temporal median + MAD background across up to 17 evenly spaced frames.
-	// Because a passing racing drone covers any given pixel for only ~3-8 frames out of a ~180-frame burst,
-	// the temporal median yields the exact static background from frame 0 without cold-start warm-up lag,
-	// while per-pixel MAD adapts to outdoor grass/foliage wind shimmer.
-	const maxBgSamples = 17
-	sampleCount := maxBgSamples
-	if n < sampleCount {
-		sampleCount = n
-	}
-	sampleIdxs := make([]int, sampleCount)
-	if sampleCount == 1 {
-		sampleIdxs[0] = 0
-	} else {
-		for s := 0; s < sampleCount; s++ {
-			sampleIdxs[s] = s * (n - 1) / (sampleCount - 1)
-		}
-	}
-
-	bg := make([]uint8, pixels)
-	pixThresh := make([]uint8, pixels)
-	sens := req.Sensitivity
-	if sens <= 0 {
-		sens = 16.0
-	}
-	// Map UI sensitivity (8..36, default 16) to base luma delta threshold:
-	// lower numeric threshold = more sensitive, matching OpenCV MOG2 varThreshold convention!
-	baseDelta := int(math.Round(10.0 + sens*0.55))
-	if baseDelta < 10 {
-		baseDelta = 10
-	} else if baseDelta > 42 {
-		baseDelta = 42
-	}
-
-	var vals [maxBgSamples]uint8
-	var devs [maxBgSamples]uint8
-	mid := sampleCount / 2
-	for p := 0; p < pixels; p++ {
-		for s := 0; s < sampleCount; s++ {
-			vals[s] = validLumas[sampleIdxs[s]][p]
-		}
-		sortUint8Slice(vals[:sampleCount])
-		med := vals[mid]
-		bg[p] = med
-
-		for s := 0; s < sampleCount; s++ {
-			v := int(vals[s]) - int(med)
-			if v < 0 {
-				v = -v
-			}
-			devs[s] = uint8(v)
-		}
-		sortUint8Slice(devs[:sampleCount])
-		mad := int(devs[mid])
-		th := baseDelta + mad*3
-		if th > 85 {
-			th = 85
-		}
-		pixThresh[p] = uint8(th)
-	}
-
-	// 3. Parallel foreground segmentation, morphology (3x3 open + 5x5 close), and connected components.
-	maxAllowedArea640 := int(float64(refW*refH) * 0.22)
-	frameBlobs := make([][]rawMotionBlob, n)
-	fgMasks := make([][]uint8, n)
-
-	nextIdx = 0
-	for w := 0; w < workers; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			rawMask := make([]uint8, pixels)
-			tmpA := make([]uint8, pixels)
-			tmpB := make([]uint8, pixels)
-			visited := make([]bool, pixels)
-			queue := make([]int, 0, 1024)
-
-			for {
-				idxMu.Lock()
-				i := nextIdx
-				nextIdx++
-				idxMu.Unlock()
-				if i >= n {
-					return
-				}
-
-				luma := validLumas[i]
-				fgCount := 0
-				for p := 0; p < pixels; p++ {
-					d := int(luma[p]) - int(bg[p])
-					if d < 0 {
-						d = -d
-					}
-					if d >= int(pixThresh[p]) {
-						rawMask[p] = 255
-						fgCount++
-					} else {
-						rawMask[p] = 0
-					}
-				}
-
-				// Guard against full-frame lighting flash / camera shake (> 35% of frame changed)
-				if fgCount > pixels*35/100 {
-					continue
-				}
-
-				// 3x3 Open (erode -> dilate) kills isolated 1-px noise speckles
-				morphErode(rawMask, tmpA, gridW, gridH, 1)
-				morphDilate(tmpA, tmpB, gridW, gridH, 1)
-				// 5x5 Close (dilate -> erode) merges quad arms, props, and battery into one blob
-				morphDilate(tmpB, tmpA, gridW, gridH, 2)
-				morphErode(tmpA, tmpB, gridW, gridH, 2)
-
-				maskCopy := make([]uint8, pixels)
-				copy(maskCopy, tmpB)
-				fgMasks[i] = maskCopy
-
-				cands := extractConnectedBlobs(tmpB, visited, queue, gridW, gridH, maxAllowedArea640)
-				frameBlobs[i] = cands
-			}
-		}()
-	}
-	wg.Wait()
+	frameBlobs, fgMasks := segmentYCbCrMotionBlobs(validPlanes, gridW, gridH, refW, refH, req.Sensitivity, false)
 
 	// 4. Find nearest frame to t_RF and trim to smart entry-to-exit active flight span.
 	rfSensorNs := req.RFSensorNs
@@ -331,8 +210,273 @@ func AnalyzeMJPGBurst(rawFrames []CapturedMJPGFrame, req LookbackRequest) ([]Fra
 	return out, nil
 }
 
-func downsampleLumaPlane(yPlane []uint8, srcW, srcH, dstW, dstH int) []uint8 {
-	out := make([]uint8, dstW*dstH)
+// ExtractMotionCandidatesFromJPEGs decodes stored pass frame JPEGs (allowing nil entries for purged frames)
+// and extracts sensitive YCbCr + temporal-difference foreground motion candidates in normalized [0..1] coordinates.
+func ExtractMotionCandidatesFromJPEGs(jpegs [][]byte, sensitivity float64) [][]BlobCandidate {
+	total := len(jpegs)
+	if total == 0 {
+		return nil
+	}
+	const gridW = 320
+	srcW, srcH := 640, 360
+	for _, jb := range jpegs {
+		if len(jb) > 0 {
+			if cfg, err := jpeg.DecodeConfig(bytes.NewReader(jb)); err == nil && cfg.Width > 0 && cfg.Height > 0 {
+				srcW, srcH = cfg.Width, cfg.Height
+				break
+			}
+		}
+	}
+	gridH := (gridW*srcH + srcW/2) / srcW
+	if gridH < 120 {
+		gridH = 180
+	}
+	refW := 640
+	refH := gridH * 2
+	pixels := gridW * gridH
+
+	validMap := make([]int, 0, total)
+	validPlanes := make([][]uint8, 0, total)
+	for i, jb := range jpegs {
+		if len(jb) == 0 {
+			continue
+		}
+		if pl, err := decodeJPEGToYCbCrGrid(jb, gridW, gridH); err == nil && len(pl) == pixels*3 {
+			validMap = append(validMap, i)
+			validPlanes = append(validPlanes, pl)
+		}
+	}
+	out := make([][]BlobCandidate, total)
+	if len(validPlanes) < 3 {
+		return out
+	}
+
+	rawBlobs, _ := segmentYCbCrMotionBlobs(validPlanes, gridW, gridH, refW, refH, sensitivity, true)
+	wNorm := float64(refW)
+	hNorm := float64(refH)
+	for vi, origIdx := range validMap {
+		rbs := rawBlobs[vi]
+		if len(rbs) == 0 {
+			continue
+		}
+		cands := make([]BlobCandidate, len(rbs))
+		for ci, rb := range rbs {
+			cands[ci] = BlobCandidate{
+				CX:     round4(rb.cx640 / wNorm),
+				CY:     round4(rb.cy640 / hNorm),
+				BoxX:   round4(rb.bx640 / wNorm),
+				BoxY:   round4(rb.by640 / hNorm),
+				BoxW:   round4(rb.bw640 / wNorm),
+				BoxH:   round4(rb.bh640 / hNorm),
+				AreaPx: rb.area640,
+			}
+		}
+		out[origIdx] = cands
+	}
+	return out
+}
+
+func ycbcrColorDiff(y, cb, cr, my, mcb, mcr uint8) int {
+	dy := int(y) - int(my)
+	if dy < 0 {
+		dy = -dy
+	}
+	dcb := int(cb) - int(mcb)
+	if dcb < 0 {
+		dcb = -dcb
+	}
+	dcr := int(cr) - int(mcr)
+	if dcr < 0 {
+		dcr = -dcr
+	}
+	cMax := dcb
+	if dcr > cMax {
+		cMax = dcr
+	}
+	return dy + (cMax*5)/4
+}
+
+func segmentYCbCrMotionBlobs(
+	validPlanes [][]uint8,
+	gridW, gridH, refW, refH int,
+	sensitivity float64,
+	requireTemporalMotion bool,
+) ([][]rawMotionBlob, [][]uint8) {
+	n := len(validPlanes)
+	pixels := gridW * gridH
+	if n == 0 {
+		return nil, nil
+	}
+
+	const maxBgSamples = 17
+	sampleCount := maxBgSamples
+	if n < sampleCount {
+		sampleCount = n
+	}
+	sampleIdxs := make([]int, sampleCount)
+	if sampleCount == 1 {
+		sampleIdxs[0] = 0
+	} else {
+		for s := 0; s < sampleCount; s++ {
+			sampleIdxs[s] = s * (n - 1) / (sampleCount - 1)
+		}
+	}
+
+	bgY := make([]uint8, pixels)
+	bgCb := make([]uint8, pixels)
+	bgCr := make([]uint8, pixels)
+	pixThresh := make([]uint8, pixels)
+
+	sens := sensitivity
+	if sens <= 0 {
+		sens = 16.0
+	}
+	baseDelta := int(math.Round(10.0 + sens*0.55))
+	if baseDelta < 8 {
+		baseDelta = 8
+	} else if baseDelta > 44 {
+		baseDelta = 44
+	}
+	motionFloor := baseDelta - 3
+	if motionFloor < 7 {
+		motionFloor = 7
+	}
+
+	var valsY, valsCb, valsCr, devs [maxBgSamples]uint8
+	mid := sampleCount / 2
+	cbOff := pixels
+	crOff := pixels * 2
+
+	for p := 0; p < pixels; p++ {
+		for s := 0; s < sampleCount; s++ {
+			pl := validPlanes[sampleIdxs[s]]
+			valsY[s] = pl[p]
+			valsCb[s] = pl[cbOff+p]
+			valsCr[s] = pl[crOff+p]
+		}
+		sortUint8Slice(valsY[:sampleCount])
+		sortUint8Slice(valsCb[:sampleCount])
+		sortUint8Slice(valsCr[:sampleCount])
+		my, mcb, mcr := valsY[mid], valsCb[mid], valsCr[mid]
+		bgY[p] = my
+		bgCb[p] = mcb
+		bgCr[p] = mcr
+
+		for s := 0; s < sampleCount; s++ {
+			pl := validPlanes[sampleIdxs[s]]
+			d := ycbcrColorDiff(pl[p], pl[cbOff+p], pl[crOff+p], my, mcb, mcr)
+			if d > 255 {
+				d = 255
+			}
+			devs[s] = uint8(d)
+		}
+		sortUint8Slice(devs[:sampleCount])
+		mad := int(devs[mid])
+		th := baseDelta + mad*3
+		if th > 90 {
+			th = 90
+		}
+		pixThresh[p] = uint8(th)
+	}
+
+	maxAllowedArea640 := int(float64(refW*refH) * 0.22)
+	frameBlobs := make([][]rawMotionBlob, n)
+	fgMasks := make([][]uint8, n)
+
+	workers := runtime.NumCPU()
+	if workers < 2 {
+		workers = 2
+	}
+	if workers > n {
+		workers = n
+	}
+
+	var idxMu sync.Mutex
+	nextIdx := 0
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rawMask := make([]uint8, pixels)
+			tmpA := make([]uint8, pixels)
+			tmpB := make([]uint8, pixels)
+			visited := make([]bool, pixels)
+			queue := make([]int, 0, 1024)
+
+			for {
+				idxMu.Lock()
+				i := nextIdx
+				nextIdx++
+				idxMu.Unlock()
+				if i >= n {
+					return
+				}
+
+				pl := validPlanes[i]
+				var prevPl, nextPl []uint8
+				if requireTemporalMotion && n >= 5 {
+					pIdx := i - 2
+					if pIdx < 0 {
+						pIdx = i + 2
+					}
+					nIdx := i + 2
+					if nIdx >= n {
+						nIdx = i - 2
+					}
+					prevPl = validPlanes[pIdx]
+					nextPl = validPlanes[nIdx]
+				}
+
+				fgCount := 0
+				for p := 0; p < pixels; p++ {
+					y, cb, cr := pl[p], pl[cbOff+p], pl[crOff+p]
+					d := ycbcrColorDiff(y, cb, cr, bgY[p], bgCb[p], bgCr[p])
+					if d >= int(pixThresh[p]) {
+						if prevPl != nil && nextPl != nil {
+							dp := ycbcrColorDiff(y, cb, cr, prevPl[p], prevPl[cbOff+p], prevPl[crOff+p])
+							dn := ycbcrColorDiff(y, cb, cr, nextPl[p], nextPl[cbOff+p], nextPl[crOff+p])
+							if dp < motionFloor && dn < motionFloor {
+								rawMask[p] = 0
+								continue
+							}
+						}
+						rawMask[p] = 255
+						fgCount++
+					} else {
+						rawMask[p] = 0
+					}
+				}
+
+				if fgCount > pixels*35/100 {
+					continue
+				}
+
+				morphErode(rawMask, tmpA, gridW, gridH, 1)
+				morphDilate(tmpA, tmpB, gridW, gridH, 1)
+				morphDilate(tmpB, tmpA, gridW, gridH, 2)
+				morphErode(tmpA, tmpB, gridW, gridH, 2)
+
+				maskCopy := make([]uint8, pixels)
+				copy(maskCopy, tmpB)
+				fgMasks[i] = maskCopy
+
+				cands := extractConnectedBlobs(tmpB, visited, queue, gridW, gridH, maxAllowedArea640)
+				frameBlobs[i] = cands
+			}
+		}()
+	}
+	wg.Wait()
+	return frameBlobs, fgMasks
+}
+
+func downsampleNV12ToYCbCrGrid(nv12 []byte, srcW, srcH, dstW, dstH int) []uint8 {
+	pixels := dstW * dstH
+	out := make([]uint8, pixels*3)
+	ySize := srcW * srcH
+	hasUV := len(nv12) >= ySize+(srcW*srcH)/2
+	uvBase := ySize
+
 	for dy := 0; dy < dstH; dy++ {
 		sy0 := dy * srcH / dstH
 		sy1 := (dy + 1) * srcH / dstH
@@ -357,17 +501,33 @@ func downsampleLumaPlane(yPlane []uint8, srcW, srcH, dstW, dstH int) []uint8 {
 			for sy := sy0; sy < sy1; sy++ {
 				base := sy * srcW
 				for sx := sx0; sx < sx1; sx++ {
-					sum += int(yPlane[base+sx])
+					sum += int(nv12[base+sx])
 					cnt++
 				}
 			}
-			out[rowOff+dx] = uint8((sum + cnt/2) / cnt)
+			idx := rowOff + dx
+			out[idx] = uint8((sum + cnt/2) / cnt)
+			if hasUV {
+				uvX := (sx0 / 2) * 2
+				uvY := sy0 / 2
+				uvIdx := uvBase + uvY*srcW + uvX
+				if uvIdx+1 < len(nv12) {
+					out[pixels+idx] = nv12[uvIdx]
+					out[pixels*2+idx] = nv12[uvIdx+1]
+				} else {
+					out[pixels+idx] = 128
+					out[pixels*2+idx] = 128
+				}
+			} else {
+				out[pixels+idx] = 128
+				out[pixels*2+idx] = 128
+			}
 		}
 	}
 	return out
 }
 
-func decodeJPEGToLumaGrid(jpg []byte, dstW, dstH int) ([]uint8, error) {
+func decodeJPEGToYCbCrGrid(jpg []byte, dstW, dstH int) ([]uint8, error) {
 	img, err := jpeg.Decode(bytes.NewReader(jpg))
 	if err != nil {
 		return nil, err
@@ -378,12 +538,15 @@ func decodeJPEGToLumaGrid(jpg []byte, dstW, dstH int) ([]uint8, error) {
 	if srcW <= 0 || srcH <= 0 {
 		return nil, image.ErrFormat
 	}
-	out := make([]uint8, dstW*dstH)
+	pixels := dstW * dstH
+	out := make([]uint8, pixels*3)
 
 	if ycbcr, ok := img.(*image.YCbCr); ok {
 		yPlane := ycbcr.Y
-		stride := ycbcr.YStride
-		// Fast integer 2x2 / 4x4 box-sampled downsample directly on the JPEG Y luma plane
+		cbPlane := ycbcr.Cb
+		crPlane := ycbcr.Cr
+		yStride := ycbcr.YStride
+		cStride := ycbcr.CStride
 		for dy := 0; dy < dstH; dy++ {
 			sy0 := dy * srcH / dstH
 			sy1 := (dy + 1) * srcH / dstH
@@ -393,6 +556,7 @@ func decodeJPEGToLumaGrid(jpg []byte, dstW, dstH int) ([]uint8, error) {
 			if sy1-sy0 > 4 {
 				sy1 = sy0 + 4
 			}
+			syMid := (sy0 + sy1) / 2
 			rowOff := dy * dstW
 			for dx := 0; dx < dstW; dx++ {
 				sx0 := dx * srcW / dstW
@@ -406,19 +570,27 @@ func decodeJPEGToLumaGrid(jpg []byte, dstW, dstH int) ([]uint8, error) {
 				sum := 0
 				cnt := 0
 				for sy := sy0; sy < sy1; sy++ {
-					base := sy * stride
+					base := sy * yStride
 					for sx := sx0; sx < sx1; sx++ {
 						sum += int(yPlane[base+sx])
 						cnt++
 					}
 				}
-				out[rowOff+dx] = uint8((sum + cnt/2) / cnt)
+				idx := rowOff + dx
+				out[idx] = uint8((sum + cnt/2) / cnt)
+				cOff := ycbcr.COffset(b.Min.X+(sx0+sx1)/2, b.Min.Y+syMid)
+				if cOff >= 0 && cOff < len(cbPlane) && cOff < len(crPlane) {
+					out[pixels+idx] = cbPlane[cOff]
+					out[pixels*2+idx] = crPlane[cOff]
+				} else if cStride > 0 {
+					out[pixels+idx] = 128
+					out[pixels*2+idx] = 128
+				}
 			}
 		}
 		return out, nil
 	}
 
-	// Generic fallback for grayscale or RGB JPEGs
 	for dy := 0; dy < dstH; dy++ {
 		sy := b.Min.Y + (dy*srcH+srcH/(2*dstH))/dstH
 		if sy >= b.Max.Y {
@@ -431,8 +603,11 @@ func decodeJPEGToLumaGrid(jpg []byte, dstW, dstH int) ([]uint8, error) {
 				sx = b.Max.X - 1
 			}
 			r, g, bl, _ := img.At(sx, sy).RGBA()
-			y := (19595*r + 38470*g + 7471*bl + 1<<15) >> 24
-			out[rowOff+dx] = uint8(y)
+			yy, cb, cr := color.RGBToYCbCr(uint8(r>>8), uint8(g>>8), uint8(bl>>8))
+			idx := rowOff + dx
+			out[idx] = yy
+			out[pixels+idx] = cb
+			out[pixels*2+idx] = cr
 		}
 	}
 	return out, nil
@@ -621,8 +796,8 @@ func extractConnectedBlobs(mask []uint8, visited []bool, queue []int, w, h, maxA
 		sort.Slice(cands, func(i, j int) bool {
 			return cands[i].area640 > cands[j].area640
 		})
-		if len(cands) > 4 {
-			cands = cands[:4]
+		if len(cands) > 6 {
+			cands = cands[:6]
 		}
 	}
 	return cands

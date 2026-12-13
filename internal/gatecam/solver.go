@@ -162,7 +162,6 @@ func SolveLookback(rec *PassRecord, frames []FrameObservation, gate GateLine, cl
 	// candidate when multiple motion blobs exist so background edge motion never masks the crossing quad.
 	nearestRFIdx := 0
 	nearestRFAbsUs := uint64(math.MaxUint64)
-	var candidateIdxs []int
 
 	for i := range frames {
 		f := &frames[i]
@@ -189,7 +188,6 @@ func SolveLookback(rec *PassRecord, frames []FrameObservation, gate GateLine, cl
 
 		if pickedCorridor != nil {
 			applyBlobCandidate(f, *pickedCorridor, p1x, p1y, nx, ny, w, h, rec.RFTimestampUs, clockOffsetUs, rollingShutterComp)
-			candidateIdxs = append(candidateIdxs, i)
 		} else if len(cands) > 0 {
 			applyBlobCandidate(f, cands[0], p1x, p1y, nx, ny, w, h, rec.RFTimestampUs, clockOffsetUs, rollingShutterComp)
 		} else {
@@ -214,63 +212,12 @@ func SolveLookback(rec *PassRecord, frames []FrameObservation, gate GateLine, cl
 	// Estimate nominal frame period (ms) for frame-unit bias reporting.
 	framePeriodMs := estimateFramePeriodMs(frames)
 
-	// 2. Group gate-corridor detections into contiguous, kinematically consistent forward tracks
-	// (allowing up to 3 missed frames, and capping Euclidean step displacement so unrelated sensor
-	// grain speckles across the room can never be linked into a fake crossing).
-	type trackSeg struct {
-		idxs []int
-	}
-	var tracks []trackSeg
-	for _, idx := range candidateIdxs {
-		placed := false
-		if len(tracks) > 0 {
-			cur := &tracks[len(tracks)-1]
-			prevIdx := cur.idxs[len(cur.idxs)-1]
-			gap := idx - prevIdx
-			if gap <= 6 {
-				prevF := frames[prevIdx]
-				curF := frames[idx]
-				dStep := curF.SignedDistPx - prevF.SignedDistPx
-				dxPx := (curF.BlobCX - prevF.BlobCX) * w
-				dyPx := (curF.BlobCY - prevF.BlobCY) * h
-				stepDistPx := math.Hypot(dxPx, dyPx)
-				effGap := float64(gap)
-				if framePeriodMs > 0.5 && curF.FrameTimestampUs > prevF.FrameTimestampUs {
-					dtMs := float64(curF.FrameTimestampUs-prevF.FrameTimestampUs) / 1000.0
-					timeGap := math.Min(16.0, dtMs/framePeriodMs)
-					if timeGap > effGap {
-						effGap = timeGap
-					}
-				}
-				maxStepPx := 48.0 * effGap
-				// When the physical gate post sits directly on the Gate Line (d = 0), it occludes the middle
-				// of the passing drone so the visible centroid jumps ~55..95 px from the approach side of the
-				// post to the departure side while staying at the same gate height (small |dAlong|).
-				crossingPost := prevF.SignedDistPx <= 8.0 && curF.SignedDistPx >= -8.0 &&
-					math.Abs(prevF.SignedDistPx) <= 68.0 && math.Abs(curF.SignedDistPx) <= 68.0
-				if crossingPost {
-					dAlong := math.Abs(dxPx*tx + dyPx*ty)
-					hasRealDroneArea := (prevF.BlobAreaPx == 0 && curF.BlobAreaPx == 0) ||
-						prevF.BlobAreaPx >= 90 || curF.BlobAreaPx >= 90
-					if dAlong <= 34.0+10.0*float64(gap) && hasRealDroneArea {
-						postBridgeMax := 108.0 + 16.0*float64(gap-1)
-						if postBridgeMax > maxStepPx {
-							maxStepPx = postBridgeMax
-						}
-					}
-				}
-				if dStep >= -4.0 && dStep <= maxStepPx && stepDistPx <= maxStepPx {
-					cur.idxs = append(cur.idxs, idx)
-					placed = true
-				}
-			}
-		}
-		if !placed {
-			tracks = append(tracks, trackSeg{idxs: []int{idx}})
-		}
-	}
+	// 2. Multi-hypothesis forward track linking across ALL gate-corridor candidates in each frame.
+	// Keeping multiple active hypotheses prevents a stationary wind-fluttering outdoor fabric gate flag
+	// from masking a passing racing quad in the same frame, and bridges wide outdoor fabric gate pillars.
+	tracks := buildForwardCorridorTracks(frames, p1x, p1y, tx, ty, segLen, nx, ny, w, h, corridorLimitPx, framePeriodMs)
 
-	// 3. Score tracks: must advance forward across or right onto d = 0 with physical support.
+	// 3. Score tracks: must advance forward across or right out of the Gate Plane Line (d = 0).
 	minTrackFrames := 3
 	if framePeriodMs > 0 && framePeriodMs < 10.0 {
 		minTrackFrames = 4
@@ -278,24 +225,24 @@ func SolveLookback(rec *PassRecord, frames []FrameObservation, gate GateLine, cl
 	bestTrackIdx := -1
 	bestScore := -1e9
 	for ti, tr := range tracks {
-		if len(tr.idxs) < minTrackFrames {
+		if len(tr.pts) < minTrackFrames {
 			continue
 		}
-		first := frames[tr.idxs[0]]
-		last := frames[tr.idxs[len(tr.idxs)-1]]
-		advance := last.SignedDistPx - first.SignedDistPx
-		if advance < 12.0 {
+		first := tr.pts[0]
+		last := tr.pts[len(tr.pts)-1]
+		advance := last.signedD - first.signedD
+		if advance < 10.5 {
 			continue
 		}
-		minD := first.SignedDistPx
-		maxD := first.SignedDistPx
-		minAbsD := math.Abs(first.SignedDistPx)
-		closestFrame := tr.idxs[0]
+		minD := first.signedD
+		maxD := first.signedD
+		minAbsD := math.Abs(first.signedD)
+		closestFrame := first.frameIdx
 		flowForwardSum := 0.0
 		maxTrackArea := 0
 		hasAreaMeta := false
-		for _, k := range tr.idxs {
-			d := frames[k].SignedDistPx
+		for _, pt := range tr.pts {
+			d := pt.signedD
 			if d < minD {
 				minD = d
 			}
@@ -304,20 +251,23 @@ func SolveLookback(rec *PassRecord, frames []FrameObservation, gate GateLine, cl
 			}
 			if math.Abs(d) < minAbsD {
 				minAbsD = math.Abs(d)
-				closestFrame = k
+				closestFrame = pt.frameIdx
 			}
-			if frames[k].BlobAreaPx > 0 {
+			if pt.cand.AreaPx > 0 {
 				hasAreaMeta = true
-				if frames[k].BlobAreaPx > maxTrackArea {
-					maxTrackArea = frames[k].BlobAreaPx
+				if pt.cand.AreaPx > maxTrackArea {
+					maxTrackArea = pt.cand.AreaPx
 				}
 			}
-			flowForwardSum += frames[k].FlowVX*nx + frames[k].FlowVY*ny
+			flowForwardSum += frames[pt.frameIdx].FlowVX*nx + frames[pt.frameIdx].FlowVY*ny
 		}
-		if hasAreaMeta && maxTrackArea < 42 {
+		if hasAreaMeta && maxTrackArea < 36 {
 			continue
 		}
-		straddles := minD <= 2.5 && maxD >= -2.5 && (minD <= 0 && maxD >= 0 || minAbsD <= 5.5)
+		straddles := (minD <= 2.5 && maxD >= -2.5 && ((minD <= 0 && maxD >= 0) || minAbsD <= 5.5)) ||
+			// Outdoor fabric arch/flag sleeve occlusion: near-side fabric hides approach (-55..0 px) and quad
+			// emerges cleanly right past the gate line (0..15 px) flying forward.
+			(minD > 0 && minD <= 15.0 && maxD >= minD+14.0 && len(tr.pts) >= 4)
 		if !straddles {
 			continue
 		}
@@ -328,7 +278,11 @@ func SolveLookback(rec *PassRecord, frames []FrameObservation, gate GateLine, cl
 		if timeDistMs > 650.0 {
 			continue
 		}
-		score := 400.0 - timeDistMs*0.35 + math.Min(60.0, float64(len(tr.idxs))*5.0) + math.Min(40.0, advance*0.4)
+		emergePenalty := 0.0
+		if minD > 2.5 {
+			emergePenalty = (minD - 2.5) * 4.0
+		}
+		score := 400.0 - timeDistMs*0.35 - emergePenalty + math.Min(60.0, float64(len(tr.pts))*5.0) + math.Min(40.0, advance*0.4)
 		if score > bestScore {
 			bestScore = score
 			bestTrackIdx = ti
@@ -347,7 +301,12 @@ func SolveLookback(rec *PassRecord, frames []FrameObservation, gate GateLine, cl
 		return
 	}
 
-	chosen := tracks[bestTrackIdx].idxs
+	winPts := tracks[bestTrackIdx].pts
+	chosen := make([]int, len(winPts))
+	for i, pt := range winPts {
+		applyBlobCandidate(&frames[pt.frameIdx], pt.cand, p1x, p1y, nx, ny, w, h, rec.RFTimestampUs, clockOffsetUs, rollingShutterComp)
+		chosen[i] = pt.frameIdx
+	}
 
 	// 4. Find crossing frame k* (minimal |d_k|) and sub-frame zero-crossing interpolation.
 	crossIdx := chosen[0]
@@ -416,9 +375,26 @@ func SolveLookback(rec *PassRecord, frames []FrameObservation, gate GateLine, cl
 			fracFrame = float64(bracketA) + ((float64(camTsUs)-ta)/(tb-ta))*float64(bracketB-bracketA)
 		}
 	} else {
-		// Closest frame was within 5 px of 0 without straddling
+		// Closest frame was within 15 px of 0 without straddling (e.g. emerged from behind fabric gate sleeve)
 		if regTs, ok := fitZeroCrossingUs(frames, chosen, crossIdx); ok {
+			maxExtrapUs := math.Max(18000.0, framePeriodMs*1000.0*5.0)
+			baseTs := float64(frames[crossIdx].FrameTimestampUs)
+			if regTs < baseTs-maxExtrapUs {
+				regTs = baseTs - maxExtrapUs
+			} else if regTs > baseTs+maxExtrapUs {
+				regTs = baseTs + maxExtrapUs
+			}
 			camTsUs = uint64(math.Round(regTs))
+			// Move crossIdx to the frame nearest the extrapolated zero-crossing timestamp
+			bestDiff := math.MaxFloat64
+			for fi := range frames {
+				diff := math.Abs(float64(frames[fi].FrameTimestampUs) - regTs)
+				if diff < bestDiff {
+					bestDiff = diff
+					crossIdx = fi
+				}
+			}
+			fracFrame = float64(crossIdx)
 		} else {
 			camTsUs = frames[crossIdx].FrameTimestampUs
 		}
@@ -494,12 +470,20 @@ func extendFullFrameTrack(
 	curVx, curVy := vx, vy
 	for b := curIdx - 1; b >= 0; b-- {
 		gap := curIdx - b
-		if gap > 6 {
+		maxBackGap := 6
+		if curD >= -12.0 && curD <= 22.0 {
+			// Allow coasting backward across a wide outdoor fabric gate pillar (up to 15 frames at 200 FPS)
+			maxBackGap = 15
+		}
+		if gap > maxBackGap {
 			break
 		}
 		predX := curX - curVx*float64(gap)
 		predY := curY - curVy*float64(gap)
 		maxDist := 44.0 + 20.0*float64(gap-1)
+		if gap > 6 {
+			maxDist = 52.0 + 12.0*float64(gap-1)
+		}
 		cands := candidatesForFrame(frames[b])
 		var best *BlobCandidate
 		bestDist := maxDist
@@ -507,9 +491,12 @@ func extendFullFrameTrack(
 			c := &cands[ci]
 			cx := c.CX * w
 			cy := c.CY * h
+			if gap > 6 && math.Abs(cy-predY) > 36.0 {
+				continue
+			}
 			d := math.Hypot(cx-predX, cy-predY)
 			candD := (cx-p1x)*nx + (cy-p1y)*ny
-			if d <= bestDist && (curD-candD) >= -8.0 {
+			if d <= bestDist && (curD-candD) >= -8.0 && (gap <= 6 || (curD-candD) >= 18.0) {
 				bestDist = d
 				best = c
 			}
@@ -586,12 +573,12 @@ func bridgeAndSmoothVisualTrack(frames []FrameObservation, fullTrack []int, p1x,
 	if len(fullTrack) < 2 {
 		return
 	}
-	// 1. Bridge brief 1..5 frame interior occlusions (e.g. TinyWhoop passing behind a gate arch post)
+	// 1. Bridge 1..16 frame interior occlusions (e.g. Tiny Whoop PVC bar or wide outdoor fabric gate sleeve)
 	for i := 0; i < len(fullTrack)-1; i++ {
 		aIdx := fullTrack[i]
 		bIdx := fullTrack[i+1]
 		gap := bIdx - aIdx
-		if gap <= 1 || gap > 6 {
+		if gap <= 1 || gap > 16 {
 			continue
 		}
 		fa := frames[aIdx]
@@ -922,3 +909,445 @@ func round1(v float64) float64 { return math.Round(v*10) / 10 }
 func round2(v float64) float64 { return math.Round(v*100) / 100 }
 func round3(v float64) float64 { return math.Round(v*1000) / 1000 }
 func round4(v float64) float64 { return math.Round(v*10000) / 10000 }
+
+type corridorTrackPoint struct {
+	frameIdx int
+	cand     BlobCandidate
+	signedD  float64
+	along    float64
+}
+
+type corridorTrack struct {
+	pts []corridorTrackPoint
+}
+
+func buildForwardCorridorTracks(
+	frames []FrameObservation,
+	p1x, p1y, tx, ty, segLen, nx, ny, w, h, corridorLimitPx, framePeriodMs float64,
+) []corridorTrack {
+	var tracks []corridorTrack
+
+	for idx := range frames {
+		cands := candidatesForFrame(frames[idx])
+		if len(cands) == 0 {
+			continue
+		}
+
+		// Collect corridor-eligible candidates in this frame
+		var framePts []corridorTrackPoint
+		for _, c := range cands {
+			rx := c.CX*w - p1x
+			ry := c.CY*h - p1y
+			along := rx*tx + ry*ty
+			signedD := rx*nx + ry*ny
+			if along >= -0.25*segLen && along <= 1.25*segLen && math.Abs(signedD) <= corridorLimitPx {
+				framePts = append(framePts, corridorTrackPoint{
+					frameIdx: idx,
+					cand:     c,
+					signedD:  signedD,
+					along:    along,
+				})
+			}
+		}
+		if len(framePts) == 0 {
+			continue
+		}
+
+		usedTrack := make(map[int]bool)
+		for _, pt := range framePts {
+			bestTi := -1
+			bestDist := 1e9
+
+			for ti := len(tracks) - 1; ti >= 0; ti-- {
+				if usedTrack[ti] {
+					continue
+				}
+				tr := &tracks[ti]
+				prev := tr.pts[len(tr.pts)-1]
+				gap := idx - prev.frameIdx
+				if gap <= 0 {
+					continue
+				}
+
+				// Allow up to 15-frame bridge when crossing behind a wide outdoor fabric gate pillar (d < 8 -> d > -8)
+				crossingPillar := prev.signedD <= 10.0 && pt.signedD >= -8.0 &&
+					prev.signedD >= -95.0 && pt.signedD <= 85.0 && (pt.signedD-prev.signedD) >= 8.0
+				maxGap := 6
+				if crossingPillar {
+					maxGap = 15
+				}
+				if gap > maxGap {
+					continue
+				}
+
+				dStep := pt.signedD - prev.signedD
+				dxPx := (pt.cand.CX - prev.cand.CX) * w
+				dyPx := (pt.cand.CY - prev.cand.CY) * h
+				stepDistPx := math.Hypot(dxPx, dyPx)
+
+				effGap := float64(gap)
+				if framePeriodMs > 0.5 && frames[idx].FrameTimestampUs > frames[prev.frameIdx].FrameTimestampUs {
+					dtMs := float64(frames[idx].FrameTimestampUs-frames[prev.frameIdx].FrameTimestampUs) / 1000.0
+					timeGap := math.Min(18.0, dtMs/framePeriodMs)
+					if timeGap > effGap {
+						effGap = timeGap
+					}
+				}
+				maxStepPx := 48.0 * effGap
+				dAlong := math.Abs(pt.along - prev.along)
+
+				if crossingPillar {
+					hasRealArea := (prev.cand.AreaPx == 0 && pt.cand.AreaPx == 0) ||
+						prev.cand.AreaPx >= 48 || pt.cand.AreaPx >= 48
+					if dAlong <= 36.0+4.0*float64(gap) && hasRealArea {
+						postBridgeMax := 112.0 + 14.0*float64(gap-1)
+						if postBridgeMax > maxStepPx {
+							maxStepPx = postBridgeMax
+						}
+					} else if gap > 6 {
+						continue
+					}
+				}
+
+				if dStep < -4.0 || dStep > maxStepPx || stepDistPx > maxStepPx {
+					continue
+				}
+				if gap > 6 && dAlong > 38.0+3.5*float64(gap) {
+					continue
+				}
+
+				// Predict expected position if track already has velocity
+				distScore := stepDistPx
+				if len(tr.pts) >= 2 {
+					p0 := tr.pts[0]
+					span := math.Max(1.0, float64(prev.frameIdx-p0.frameIdx))
+					vx := (prev.cand.CX - p0.cand.CX) * w / span
+					vy := (prev.cand.CY - p0.cand.CY) * h / span
+					predX := prev.cand.CX*w + vx*float64(gap)
+					predY := prev.cand.CY*h + vy*float64(gap)
+					predErr := math.Hypot(pt.cand.CX*w-predX, pt.cand.CY*h-predY)
+					if gap > 6 && predErr > 54.0 {
+						continue
+					}
+					distScore = predErr
+				}
+
+				if distScore < bestDist {
+					bestDist = distScore
+					bestTi = ti
+				}
+			}
+
+			if bestTi >= 0 {
+				tracks[bestTi].pts = append(tracks[bestTi].pts, pt)
+				usedTrack[bestTi] = true
+			} else {
+				tracks = append(tracks, corridorTrack{pts: []corridorTrackPoint{pt}})
+				usedTrack[len(tracks)-1] = true
+			}
+		}
+	}
+
+	return tracks
+}
+
+// RetrackFromManualPin retroactively seeds optical drone tracking around a user-pinned crossing frame
+// (`pinIdx`, with optional normalized click coordinates `hintX, hintY` in [0..1]) so manually pinned
+// passes still reconstruct and draw the complete green 2D flight trajectory and bounding boxes.
+func RetrackFromManualPin(
+	rec *PassRecord,
+	frameJPEGs [][]byte,
+	pinIdx int,
+	hintX, hintY *float64,
+	clockOffsetUs int64,
+	rollingShutterComp bool,
+) {
+	if rec == nil || len(rec.Frames) == 0 {
+		return
+	}
+	if pinIdx < 0 {
+		pinIdx = 0
+	} else if pinIdx >= len(rec.Frames) {
+		pinIdx = len(rec.Frames) - 1
+	}
+
+	frames := rec.Frames
+	if clockOffsetUs == 0 {
+		for _, f := range frames {
+			if f.FrameTimestampUs > 0 && f.SensorTimestampNs > 0 {
+				clockOffsetUs = int64(f.FrameTimestampUs) - (f.SensorTimestampNs+f.ExposureTimeNs/2)/1000
+				break
+			}
+		}
+	}
+	w := float64(frames[0].FrameWidth)
+	h := float64(frames[0].FrameHeight)
+	if w <= 0 {
+		w = 640
+	}
+	if h <= 0 {
+		h = 360
+	}
+
+	// 1. Re-extract high-sensitivity YCbCr + temporal-motion candidates from any available stored JPEGs
+	// so shadowed or LED-lit quads that missed the default threshold are picked up cleanly.
+	if len(frameJPEGs) == len(frames) {
+		extra := ExtractMotionCandidatesFromJPEGs(frameJPEGs, 6.5)
+		for k := range frames {
+			if k >= len(extra) || len(extra[k]) == 0 {
+				continue
+			}
+			merged := make([]BlobCandidate, 0, len(extra[k])+len(frames[k].Candidates))
+			merged = append(merged, extra[k]...)
+			for _, old := range candidatesForFrame(frames[k]) {
+				dup := false
+				for _, ec := range extra[k] {
+					if math.Hypot((ec.CX-old.CX)*w, (ec.CY-old.CY)*h) <= 10.0 {
+						dup = true
+						break
+					}
+				}
+				if !dup {
+					merged = append(merged, old)
+				}
+			}
+			if len(merged) > 8 {
+				merged = merged[:8]
+			}
+			frames[k].Candidates = merged
+		}
+	}
+
+	gate := rec.GateSnapshot
+	if gate.P1X == 0 && gate.P2X == 0 && gate.P1Y == 0 && gate.P2Y == 0 {
+		gate = DefaultGateLine()
+		rec.GateSnapshot = gate
+	}
+	p1x, p1y, tx, ty, segLen, nx, ny := GateNormalPx(gate, w, h)
+	bandHalfPx := gate.BandHalfWidthNorm * w
+	if bandHalfPx < 40 {
+		bandHalfPx = 115
+	}
+	corridorLimitPx := math.Max(bandHalfPx*1.75, 175.0)
+
+	for i := range frames {
+		frames[i].OnTrack = false
+		if frames[i].FrameTimestampUs == 0 {
+			tsUs := FrameTimestampUs(frames[i], 0.5, clockOffsetUs, rollingShutterComp)
+			frames[i].FrameTimestampUs = tsUs
+			frames[i].RelToRFMs = round3(float64(int64(tsUs)-int64(rec.RFTimestampUs)) / 1000.0)
+		}
+	}
+	framePeriodMs := estimateFramePeriodMs(frames)
+
+	// 2. Build forward-moving candidate tracks across the clip and find the trajectory consistent with `pinIdx`.
+	tracks := buildForwardCorridorTracks(frames, p1x, p1y, tx, ty, segLen, nx, ny, w, h, corridorLimitPx, framePeriodMs)
+
+	var anchorIdxs []int
+
+	if hintX != nil && hintY != nil {
+		hx := clamp01(*hintX)
+		hy := clamp01(*hintY)
+		seedCand := BlobCandidate{
+			CX:     hx,
+			CY:     hy,
+			BoxW:   0.044,
+			BoxH:   0.052,
+			BoxX:   clamp01(hx - 0.022),
+			BoxY:   clamp01(hy - 0.026),
+			AreaPx: 120,
+		}
+		// Snap box size to nearest detected blob at pinIdx if close
+		bestSnap := 24.0
+		for _, c := range candidatesForFrame(frames[pinIdx]) {
+			d := math.Hypot((c.CX-hx)*w, (c.CY-hy)*h)
+			if d < bestSnap {
+				bestSnap = d
+				seedCand = c
+				seedCand.CX = hx
+				seedCand.CY = hy
+				seedCand.BoxX = clamp01(hx - seedCand.BoxW*0.5)
+				seedCand.BoxY = clamp01(hy - seedCand.BoxH*0.5)
+			}
+		}
+		applyBlobCandidate(&frames[pinIdx], seedCand, p1x, p1y, nx, ny, w, h, rec.RFTimestampUs, clockOffsetUs, rollingShutterComp)
+
+		// Match best forward track passing near (hx, hy) at t = pinIdx
+		bestTi := -1
+		bestErr := 64.0
+		for ti, tr := range tracks {
+			if len(tr.pts) < 2 {
+				continue
+			}
+			f0 := tr.pts[0]
+			fL := tr.pts[len(tr.pts)-1]
+			span := math.Max(1.0, float64(fL.frameIdx-f0.frameIdx))
+			if (fL.signedD-f0.signedD) < 6.0 || (fL.signedD-f0.signedD)/span < 0.9 {
+				continue
+			}
+			vx := (fL.cand.CX - f0.cand.CX) * w / span
+			vy := (fL.cand.CY - f0.cand.CY) * h / span
+			predX := f0.cand.CX*w + vx*float64(pinIdx-f0.frameIdx)
+			predY := f0.cand.CY*h + vy*float64(pinIdx-f0.frameIdx)
+			errPx := math.Hypot(predX-hx*w, predY-hy*h)
+			if errPx < bestErr {
+				bestErr = errPx
+				bestTi = ti
+			}
+		}
+		if bestTi >= 0 {
+			for _, pt := range tracks[bestTi].pts {
+				if pt.frameIdx != pinIdx {
+					applyBlobCandidate(&frames[pt.frameIdx], pt.cand, p1x, p1y, nx, ny, w, h, rec.RFTimestampUs, clockOffsetUs, rollingShutterComp)
+				}
+				anchorIdxs = append(anchorIdxs, pt.frameIdx)
+			}
+		}
+		hasPin := false
+		for _, k := range anchorIdxs {
+			if k == pinIdx {
+				hasPin = true
+				break
+			}
+		}
+		if !hasPin {
+			anchorIdxs = append(anchorIdxs, pinIdx)
+			sort.Ints(anchorIdxs)
+		}
+	} else {
+		// 1-click "Pin Frame" without explicit (x, y): find the strongest forward-moving drone track
+		// whose constant-velocity projection crosses near the Gate Plane Line (d = 0) at `pinIdx`.
+		bestTi := -1
+		bestScore := -1e9
+		for ti, tr := range tracks {
+			if len(tr.pts) < 2 {
+				continue
+			}
+			f0 := tr.pts[0]
+			fL := tr.pts[len(tr.pts)-1]
+			span := math.Max(1.0, float64(fL.frameIdx-f0.frameIdx))
+			advance := fL.signedD - f0.signedD
+			vd := advance / span
+			// Reject stationary wind-fluttering gate fabric (vd < 1.0 px/frame or advance < 6.5 px)
+			if advance < 6.5 || vd < 1.0 {
+				continue
+			}
+			// Must overlap or sit within 16 frames of the user's pinned crossing frame
+			frameGap := 0
+			if pinIdx < f0.frameIdx {
+				frameGap = f0.frameIdx - pinIdx
+			} else if pinIdx > fL.frameIdx {
+				frameGap = pinIdx - fL.frameIdx
+			}
+			if frameGap > 16 {
+				continue
+			}
+			predDAtPin := f0.signedD + vd*float64(pinIdx-f0.frameIdx)
+			if math.Abs(predDAtPin) > 56.0 {
+				continue
+			}
+			sc := 300.0 - math.Abs(predDAtPin)*3.2 - float64(frameGap)*6.0 +
+				math.Min(80.0, float64(len(tr.pts))*6.0) + math.Min(60.0, advance*0.5)
+			if sc > bestScore {
+				bestScore = sc
+				bestTi = ti
+			}
+		}
+
+		if bestTi >= 0 {
+			winPts := tracks[bestTi].pts
+			hasPin := false
+			for _, pt := range winPts {
+				applyBlobCandidate(&frames[pt.frameIdx], pt.cand, p1x, p1y, nx, ny, w, h, rec.RFTimestampUs, clockOffsetUs, rollingShutterComp)
+				anchorIdxs = append(anchorIdxs, pt.frameIdx)
+				if pt.frameIdx == pinIdx {
+					hasPin = true
+				}
+			}
+			// If the drone was occluded behind the gate bar/sleeve right on `pinIdx`, synthesize the
+			// gate-line waypoint along the track's velocity line so the trajectory passes cleanly through pinIdx.
+			if !hasPin && len(winPts) >= 2 {
+				f0 := winPts[0]
+				fL := winPts[len(winPts)-1]
+				span := math.Max(1.0, float64(fL.frameIdx-f0.frameIdx))
+				vx := (fL.cand.CX - f0.cand.CX) / span
+				vy := (fL.cand.CY - f0.cand.CY) / span
+				px := clamp01(f0.cand.CX + vx*float64(pinIdx-f0.frameIdx))
+				py := clamp01(f0.cand.CY + vy*float64(pinIdx-f0.frameIdx))
+				bw := 0.5 * (f0.cand.BoxW + fL.cand.BoxW)
+				bh := 0.5 * (f0.cand.BoxH + fL.cand.BoxH)
+				if bw <= 0 {
+					bw = 0.044
+				}
+				if bh <= 0 {
+					bh = 0.052
+				}
+				synth := BlobCandidate{
+					CX:     round4(px),
+					CY:     round4(py),
+					BoxW:   round4(bw),
+					BoxH:   round4(bh),
+					BoxX:   clamp01(px - bw*0.5),
+					BoxY:   clamp01(py - bh*0.5),
+					AreaPx: f0.cand.AreaPx,
+				}
+				applyBlobCandidate(&frames[pinIdx], synth, p1x, p1y, nx, ny, w, h, rec.RFTimestampUs, clockOffsetUs, rollingShutterComp)
+				anchorIdxs = append(anchorIdxs, pinIdx)
+				sort.Ints(anchorIdxs)
+			}
+		} else {
+			// Fallback: check single corridor detection closest to d = 0 on pinIdx
+			bestDist := 36.0
+			var picked *BlobCandidate
+			for ci := range frames[pinIdx].Candidates {
+				c := &frames[pinIdx].Candidates[ci]
+				rx := c.CX*w - p1x
+				ry := c.CY*h - p1y
+				along := rx*tx + ry*ty
+				sd := math.Abs(rx*nx + ry*ny)
+				if along >= -0.2*segLen && along <= 1.2*segLen && sd < bestDist {
+					bestDist = sd
+					picked = c
+				}
+			}
+			if picked != nil {
+				applyBlobCandidate(&frames[pinIdx], *picked, p1x, p1y, nx, ny, w, h, rec.RFTimestampUs, clockOffsetUs, rollingShutterComp)
+				anchorIdxs = []int{pinIdx}
+			}
+		}
+	}
+
+	if len(anchorIdxs) > 0 {
+		fullTrack := extendFullFrameTrack(frames, anchorIdxs, p1x, p1y, nx, ny, w, h, rec.RFTimestampUs, clockOffsetUs, rollingShutterComp)
+		var maxArea int
+		var totalFlow float64
+		for i, k := range fullTrack {
+			frames[k].OnTrack = true
+			if frames[k].BlobAreaPx > maxArea {
+				maxArea = frames[k].BlobAreaPx
+			}
+			if i > 0 {
+				prev := frames[fullTrack[i-1]]
+				cur := frames[k]
+				span := math.Max(1.0, float64(k-fullTrack[i-1]))
+				totalFlow += math.Hypot((cur.BlobCX-prev.BlobCX)*w, (cur.BlobCY-prev.BlobCY)*h) / span
+			}
+		}
+		bridgeAndSmoothVisualTrack(frames, fullTrack, p1x, p1y, nx, ny, w, h, pinIdx)
+		if len(fullTrack) > 1 {
+			rec.FlowSpeedPxPerFr = round1(totalFlow / float64(len(fullTrack)-1))
+		}
+		if maxArea > 0 {
+			rec.BlobAreaPx = maxArea
+		}
+	}
+
+	idxCopy := pinIdx
+	rec.ManualFrameIdx = &idxCopy
+	rec.Status = PassStatusManual
+	rec.CrossingFrameIdx = pinIdx
+	rec.CamTimestampUs = frames[pinIdx].FrameTimestampUs
+	rec.Confidence = 1.0
+	rec.Frames = frames
+	populatePassBias(rec, framePeriodMs)
+}

@@ -606,3 +606,82 @@ func TestGatePostOcclusionCrossingLinksCleanly(t *testing.T) {
 		t.Fatalf("expected tight sub-frame crossing bias near 0 ms, got %v", rec.GateBiasMs)
 	}
 }
+
+func TestRetrackFromManualPinReconstructsTrajectoryAcrossWideOcclusion(t *testing.T) {
+	gate := gatecam.DefaultGateLine()
+	const n = 40
+	frames := make([]gatecam.FrameObservation, n)
+	baseNs := int64(2_000_000_000)
+
+	// Simulate an outdoor fabric arch gate where the wide near-side banner occludes frames 14..22
+	// AND a stationary wind-fluttering fabric flag sits at x = 0.43, y = 0.18 across all frames.
+	for i := 0; i < n; i++ {
+		cx := 0.14 + float64(i)*0.020 // crosses x = 0.50 at frame 18
+		var cands []gatecam.BlobCandidate
+		// Stationary wind-fluttering gate banner corner (large area, ~0 forward advance)
+		cands = append(cands, gatecam.BlobCandidate{
+			CX:     0.43 + 0.002*float64(i%3),
+			CY:     0.17,
+			BoxX:   0.40,
+			BoxY:   0.13,
+			BoxW:   0.06,
+			BoxH:   0.08,
+			AreaPx: 380,
+		})
+		// Drone visible before sleeve (0..13) and after emerging from sleeve (23..39)
+		if i <= 13 || i >= 23 {
+			cands = append(cands, gatecam.BlobCandidate{
+				CX:     cx,
+				CY:     0.46,
+				BoxX:   cx - 0.022,
+				BoxY:   0.435,
+				BoxW:   0.044,
+				BoxH:   0.050,
+				AreaPx: 96,
+			})
+		}
+		frames[i] = gatecam.FrameObservation{
+			Index:             i,
+			SensorTimestampNs: baseNs + int64(i)*5_000_000,
+			ExposureTimeNs:    1_000_000,
+			FrameWidth:        640,
+			FrameHeight:       360,
+			FrameTimestampUs:  uint64((baseNs + int64(i)*5_000_000 + 500_000) / 1000),
+			HasBlob:           true,
+			BlobCX:            cands[0].CX,
+			BlobCY:            cands[0].CY,
+			BlobAreaPx:        cands[0].AreaPx,
+			Candidates:        cands,
+		}
+	}
+
+	rec := &gatecam.PassRecord{
+		PassID:        1,
+		GateID:        1,
+		SlotIndex:     1,
+		Callsign:      "ONEEYE",
+		RFTimestampUs: frames[18].FrameTimestampUs - 50000,
+		Status:        gatecam.PassStatusNeedsManual,
+		AutoStatus:    gatecam.PassStatusNeedsManual,
+		GateSnapshot:  gate,
+		Frames:        frames,
+	}
+
+	// 1-click manual pin at frame 18 (even while occluded behind fabric pillar, with fluttering flag present!)
+	gatecam.RetrackFromManualPin(rec, nil, 18, nil, nil, 0, false)
+	if rec.Status != gatecam.PassStatusManual || rec.CrossingFrameIdx != 18 {
+		t.Fatalf("expected MANUAL status at frame 18, got status=%s idx=%d", rec.Status, rec.CrossingFrameIdx)
+	}
+	onTrack := 0
+	for _, f := range rec.Frames {
+		if f.OnTrack {
+			onTrack++
+			if f.BlobCY < 0.30 {
+				t.Fatalf("expected tracker to ignore fluttering flag at y=0.17, got y=%.2f", f.BlobCY)
+			}
+		}
+	}
+	if onTrack < 30 {
+		t.Fatalf("expected full entry-to-exit trajectory (>=30 frames onTrack), got %d", onTrack)
+	}
+}

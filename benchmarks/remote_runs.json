@@ -1,5 +1,37 @@
 [
   {
+    "file": "2026-12-12-outdoor-5in-ble-run2-200fps.zip",
+    "label": "Outdoor 5\" Quad · BLE #2 (200 FPS · 9 Laps)",
+    "src": "https://huggingface.co/datasets/kaack/slaprf-gatecam-benchmarks/resolve/main/runs/2026-12-12-outdoor-5in-ble-run2-200fps.zip",
+    "fps": 200,
+    "validPasses": 10,
+    "lapCount": 9,
+    "meanLapDeltaMs": -6.23,
+    "stdLapDeltaMs": 39.72,
+    "p95AbsLapDeltaMs": 54.37,
+    "maxAbsLapDeltaMs": 54.37,
+    "meanBiasMs": -49.42,
+    "stdBiasMs": 31.24,
+    "releaseTag": "v0.1.10",
+    "timerLabel": "Waveshare ESP32-C5-WIFI6-KIT (BLE)"
+  },
+  {
+    "file": "2026-12-12-outdoor-5in-ble-run1-200fps.zip",
+    "label": "Outdoor 5\" Quad · BLE #1 (200 FPS · 5 Laps)",
+    "src": "https://huggingface.co/datasets/kaack/slaprf-gatecam-benchmarks/resolve/main/runs/2026-12-12-outdoor-5in-ble-run1-200fps.zip",
+    "fps": 200,
+    "validPasses": 6,
+    "lapCount": 5,
+    "meanLapDeltaMs": -12.84,
+    "stdLapDeltaMs": 29.75,
+    "p95AbsLapDeltaMs": 50.11,
+    "maxAbsLapDeltaMs": 50.11,
+    "meanBiasMs": -53.71,
+    "stdBiasMs": 26.55,
+    "releaseTag": "v0.1.10",
+    "timerLabel": "Waveshare ESP32-C5-WIFI6-KIT (BLE)"
+  },
+  {
     "file": "2026-12-06-indoor-tinywhoop-usb-run2-240fps.zip",
     "label": "Indoor Tiny Whoop · USB #2 (240 FPS · 9 Laps)",
     "src": "https://huggingface.co/datasets/kaack/slaprf-gatecam-benchmarks/resolve/main/runs/2026-12-06-indoor-tinywhoop-usb-run2-240fps.zip",

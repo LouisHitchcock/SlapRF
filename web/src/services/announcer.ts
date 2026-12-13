@@ -67,6 +67,18 @@ export function resolveHeatStageFormat(
 }
 
 const STORAGE_KEY = "gate-timer.announcer";
+const LEADER_STORAGE_KEY = "gate-timer.announcer-leader";
+const LEADER_CHANNEL_NAME = "slaprf.announcer.leader";
+const LEADER_HEARTBEAT_MS = 2500;
+const LEADER_TTL_MS = 12_000;
+let nextAnnouncerTabSeq = 1;
+
+interface AnnouncerLeaderLease {
+  tabId: string;
+  claimedAt: number;
+  beatAt: number;
+  visible: boolean;
+}
 const PREFERRED_DEFAULT_VOICE = "Google US English";
 export const ANDROID_SYSTEM_VOICE_URI = "android:system";
 const ANDROID_SYSTEM_VOICE: SpeechSynthesisVoice = {
@@ -249,10 +261,17 @@ export class Announcer {
   private currentStarted = false;
   private blockedByAutoplay = false;
   private lastUnspokenEntry: { text: string; queuedAt: number; slotIndex?: number; maxAgeMs?: number } | null = null;
+  private readonly tabId: string;
+  private myClaimedAt = 0;
+  private observedLeader: AnnouncerLeaderLease | null = null;
+  private leaderChannel: BroadcastChannel | null = null;
+  private leaderBeatTimer = 0;
 
   constructor(store: AppStore) {
     this.store = store;
+    this.tabId = `tab-${Date.now().toString(36)}-${nextAnnouncerTabSeq++}-${Math.random().toString(36).slice(2, 7)}`;
     this.prefs = loadPrefs();
+    this.initAudioLeaderElection();
     const caps = capabilitiesSnapshot();
     if (caps.probed && caps.demoMode && !hasSavedPrefs()) {
       this.prefs.enabled = true;
@@ -296,6 +315,7 @@ export class Announcer {
         this.unloading = true;
         window.clearTimeout(this.timingConnTimer);
         this.timingConnTimer = 0;
+        this.releaseAudioLeadership();
       };
       window.addEventListener("pagehide", onUnload);
       window.addEventListener("beforeunload", onUnload);
@@ -316,7 +336,7 @@ export class Announcer {
     this.unsubscribers.push(store.onTelemetryFrame((frame) => this.onTelemetryBeep(frame)));
     this.unsubscribers.push(
       store.onPackSealed((lapCount, nextName) => {
-        if (this.prefs.enabled) {
+        if (this.prefs.enabled && this.isPassiveAudioLeader()) {
           this.say(
             `Pack saved, ${lapCount} ${lapCount === 1 ? "lap" : "laps"}. ${nextName} armed`,
             false,
@@ -617,6 +637,7 @@ export class Announcer {
    * user gesture occurred, the first click wakes and announces `"Announcer on"` instead of muting.
    */
   public toggleEnabledFromGesture(): void {
+    this.claimAudioLeadership(true);
     if (this.prefs.enabled && this.blockedByAutoplay) {
       this.blockedByAutoplay = false;
       this.update({ enabled: true });
@@ -631,6 +652,9 @@ export class Announcer {
 
   /** Enabling must happen from a click the first time (browser autoplay policy). */
   public update(next: Partial<AnnouncerPrefs>): void {
+    if (next.enabled !== undefined) {
+      this.claimAudioLeadership(true);
+    }
     const wasEnabled = this.prefs.enabled;
     const wasVoiceURI = this.prefs.voiceURI;
     if (next.enabled !== undefined) {
@@ -689,6 +713,7 @@ export class Announcer {
 
   public stop(): void {
     this.stopped = true;
+    this.releaseAudioLeadership();
     this.prefs.enabled = false;
     this.unbindGestureUnlock?.();
     window.clearTimeout(this.folaAutoTimer);
@@ -826,7 +851,7 @@ export class Announcer {
       return;
     }
     this.lastTimingConnected = cur;
-    if (!this.prefs.enabled) {
+    if (!this.prefs.enabled || !this.isPassiveAudioLeader()) {
       return;
     }
     this.queue = this.queue.filter(
@@ -874,6 +899,7 @@ export class Announcer {
   }
 
   public test(customPhrase?: string): void {
+    this.claimAudioLeadership(true);
     this.wakeAudio();
     if (customPhrase !== undefined) {
       this.prefs = { ...this.prefs, testPhrase: customPhrase };
@@ -887,6 +913,7 @@ export class Announcer {
   public speakImmediate(phrase: string): void {
     const clean = (phrase ?? "").trim();
     if (!clean) return;
+    this.claimAudioLeadership(true);
     this.wakeAudio();
     this.say(clean, true, true);
   }
@@ -904,6 +931,7 @@ export class Announcer {
     if (!this.prefs.enabled) {
       return;
     }
+    this.claimAudioLeadership(true);
     const isQual = isQualifierStageFormat(stageFormat);
     const nextOn = isQual
       ? !(this.prefs.qualifierLapCallouts !== false)
@@ -982,6 +1010,9 @@ export class Announcer {
       lapNumber: lap.lapNumber,
       completedAtUs: lap.completedAtUs,
     });
+    if (!this.isPassiveAudioLeader()) {
+      return;
+    }
 
     const liveHit = this.getLiveRunningRaceHeatContext();
     if (liveHit) {
@@ -1230,6 +1261,9 @@ export class Announcer {
    * after a beep) and suppresses any repeat beep on the same `(gateId, slotIndex)` inside `minLapSec`.
    */
   private onTelemetryBeep(frame: TimerTelemetryFrame): void {
+    if (!this.isPassiveAudioLeader()) {
+      return;
+    }
     // In AI detector mode (on real hardware), `enterDbm`/`exitDbm` Classic thresholds are inactive;
     // let authoritative AI `GateCrossingEvent`s (`onCrossingBeep`) drive 100% of crossing beeps so
     // passes peaking near/below Classic `enterDbm + 4.2 dB` (e.g. -55..-65 dBm on 25mW) never go silent!
@@ -1469,7 +1503,7 @@ export class Announcer {
    * or RotorHazard), plus safety fallback when Classic client-side telemetry did not already sound.
    */
   private onCrossingBeep(ev: GateCrossingEvent): void {
-    if (ev.invalidReason) return;
+    if (ev.invalidReason || !this.isPassiveAudioLeader()) return;
     this.syncScopeResetIfNeeded();
     const scopedStore = this.getActiveCrossingScopeStore();
     const eff = pilotGateRulesAt(scopedStore, ev.gateId, ev.slotIndex);
@@ -1545,6 +1579,9 @@ export class Announcer {
     if (ev.timestampUs > 0) {
       this.lastStartPassTsUs.set(ev.slotIndex, ev.timestampUs);
     }
+    if (!this.isPassiveAudioLeader()) {
+      return;
+    }
 
     const liveHit = this.getLiveRunningRaceHeatContext();
     if (liveHit) {
@@ -1565,7 +1602,7 @@ export class Announcer {
   }
 
   private onRaceAnnouncement(ann: RaceAnnouncement): void {
-    if (!this.prefs.enabled) return;
+    if (!this.prefs.enabled || !this.isPassiveAudioLeader()) return;
     const pilot = ann.slotIndex ? this.store.pilot(ann.slotIndex) : undefined;
     const name = ann.callsign ? spokenName(ann.callsign, pilot?.phoneticName) : "";
     switch (ann.kind) {
@@ -1918,6 +1955,7 @@ export class Announcer {
     this.idleTimer = 0;
     if (
       !this.prefs.enabled ||
+      !this.isPassiveAudioLeader() ||
       !this.store.raceArmed ||
       !this.supported ||
       this.quipSpokenInCurrentLull
@@ -2287,6 +2325,7 @@ export class Announcer {
       }
       cleanupListeners();
       this.blockedByAutoplay = false;
+      this.claimAudioLeadership(true);
       if (!this.prefs.enabled) return;
       this.wakeAudio();
 
@@ -2341,6 +2380,304 @@ export class Announcer {
     window.addEventListener("click", unlock, true);
     window.addEventListener("touchend", unlock, true);
     window.addEventListener("keydown", unlock, true);
+  }
+
+  // ---- multi-tab audio leader election ------------------------------------
+
+  private isTabVisible(): boolean {
+    if (typeof document === "undefined") return true;
+    return document.visibilityState !== "hidden" && !document.hidden;
+  }
+
+  private parseLeaderLease(raw: unknown): AnnouncerLeaderLease | null {
+    if (!raw || typeof raw !== "object") return null;
+    const r = raw as Record<string, unknown>;
+    if (
+      typeof r.tabId !== "string" ||
+      !r.tabId ||
+      typeof r.claimedAt !== "number" ||
+      typeof r.beatAt !== "number" ||
+      !Number.isFinite(r.claimedAt) ||
+      !Number.isFinite(r.beatAt)
+    ) {
+      return null;
+    }
+    return {
+      tabId: r.tabId,
+      claimedAt: r.claimedAt,
+      beatAt: r.beatAt,
+      visible: Boolean(r.visible),
+    };
+  }
+
+  private readStoredLeader(): AnnouncerLeaderLease | null {
+    try {
+      const raw = localStorage.getItem(LEADER_STORAGE_KEY);
+      if (!raw) return null;
+      return this.parseLeaderLease(JSON.parse(raw));
+    } catch {
+      return null;
+    }
+  }
+
+  private writeLeaderLease(lease: AnnouncerLeaderLease): void {
+    this.observedLeader = lease;
+    try {
+      localStorage.setItem(LEADER_STORAGE_KEY, JSON.stringify(lease));
+    } catch {
+      // ignore storage quota / privacy errors
+    }
+  }
+
+  private getEffectiveLeader(now = Date.now()): AnnouncerLeaderLease | null {
+    const mem =
+      this.observedLeader && now - this.observedLeader.beatAt <= LEADER_TTL_MS
+        ? this.observedLeader
+        : null;
+    // Fast path: when our in-memory observed lease was refreshed recently (< 1.5s), skip localStorage JSON parsing at 50 Hz.
+    if (mem && now - mem.beatAt < 1500) {
+      return mem;
+    }
+    const stored = this.readStoredLeader();
+    const validStored = stored && now - stored.beatAt <= LEADER_TTL_MS ? stored : null;
+    if (!mem) {
+      this.observedLeader = validStored;
+      return validStored;
+    }
+    if (!validStored) {
+      return mem;
+    }
+    const pick =
+      validStored.claimedAt > mem.claimedAt ||
+      (validStored.claimedAt === mem.claimedAt && validStored.beatAt >= mem.beatAt)
+        ? validStored
+        : mem;
+    this.observedLeader = pick;
+    return pick;
+  }
+
+  /**
+   * Claims single-tab audio output leadership across all open SlapRF browser tabs on the same
+   * origin so background `#/gatecam` or duplicate `#/practice` tabs never echo callouts or beeps.
+   */
+  public claimAudioLeadership(fromUserAction = false): void {
+    if (this.stopped || this.unloading) return;
+    const now = Date.now();
+    const visible = this.isTabVisible() || fromUserAction;
+    const cur = this.getEffectiveLeader(now);
+    if (!fromUserAction && !visible && cur && cur.tabId !== this.tabId && cur.visible) {
+      return;
+    }
+    this.myClaimedAt = Math.max(now, (cur?.claimedAt ?? 0) + 1);
+    const lease: AnnouncerLeaderLease = {
+      tabId: this.tabId,
+      claimedAt: this.myClaimedAt,
+      beatAt: now,
+      visible,
+    };
+    this.writeLeaderLease(lease);
+    try {
+      this.leaderChannel?.postMessage({ type: "claim", lease });
+    } catch {
+      // ignore closed channel errors
+    }
+  }
+
+  /**
+   * Returns `true` for the single active leader tab responsible for speaking live callouts and
+   * sounding crossing beeps. Refreshes the leader lease on incoming telemetry/events so leadership
+   * stays pinned even when the user switches focus to another application while flying.
+   */
+  public isPassiveAudioLeader(): boolean {
+    if (this.stopped || this.unloading) return false;
+    const now = Date.now();
+    const cur = this.getEffectiveLeader(now);
+    if (!cur) {
+      this.claimAudioLeadership(false);
+      return true;
+    }
+    if (cur.tabId === this.tabId) {
+      if (now - cur.beatAt >= 1500) {
+        const refreshed: AnnouncerLeaderLease = {
+          tabId: this.tabId,
+          claimedAt: this.myClaimedAt || cur.claimedAt,
+          beatAt: now,
+          visible: this.isTabVisible(),
+        };
+        this.writeLeaderLease(refreshed);
+        try {
+          this.leaderChannel?.postMessage({ type: "beat", lease: refreshed });
+        } catch {
+          // ignore channel errors
+        }
+      }
+      return true;
+    }
+    return false;
+  }
+
+  private initAudioLeaderElection(): void {
+    if (typeof window === "undefined") return;
+    const handleRemoteMessage = (data: unknown) => {
+      if (this.stopped || this.unloading || !data || typeof data !== "object") return;
+      const msg = data as { type?: string; tabId?: string; lease?: unknown };
+      if ((msg.type === "claim" || msg.type === "beat") && msg.lease) {
+        const lease = this.parseLeaderLease(msg.lease);
+        if (!lease || lease.tabId === this.tabId) return;
+        const cur = this.observedLeader;
+        if (
+          !cur ||
+          lease.claimedAt > cur.claimedAt ||
+          (lease.claimedAt === cur.claimedAt && lease.beatAt >= cur.beatAt)
+        ) {
+          this.observedLeader = lease;
+          if (msg.type === "claim" && lease.claimedAt >= this.myClaimedAt) {
+            this.clear();
+          }
+        }
+      } else if (msg.type === "release" && typeof msg.tabId === "string") {
+        if (this.observedLeader?.tabId === msg.tabId) {
+          this.observedLeader = null;
+        }
+        if (this.isTabVisible()) {
+          this.claimAudioLeadership(false);
+        }
+      }
+    };
+
+    if (typeof BroadcastChannel !== "undefined") {
+      try {
+        const ch = new BroadcastChannel(LEADER_CHANNEL_NAME);
+        ch.onmessage = (ev) => handleRemoteMessage(ev.data);
+        this.leaderChannel = ch;
+      } catch {
+        this.leaderChannel = null;
+      }
+    }
+
+    const existing = this.getEffectiveLeader();
+    if (!existing || this.isTabVisible()) {
+      this.claimAudioLeadership(false);
+    }
+
+    const onFocusOrVisible = () => {
+      if (this.stopped || this.unloading) return;
+      if (this.isTabVisible()) {
+        const cur = this.getEffectiveLeader();
+        if (!cur || cur.tabId !== this.tabId || !cur.visible) {
+          this.claimAudioLeadership(true);
+        }
+      }
+    };
+    const onUserInteract = () => {
+      if (this.stopped || this.unloading) return;
+      const cur = this.getEffectiveLeader();
+      if (!cur || cur.tabId !== this.tabId) {
+        this.claimAudioLeadership(true);
+      }
+    };
+    const onStorage = (ev: StorageEvent) => {
+      if (this.stopped || this.unloading) return;
+      if (ev.key === LEADER_STORAGE_KEY) {
+        if (!ev.newValue) {
+          this.observedLeader = null;
+          if (this.isTabVisible()) {
+            this.claimAudioLeadership(false);
+          }
+          return;
+        }
+        try {
+          const lease = this.parseLeaderLease(JSON.parse(ev.newValue));
+          if (lease && lease.tabId !== this.tabId) {
+            const wasLeader = !this.observedLeader || this.observedLeader.tabId === this.tabId;
+            this.observedLeader = lease;
+            if (wasLeader && lease.claimedAt >= this.myClaimedAt) {
+              this.clear();
+            }
+          }
+        } catch {
+          // ignore malformed storage values
+        }
+      } else if (ev.key === STORAGE_KEY) {
+        this.prefs = loadPrefs();
+        if (!this.prefs.enabled) {
+          this.clear();
+          this.sleepAudio();
+        }
+        this.notify();
+      }
+    };
+
+    window.addEventListener("focus", onFocusOrVisible);
+    document.addEventListener("visibilitychange", onFocusOrVisible);
+    window.addEventListener("pointerdown", onUserInteract, { capture: true, passive: true });
+    window.addEventListener("keydown", onUserInteract, { capture: true, passive: true });
+    window.addEventListener("storage", onStorage);
+
+    this.leaderBeatTimer = window.setInterval(() => {
+      if (this.stopped || this.unloading) return;
+      const now = Date.now();
+      const cur = this.getEffectiveLeader(now);
+      if (!cur) {
+        if (this.isTabVisible()) {
+          this.claimAudioLeadership(false);
+        }
+        return;
+      }
+      if (cur.tabId === this.tabId) {
+        const refreshed: AnnouncerLeaderLease = {
+          tabId: this.tabId,
+          claimedAt: this.myClaimedAt || cur.claimedAt,
+          beatAt: now,
+          visible: this.isTabVisible(),
+        };
+        this.writeLeaderLease(refreshed);
+        try {
+          this.leaderChannel?.postMessage({ type: "beat", lease: refreshed });
+        } catch {
+          // ignore channel errors
+        }
+      }
+    }, LEADER_HEARTBEAT_MS);
+
+    this.unsubscribers.push(() => {
+      window.removeEventListener("focus", onFocusOrVisible);
+      document.removeEventListener("visibilitychange", onFocusOrVisible);
+      window.removeEventListener("pointerdown", onUserInteract, true);
+      window.removeEventListener("keydown", onUserInteract, true);
+      window.removeEventListener("storage", onStorage);
+    });
+  }
+
+  private releaseAudioLeadership(): void {
+    if (this.leaderBeatTimer) {
+      window.clearInterval(this.leaderBeatTimer);
+      this.leaderBeatTimer = 0;
+    }
+    const stored = this.readStoredLeader();
+    if (stored && stored.tabId === this.tabId) {
+      try {
+        localStorage.removeItem(LEADER_STORAGE_KEY);
+      } catch {
+        // ignore storage errors
+      }
+    }
+    if (this.observedLeader?.tabId === this.tabId) {
+      this.observedLeader = null;
+    }
+    if (this.leaderChannel) {
+      try {
+        this.leaderChannel.postMessage({ type: "release", tabId: this.tabId });
+      } catch {
+        // ignore postMessage errors
+      }
+      try {
+        this.leaderChannel.close();
+      } catch {
+        // ignore close errors
+      }
+      this.leaderChannel = null;
+    }
   }
 }
 

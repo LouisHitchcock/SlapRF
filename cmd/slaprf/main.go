@@ -191,7 +191,7 @@ func main() {
 	}
 
 	httpSrv := &http.Server{
-		Handler:           handler,
+		Handler:           wrapLoopbackLocalhostRedirect(boundAddr, handler),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -237,6 +237,34 @@ func browserURLForAddr(bound string) string {
 		host = "127.0.0.1"
 	}
 	return "http://" + net.JoinHostPort(host, port)
+}
+
+// wrapLoopbackLocalhostRedirect canonicalizes top-level SPA loads on `http://localhost:<port>/`
+// to `http://127.0.0.1:<port>/` when listening on IPv4 so all local browser tabs share a single
+// origin (localStorage, BroadcastChannel audio leader election, and OPFS neural voice cache),
+// while keeping `/v1/*` REST and WebSocket requests on `localhost:<port>` untouched.
+func wrapLoopbackLocalhostRedirect(bound string, next http.Handler) http.Handler {
+	boundHost, boundPort, err := net.SplitHostPort(bound)
+	if err != nil || boundPort == "" {
+		return next
+	}
+	if boundHost != "" && boundHost != "127.0.0.1" && boundHost != "0.0.0.0" {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.URL.Path == "/" {
+			reqHost := r.Host
+			if h, _, splitErr := net.SplitHostPort(r.Host); splitErr == nil {
+				reqHost = h
+			}
+			if strings.EqualFold(reqHost, "localhost") {
+				target := "http://" + net.JoinHostPort("127.0.0.1", boundPort) + r.URL.RequestURI()
+				http.Redirect(w, r, target, http.StatusTemporaryRedirect)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func isHeadlessLinux() bool {

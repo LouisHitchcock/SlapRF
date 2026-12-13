@@ -1236,6 +1236,88 @@ describe("services/announcer — Phonetic Names, Lap Formatting, Queue Dedup & W
     }
   });
 
+  it("elects a single audio leader across multiple open browser tabs so callouts and beeps never echo", async () => {
+    const rig = installFakeSpeechAndAudio();
+    const makeTabStore = () =>
+      makeStore({
+        pilots: [
+          makePilot(4, {
+            callsign: "OneEye",
+            enabled: true,
+            channel: 3,
+            enterThreshold: -58,
+            exitThreshold: -68,
+          }),
+        ],
+        gates: [makeGate(1, { role: "START_FINISH", trackOrder: 1, assignedTimerId: 1 })],
+        rules: {
+          minLapSec: 5,
+          maxLapSec: 120,
+          minCrossingSec: 0.12,
+          beepOnCross: true,
+          beepMode: "peak",
+        },
+      });
+    const storeTabA = makeTabStore();
+    const storeTabB = makeTabStore();
+    const annTabA = new Announcer(storeTabA);
+    annTabA.update({ enabled: true, voiceURI: "system", voiceExplicit: true });
+    const annTabB = new Announcer(storeTabB);
+    // Allow BroadcastChannel claim message from Tab B to deliver to Tab A
+    await new Promise((r) => window.setTimeout(r, 15));
+    rig.spokenTexts.length = 0;
+    try {
+      expect(annTabB.isPassiveAudioLeader()).toBe(true);
+      expect(annTabA.isPassiveAudioLeader()).toBe(false);
+
+      const startIdx = rig.oscillatorsStarted.length;
+      const nonKeepAwake = () => rig.oscillatorsStarted.slice(startIdx).filter((hz) => hz !== 440);
+
+      // Both open tabs receive the exact same WebSocket telemetry + start-gate crossing for OneEye:
+      // ONLY the leader tab (Tab B) beeps once and speaks "OneEye" once!
+      for (const s of [storeTabA, storeTabB]) {
+        s.ingestTelemetry({ timerId: 1, seqNum: 1, timestampUs: 10_000_000, rssi: [-82] });
+        s.ingestTelemetry({ timerId: 1, seqNum: 2, timestampUs: 10_050_000, rssi: [-50] });
+        s.ingestTelemetry({ timerId: 1, seqNum: 3, timestampUs: 10_120_000, rssi: [-42] });
+        s.ingestTelemetry({ timerId: 1, seqNum: 4, timestampUs: 10_145_000, rssi: [-43.5] });
+        s.ingestTelemetry({ timerId: 1, seqNum: 5, timestampUs: 10_170_000, rssi: [-46.0] });
+        s.ingestTelemetry({ timerId: 1, seqNum: 6, timestampUs: 10_300_000, rssi: [-74] });
+        s.ingestCrossing(
+          makeCrossing(2, 1, 4, 10_120_000, { isStartFinish: true, startedLap: true })
+        );
+      }
+      expect(nonKeepAwake().length).toBe(1);
+      expect(rig.spokenTexts).toEqual(["OneEye"]);
+      rig.finishCurrentSpeech();
+
+      // Focusing/clicking Tab A transfers leadership to Tab A; completed lap delivered to both tabs speaks ONCE!
+      annTabA.claimAudioLeadership(true);
+      await new Promise((r) => window.setTimeout(r, 15));
+      expect(annTabA.isPassiveAudioLeader()).toBe(true);
+      expect(annTabB.isPassiveAudioLeader()).toBe(false);
+
+      for (const s of [storeTabA, storeTabB]) {
+        s.ingestLap(makeLap(1, 4, 1, 16.24, { callsign: "OneEye", completedAtUs: 26_360_000 }), []);
+      }
+      await new Promise((r) => window.setTimeout(r, 140));
+      expect(rig.spokenTexts).toEqual(["OneEye", "OneEye, 16.24"]);
+      rig.finishCurrentSpeech();
+
+      // Closing Tab A releases its lease so Tab B automatically resumes audio leadership!
+      annTabA.stop();
+      await new Promise((r) => window.setTimeout(r, 15));
+      expect(annTabB.isPassiveAudioLeader()).toBe(true);
+      storeTabB.ingestCrossing(
+        makeCrossing(9, 1, 4, 40_000_000, { isStartFinish: true, startedLap: true })
+      );
+      await new Promise((r) => window.setTimeout(r, 140));
+      expect(rig.spokenTexts).toEqual(["OneEye", "OneEye, 16.24", "OneEye"]);
+    } finally {
+      annTabA.stop();
+      annTabB.stop();
+    }
+  });
+
   it("expands compact heat and Chase the Ace short codes into natural spoken phrases", () => {
     expect(formatSpokenHeatLabel({ id: "Q1-1", shortLabel: "Q1-H1" })).toBe(
       "Qualifying Round 1, Heat 1"

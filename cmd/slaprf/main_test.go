@@ -1,6 +1,8 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"testing"
 )
@@ -33,5 +35,30 @@ func TestFormatLANURLs(t *testing.T) {
 	want := []string{"http://raspberrypi.local:8090", "http://10.0.0.59:8090"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("formatLANURLs = %v, want %v", got, want)
+	}
+}
+
+func TestWrapLoopbackLocalhostRedirect(t *testing.T) {
+	h := wrapLoopbackLocalhostRedirect("127.0.0.1:8090", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	// Top-level SPA load on localhost:8090 redirects to canonical 127.0.0.1:8090 origin.
+	reqRoot := httptest.NewRequest(http.MethodGet, "http://localhost:8090/?voice=orus", nil)
+	recRoot := httptest.NewRecorder()
+	h.ServeHTTP(recRoot, reqRoot)
+	if recRoot.Code != http.StatusTemporaryRedirect {
+		t.Fatalf("GET / on localhost status = %d, want %d", recRoot.Code, http.StatusTemporaryRedirect)
+	}
+	if loc := recRoot.Header().Get("Location"); loc != "http://127.0.0.1:8090/?voice=orus" {
+		t.Fatalf("Location = %q, want %q", loc, "http://127.0.0.1:8090/?voice=orus")
+	}
+
+	// API requests on localhost:8090/v1/* are served directly without redirect.
+	reqAPI := httptest.NewRequest(http.MethodGet, "http://localhost:8090/v1/state", nil)
+	recAPI := httptest.NewRecorder()
+	h.ServeHTTP(recAPI, reqAPI)
+	if recAPI.Code != http.StatusOK {
+		t.Fatalf("GET /v1/state on localhost status = %d, want %d", recAPI.Code, http.StatusOK)
 	}
 }

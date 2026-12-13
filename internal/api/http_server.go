@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -158,22 +159,43 @@ func (s *Server) RealEngine() *tracker.Engine {
 }
 
 type statusCaptureWriter struct {
-	http.ResponseWriter
+	header http.Header
+	buf    bytes.Buffer
 	status int
+}
+
+func newStatusCaptureWriter() *statusCaptureWriter {
+	return &statusCaptureWriter{
+		header: make(http.Header),
+	}
+}
+
+func (w *statusCaptureWriter) Header() http.Header {
+	return w.header
 }
 
 func (w *statusCaptureWriter) WriteHeader(code int) {
 	if w.status == 0 {
 		w.status = code
 	}
-	w.ResponseWriter.WriteHeader(code)
 }
 
 func (w *statusCaptureWriter) Write(b []byte) (int, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
-	return w.ResponseWriter.Write(b)
+	return w.buf.Write(b)
+}
+
+func (w *statusCaptureWriter) flushTo(dst http.ResponseWriter, code int) {
+	dstHdr := dst.Header()
+	for k, vals := range w.header {
+		for _, v := range vals {
+			dstHdr.Add(k, v)
+		}
+	}
+	dst.WriteHeader(code)
+	_, _ = dst.Write(w.buf.Bytes())
 }
 
 // RegisterRoutes attaches all core `/v1/*` resource routes onto `mux`, wrapping mutating handlers
@@ -189,7 +211,7 @@ func (w *statusCaptureWriter) Write(b []byte) (int, error) {
 func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	wrap := func(h http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			rec := &statusCaptureWriter{ResponseWriter: w}
+			rec := newStatusCaptureWriter()
 			h(rec, r)
 			code := rec.status
 			if code == 0 {
@@ -200,6 +222,7 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 					s.hooks.OnMutation()
 				}
 			}
+			rec.flushTo(w, code)
 		}
 	}
 

@@ -381,6 +381,13 @@ func (m *laprfManager) Connect(req SavedLapRFTarget) (LapRFDiagSnapshot, error) 
 		},
 	})
 	m.sessions[assignedID] = sess
+	if !m.simMode {
+		if transport == "usb" {
+			m.activeMode = domain.HardwareModeLapRFUSB
+		} else {
+			m.activeMode = domain.HardwareModeLapRF
+		}
+	}
 	m.mu.Unlock()
 
 	m.persistTargetsForMode(transport == "usb")
@@ -416,6 +423,7 @@ func (m *laprfManager) runSessionLoop(ctx context.Context, sess *laprfManagedSes
 	backoff := 1500 * time.Millisecond
 	for {
 		if ctx.Err() != nil {
+			reportFirst(ctx.Err())
 			return
 		}
 		var runErr error

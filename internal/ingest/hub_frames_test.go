@@ -346,3 +346,95 @@ func TestGainsFrameEncodingAndHubPushOnRuleUpdates(t *testing.T) {
 		t.Fatalf("expected restore gains frame def=38 ovr=[], got ok=%v def=%d ovr=%+v", ok, defGain, ovr)
 	}
 }
+
+func TestBLEHubSingleAndCoalescedSpokeFrames(t *testing.T) {
+	eng := tracker.NewRealEngine()
+	rx := NewHubFrameDecoder(eng)
+
+	// BLE Hub H1 sweeps at 50 Hz (20 ms), while unchanged ESP-NOW Spokes T1 and T2 sweep at 100 Hz (10 ms).
+	rx.BindSlotHello(1, "AFD6BE61", true, 50, "H1")
+	rx.BindSlotHello(2, "B0153F45", false, 100, "T1")
+	rx.BindSlotHello(3, "7B1C4D9C", false, 100, "T2")
+
+	var hubFrames, t1Frames, t2Frames []domain.TimerTelemetryFrame
+	var wireBytes int
+
+	for sf := 0; sf < 50; sf++ { // 1.0 second (50 x 20 ms superframes)
+		nowUs := uint64(1_000_000 + sf*20_000)
+
+		// 1. Hub emits 16-byte 0xC5 0x61 SINGLE frame (18 B with [0x1E][16] prefix) every 20 ms.
+		var hubRssi [domain.MaxPilotPoolSize]float32
+		hubRssi[0] = -70.0 + float32(sf%10)*0.5
+		hPkt := EncodeSingleFrame(1, 4100, -91, domain.TimerTelemetryFrame{
+			SeqNum: uint32(sf),
+			RSSI:   hubRssi,
+		})
+		wireBytes += 2 + len(hPkt)
+		hubFrames = append(hubFrames, rx.DecodePacket(hPkt, nowUs)...)
+
+		// 2. Spokes T1 and T2: Hub coalesces Gap 0 + Gap 1 into 2-sample 0xC5 0x60 frames (28 B with [0x1E][26]).
+		// Simulate an ESP-NOW drop on T1 at sf == 20 (Gap 0 missed on sf=20, recovered in a 3-sample window).
+		s0 := uint32(sf * 2)
+		s1 := uint32(sf*2 + 1)
+		var r0, r1 [domain.MaxPilotPoolSize]float32
+		r0[0] = -64.5
+		r1[0] = -63.0
+		if sf == 20 {
+			// Gap 0 dropped in air; only Gap 1 did not arrive yet -> simulate single sample s0 skipped, then sf=21 recovers 3 samples!
+			t2Pkt := EncodeWindowFrame(3, 4100, -91, []domain.TimerTelemetryFrame{
+				{SeqNum: s0, RSSI: r0},
+				{SeqNum: s1, RSSI: r1},
+			})
+			wireBytes += 2 + len(t2Pkt)
+			t2Frames = append(t2Frames, rx.DecodePacket(t2Pkt, nowUs+19_600)...)
+			continue
+		}
+		if sf == 21 {
+			// T1 recovers missed sf=20 samples via its 4-sample ESP-NOW window (4 samples coalesced by Hub).
+			prev0 := uint32(20 * 2)
+			prev1 := uint32(20*2 + 1)
+			t1Recover := EncodeWindowFrame(2, 4100, -91, []domain.TimerTelemetryFrame{
+				{SeqNum: prev0, RSSI: r0},
+				{SeqNum: prev1, RSSI: r1},
+				{SeqNum: s0, RSSI: r0},
+				{SeqNum: s1, RSSI: r1},
+			})
+			wireBytes += 2 + len(t1Recover)
+			t1Frames = append(t1Frames, rx.DecodePacket(t1Recover, nowUs+19_600)...)
+		} else {
+			t1Pkt := EncodeWindowFrame(2, 4100, -91, []domain.TimerTelemetryFrame{
+				{SeqNum: s0, RSSI: r0},
+				{SeqNum: s1, RSSI: r1},
+			})
+			wireBytes += 2 + len(t1Pkt)
+			t1Frames = append(t1Frames, rx.DecodePacket(t1Pkt, nowUs+19_600)...)
+		}
+
+		t2Pkt := EncodeWindowFrame(3, 4100, -91, []domain.TimerTelemetryFrame{
+			{SeqNum: s0, RSSI: r0},
+			{SeqNum: s1, RSSI: r1},
+		})
+		wireBytes += 2 + len(t2Pkt)
+		t2Frames = append(t2Frames, rx.DecodePacket(t2Pkt, nowUs+19_600)...)
+	}
+
+	if len(hubFrames) != 50 {
+		t.Fatalf("expected 50 Hub frames (50 Hz), got %d", len(hubFrames))
+	}
+	if len(t1Frames) != 100 {
+		t.Fatalf("expected 100 T1 frames (100 Hz with ESP-NOW gap recovery), got %d", len(t1Frames))
+	}
+	if len(t2Frames) != 100 {
+		t.Fatalf("expected 100 T2 frames (100 Hz), got %d", len(t2Frames))
+	}
+	for i := 1; i < len(t1Frames); i++ {
+		dt := t1Frames[i].TimestampUs - t1Frames[i-1].TimestampUs
+		if dt < 9_000 || dt > 11_000 {
+			t.Fatalf("T1 sample %d->%d expected ~10000 us step, got %d us", i-1, i, dt)
+		}
+	}
+	// 3 timers over 1 second must stay well below macOS's 5,050 B/s 30 ms BLE ceiling (~3,700 B/s vs old 11,500 B/s).
+	if wireBytes > 3800 {
+		t.Fatalf("expected 3-timer BLE binary rate <= 3800 B/s, got %d B/s", wireBytes)
+	}
+}

@@ -90,6 +90,17 @@ typedef struct {
 } timer_window_frame_t;
 
 typedef struct {
+    uint8_t  magic0;                          // 0xC5
+    uint8_t  magic1;                          // 0x61 (FRAME_MAGIC_SINGLE)
+    uint8_t  slot;                            // 1 = Hub, 2..7 = Spokes
+    uint8_t  seq_num;
+    uint16_t battery_mv;
+    int8_t   noise_floor_dbm;
+    uint8_t  rssi_half_dbm[MAX_PILOT_SLOTS];
+    uint8_t  crc8;
+} timer_single_frame_t;                       // 16 bytes
+
+typedef struct {
     uint8_t  magic0, magic1;                  // 0xC5 0x5B
     uint32_t fingerprint;
     uint8_t  role;                            // ROLE_SPOKE_TIMER
@@ -131,6 +142,7 @@ typedef struct {
 
 _Static_assert(sizeof(slaprf_flash_config_t) == 160, "SLAPRF02 config block must be 160 bytes");
 _Static_assert(sizeof(timer_window_frame_t) == 44, "4-sample window frame must be 44 bytes");
+_Static_assert(sizeof(timer_single_frame_t) == 16, "single-sample frame must be 16 bytes");
 _Static_assert(sizeof(spoke_join_frame_t) == 35, "spoke_join_frame_t must match 35-byte Spoke wire layout");
 _Static_assert(sizeof(hub_assign_frame_t) == 9, "hub_assign_frame_t must match 9-byte Spoke wire layout");
 _Static_assert(sizeof(hub_identify_frame_t) == 9, "hub_identify_frame_t must match 9-byte Spoke wire layout");
@@ -174,9 +186,9 @@ static inline int8_t half_code_to_dbm_i8(uint8_t code) {
  * skipped briefly right after BLE connect (< 1.5 s before CCCD subscribe) so GATT service discovery
  * runs uninterrupted on 2.4 GHz.
  */
-static void sweep_once(bool radio_free) {
+static bool sweep_once(bool radio_free) {
     if (radio_free) {
-        return;
+        return false;
     }
     if (s_filled < WINDOW_SAMPLES) {
         s_filled++;
@@ -203,20 +215,26 @@ static void sweep_once(bool radio_free) {
         ESP_LOGW(TAG, "sweep took %lld us (budget %d us)", (long long)took, SWEEP_BUDGET_US);
     }
     slaprf_diag_sweep(diag_dbm, (uint32_t)took);
+    return true;
 }
 
-static uint32_t pack_window(uint8_t *pkt) {
-    timer_window_frame_t *w = (timer_window_frame_t *)pkt;
-    w->magic0 = FRAME_MAGIC_0;
-    w->magic1 = FRAME_MAGIC_WINDOW;
-    w->slot = HUB_SLOT;
-    w->sample_count = s_filled;
-    w->battery_mv = xiao_c5_read_battery_mv();
-    w->noise_floor_dbm = -91;
-    memcpy(w->samples, s_ring, sizeof(raw_rssi_sample_t) * s_filled);
-    uint32_t len = 7 + (uint32_t)s_filled * sizeof(raw_rssi_sample_t);
-    pkt[len] = compute_crc8(pkt, len);
-    return len + 1;
+/**
+ * BLE GATT notifications are link-layer ACKed (CRC-24 + infinite LL ARQ), so re-sending the last
+ * 4 sweeps on every 20 ms tick wastes 61% of BLE airtime. Pack only the newly captured Hub sweep
+ * as a 16-byte `0xC5 0x61` SINGLE frame (900 B/s instead of 2,300 B/s).
+ */
+static uint32_t pack_hub_single(uint8_t *pkt) {
+    const raw_rssi_sample_t *cur = &s_ring[s_filled - 1];
+    timer_single_frame_t *sf = (timer_single_frame_t *)pkt;
+    sf->magic0 = FRAME_MAGIC_0;
+    sf->magic1 = FRAME_MAGIC_SINGLE;
+    sf->slot = HUB_SLOT;
+    sf->seq_num = cur->seq_num;
+    sf->battery_mv = xiao_c5_read_battery_mv();
+    sf->noise_floor_dbm = -91;
+    memcpy(sf->rssi_half_dbm, cur->rssi_half_dbm, MAX_PILOT_SLOTS);
+    sf->crc8 = compute_crc8(pkt, sizeof(timer_single_frame_t) - 1U);
+    return sizeof(timer_single_frame_t);
 }
 
 /* ---- Hub + Spoke TDMA coordinator (Slots 1..7) -------------------------------------------- */
@@ -224,6 +242,115 @@ static uint32_t pack_window(uint8_t *pkt) {
 static uint32_t s_slot_fp[MAX_SPOKES];         // Fingerprint occupying TDMA slot (index + 2), or 0
 static int64_t s_slot_heard_us[MAX_SPOKES];    // Last JOIN or data frame heard in that slot
 static hub_hello_frame_t s_hello[1 + MAX_SPOKES];
+
+/**
+ * Per-Spoke deduplication + 20 ms superframe coalescer for BLE / host forwarding.
+ * Unchanged 100 Hz Spokes transmit 4-sample sliding windows (`44 B`) over unacknowledged 2.4 GHz
+ * ESP-NOW so missed air packets are recovered by the next window. Before forwarding over BLE (which
+ * already provides reliable link-layer ACKs), the Hub strips already-forwarded overlap samples and
+ * coalesces Gap 0 + Gap 1 sweeps once per 20 ms superframe (1,400 B/s per Spoke instead of 4,600 B/s,
+ * while preserving 100% of 100 Hz samples and full 4-sample ESP-NOW gap recovery).
+ */
+typedef struct {
+    bool              has_seq;
+    uint8_t           last_seq;
+    uint16_t          battery_mv;
+    int8_t            noise_floor_dbm;
+    uint8_t           pending_count;
+    raw_rssi_sample_t pending[WINDOW_SAMPLES];
+} spoke_host_stage_t;
+
+static spoke_host_stage_t s_spoke_stage[MAX_SPOKES];
+
+static inline bool is_newer_seq_u8(uint8_t seq, uint8_t prev) {
+    const uint8_t diff = (uint8_t)(seq - prev);
+    return diff >= 1U && diff <= 128U;
+}
+
+static void hub_flush_spoke_stage(uint8_t slot, spoke_host_stage_t *st) {
+    if (st->pending_count == 0) {
+        return;
+    }
+    if (st->pending_count == 1U) {
+        timer_single_frame_t sf;
+        sf.magic0 = FRAME_MAGIC_0;
+        sf.magic1 = FRAME_MAGIC_SINGLE;
+        sf.slot = slot;
+        sf.seq_num = st->pending[0].seq_num;
+        sf.battery_mv = st->battery_mv;
+        sf.noise_floor_dbm = st->noise_floor_dbm;
+        memcpy(sf.rssi_half_dbm, st->pending[0].rssi_half_dbm, MAX_PILOT_SLOTS);
+        sf.crc8 = compute_crc8((const uint8_t *)&sf, sizeof(sf) - 1U);
+        slaprf_forward_to_laptop(&sf, sizeof(sf));
+    } else {
+        uint8_t pkt[sizeof(timer_window_frame_t)];
+        timer_window_frame_t *w = (timer_window_frame_t *)pkt;
+        w->magic0 = FRAME_MAGIC_0;
+        w->magic1 = FRAME_MAGIC_WINDOW;
+        w->slot = slot;
+        w->sample_count = st->pending_count;
+        w->battery_mv = st->battery_mv;
+        w->noise_floor_dbm = st->noise_floor_dbm;
+        memcpy(w->samples, st->pending, sizeof(raw_rssi_sample_t) * st->pending_count);
+        const uint32_t len = 7U + (uint32_t)st->pending_count * (uint32_t)sizeof(raw_rssi_sample_t);
+        pkt[len] = compute_crc8(pkt, len);
+        slaprf_forward_to_laptop(pkt, len + 1U);
+    }
+    st->pending_count = 0;
+}
+
+static void hub_flush_all_spoke_stages(void) {
+    for (int i = 0; i < MAX_SPOKES; i++) {
+        if (s_spoke_stage[i].pending_count > 0) {
+            hub_flush_spoke_stage((uint8_t)(i + 2), &s_spoke_stage[i]);
+        }
+    }
+}
+
+static void hub_stage_spoke_frame(uint8_t slot, const uint8_t *clean_buf, int n,
+                                  int64_t prev_heard_us, int64_t now_us) {
+    spoke_host_stage_t *st = &s_spoke_stage[slot - 2];
+    if (prev_heard_us == 0 || (now_us - prev_heard_us) > 1200000LL) {
+        st->has_seq = false;
+        st->pending_count = 0;
+    }
+    if (clean_buf[1] == FRAME_MAGIC_WINDOW) {
+        const uint8_t sc = clean_buf[3];
+        if (sc == 0 || sc > WINDOW_SAMPLES || n < (int)(7U + (uint32_t)sc * 9U + 1U)) {
+            return;
+        }
+        st->battery_mv = (uint16_t)clean_buf[4] | ((uint16_t)clean_buf[5] << 8);
+        st->noise_floor_dbm = (int8_t)clean_buf[6];
+        for (uint8_t s = 0; s < sc; s++) {
+            raw_rssi_sample_t smp;
+            memcpy(&smp, clean_buf + 7U + (uint32_t)s * 9U, sizeof(smp));
+            if (st->has_seq && !is_newer_seq_u8(smp.seq_num, st->last_seq)) {
+                continue;
+            }
+            st->last_seq = smp.seq_num;
+            st->has_seq = true;
+            if (st->pending_count >= WINDOW_SAMPLES) {
+                hub_flush_spoke_stage(slot, st);
+            }
+            st->pending[st->pending_count++] = smp;
+        }
+    } else if (clean_buf[1] == FRAME_MAGIC_SINGLE && n >= (int)sizeof(timer_single_frame_t)) {
+        const uint8_t seq = clean_buf[3];
+        if (st->has_seq && !is_newer_seq_u8(seq, st->last_seq)) {
+            return;
+        }
+        st->battery_mv = (uint16_t)clean_buf[4] | ((uint16_t)clean_buf[5] << 8);
+        st->noise_floor_dbm = (int8_t)clean_buf[6];
+        st->last_seq = seq;
+        st->has_seq = true;
+        if (st->pending_count >= WINDOW_SAMPLES) {
+            hub_flush_spoke_stage(slot, st);
+        }
+        st->pending[st->pending_count].seq_num = seq;
+        memcpy(st->pending[st->pending_count].rssi_half_dbm, clean_buf + 7, MAX_PILOT_SLOTS);
+        st->pending_count++;
+    }
+}
 
 static bool hub_slot_stale(int idx, int64_t now_us) {
     return s_slot_fp[idx] != 0 && (now_us - s_slot_heard_us[idx]) > SLOT_STALE_US;
@@ -315,6 +442,9 @@ static void hub_handle_join(const spoke_join_frame_t *j) {
     if (idx < 0) {
         return; // All 6 Spoke slots active
     }
+    if (s_slot_fp[idx] != j->fingerprint) {
+        memset(&s_spoke_stage[idx], 0, sizeof(s_spoke_stage[idx]));
+    }
     s_slot_fp[idx] = j->fingerprint;
     s_slot_heard_us[idx] = now;
     const uint8_t slot = (uint8_t)(idx + 2);
@@ -339,7 +469,9 @@ static void hub_handle_rx_frame(const uint8_t *buf, int n) {
         if (frame_grp != configured_hub_group() || slot < 2 || slot >= 2 + MAX_SPOKES) {
             return;
         }
-        s_slot_heard_us[slot - 2] = slaprf_now_us();
+        const int64_t prev_heard_us = s_slot_heard_us[slot - 2];
+        const int64_t now_us = slaprf_now_us();
+        s_slot_heard_us[slot - 2] = now_us;
         if (s_hello[slot - 1].magic0 != FRAME_MAGIC_0) {
             // Spoke was already running in this TDMA slot when the Hub booted: emit placeholder
             // HELLO until the Spoke's periodic 2 s JOIN supplies its real fingerprint and label.
@@ -355,7 +487,7 @@ static void hub_handle_rx_frame(const uint8_t *buf, int n) {
         clean_buf[2] = slot;
         clean_buf[n - 1] = compute_crc8(clean_buf, (uint32_t)n - 1);
         slaprf_diag_note_spoke_frame(clean_buf, (uint32_t)n);
-        slaprf_forward_to_laptop(clean_buf, (uint32_t)n);
+        hub_stage_spoke_frame(slot, clean_buf, n, prev_heard_us, now_us);
     }
 }
 
@@ -397,9 +529,8 @@ static void hub_ble_run(void) {
 
         slaprf_sleep_until_us(t_sf);
         hub_drain_rx();
-        sweep_once(radio_free);
-        if (s_filled > 0) {
-            slaprf_forward_to_laptop(pkt, pack_window(pkt));
+        if (sweep_once(radio_free) && s_filled > 0) {
+            slaprf_forward_to_laptop(pkt, pack_hub_single(pkt));
         }
 
         // Wait until t_sf + 7000 us while servicing any early Spoke JOINs, then broadcast the sync
@@ -429,8 +560,9 @@ static void hub_ble_run(void) {
         }
 
         // Receive Gap 0 Spokes (7.3..9.8 ms), yield cleanly during Quiet BLE window (10.0..17.0 ms),
-        // and receive Gap 1 Spokes (17.3..19.8 ms).
+        // and receive Gap 1 Spokes (17.3..19.8 ms), then flush coalesced Spoke sweeps once per 20 ms.
         hub_listen_until(t_sf + SUPERFRAME_US - 400);
+        hub_flush_all_spoke_stages();
 
         int32_t shift = slaprf_ble_sync_adjust_us(t_sf, SWEEP_INTERVAL_US, BLE_EVENT_END_US);
         if (hub_has_active_spokes(slaprf_now_us())) {

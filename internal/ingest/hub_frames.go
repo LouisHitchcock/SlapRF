@@ -832,6 +832,23 @@ func EncodeWindowFrame(slot uint8, battMv uint16, noiseFloorDbm int8, samples []
 	return pkt
 }
 
+// EncodeSingleFrame packs a single 0.5 dB sweep into a 16-byte `0xC5 0x61` frame matching
+// `timer_single_frame_t` emitted by the BLE Hub firmware (`firmware/slaprf_*_ble/main/main.c`).
+func EncodeSingleFrame(slot uint8, battMv uint16, noiseFloorDbm int8, sample domain.TimerTelemetryFrame) []byte {
+	pkt := make([]byte, SingleFrameLen)
+	pkt[0] = FrameMagic0
+	pkt[1] = FrameMagicSingle
+	pkt[2] = slot
+	pkt[3] = uint8(sample.SeqNum)
+	binary.LittleEndian.PutUint16(pkt[4:6], battMv)
+	pkt[6] = byte(noiseFloorDbm)
+	for ch := 0; ch < domain.MaxPilotSlots; ch++ {
+		pkt[7+ch] = EncodeHalfDbm(sample.RSSI[ch])
+	}
+	pkt[SingleFrameLen-1] = xorCRC(pkt[:SingleFrameLen-1])
+	return pkt
+}
+
 // EncodeHelloFrame builds the 36-byte announcement the Hub forwards when a timer joins.
 func EncodeHelloFrame(slot uint8, role uint8, fingerprint uint32, sweepHz uint8, label string) []byte {
 	pkt := make([]byte, HelloFrameLen)

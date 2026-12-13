@@ -55,16 +55,17 @@ may be split across notifications or several may share one notification.
 
 - LE 2M PHY preferred, Data Length Extension 251 bytes, ATT MTU up to 247 (host should request
   `requestMtu(247)` on Android).
-- Connection interval **10 ms** (8 x 1.25 ms) preferred, requested by the hub right after connect via
-  an L2CAP connection parameter update; if the central picks something that is not a multiple of
-  10 ms, the hub asks again for 20 ms, then 30 ms. Every multiple of 10 ms lines up with the 100 Hz
-  sweep schedule, so the hub can park connection events in the gap between sweeps. Latency 0.
-  Supervision timeout 4 s.
-- Hosts must **not** force their own interval. In particular Android hosts must **not** call
-  `requestConnectionPriority(CONNECTION_PRIORITY_HIGH)` (it forces 11.25-15 ms, which cannot be
-  aligned with the sweeps).
-- For about 1.5 s after a host subscribes, the hub keeps its radio on 2.4 GHz (window frames carry
-  "no reading" codes) while it measures the connection-event phase, then sweeping resumes.
+- Connection interval **`20 ms`** (`16 x 1.25 ms`, matching the `50 Hz` Hub superframe) requested
+  first on subscribe for Linux/Windows phase-locked alignment, falling back to **`15 ms`**
+  (`12 x 1.25 ms`, Apple CoreBluetooth Accessory Design Guidelines Sec. 41.6 explicit low-latency
+  exception) and then `15..30 ms` (`12..24 x 1.25 ms`). Latency `0`, supervision timeout `4 s`.
+- Because BLE GATT notifications are already link-layer ACKed (CRC-24 + infinite LL ARQ), the Hub
+  packs its own `50 Hz` sweeps as `16`-byte `0xC5 0x61` (`SINGLE`) frames (`900 B/s`) and
+  deduplicates/coalesces incoming `100 Hz` Spoke 4-sample ESP-NOW windows once per `20 ms`
+  superframe (`1,400 B/s` per Spoke while preserving full 4-sample ESP-NOW air-drop recovery).
+- Outbound BLE telemetry uses a `1,024`-byte record-atomic ring with oldest-record head-drop
+  (`<= 120 ms` worst-case queue latency, zero torn `0x1E` records), separate from the reliable
+  control/JSON stream (`SLAPRF?`, `STATUS?`, `BOOTLOG?`).
 
 ## STATUS? additions (BLE image only)
 

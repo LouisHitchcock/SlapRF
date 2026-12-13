@@ -6,6 +6,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "esp_log.h"
@@ -23,7 +24,9 @@
 
 static const char *TAG = "slaprf_ble";
 
-#define TX_BUFFER_BYTES   6144
+#define CTRL_RING_BYTES   2048  // Reliable byte stream for SLAPRF02, STATUS?, BOOTLOG?, and @ok replies
+#define TELEM_RING_BYTES  1024  // Record-atomic real-time telemetry ring (~100-150 ms cap, head-drop)
+#define TELEM_MAX_RECORD  256   // Largest atomic telemetry record ([0x1E][len][0xC5 ...] <= 252 B)
 #define RX_BUFFER_BYTES   512
 #define MAX_NOTIFY_BYTES  244 // ATT MTU 247 - 3
 #define MIN_NOTIFY_BYTES  20  // Default ATT MTU 23 - 3
@@ -31,13 +34,14 @@ static const char *TAG = "slaprf_ble";
 #define SYNC_EVAL_CALLS   5   // Evaluate the phase every 5 superframes (100 ms at 20 ms)
 
 /* Preferred connection intervals in 1.25 ms units when central leaves us > 25 ms:
- * 20 ms (matches 50 Hz sweep period), then 16..24 (20..30 ms range). Android requests
- * CONNECTION_PRIORITY_HIGH (11.25..15 ms) from the central side, which fits inside the 14.6 ms
- * 2.4 GHz window every 20 ms without needing peripheral parameter updates. */
+ * 1) {16, 16} (20.0 ms): exact harmonic of the 50 Hz (20 ms) sweep period on Linux/Windows.
+ * 2) {12, 12} (15.0 ms): Apple CoreBluetooth Accessory Design Guidelines Sec. 41.6 explicit
+ *    15 ms low-latency exception (macOS & iOS reject {16, 16} because max - min < 15 ms).
+ * 3) {12, 24} (15..30 ms): general Apple max - min >= 15 ms fallback. */
 static const struct {
     uint16_t min_itvl;
     uint16_t max_itvl;
-} k_itvl_pref[] = {{16, 16}, {16, 24}};
+} k_itvl_pref[] = {{16, 16}, {12, 12}, {12, 24}};
 
 /* 5d1a0001-5a7e-4c0b-9e5f-534c41505246 (little-endian byte order for NimBLE). */
 static const ble_uuid128_t s_svc_uuid = BLE_UUID128_INIT(0x46, 0x52, 0x50, 0x41, 0x4c, 0x53, 0x5f, 0x9e, 0x0b, 0x4c,
@@ -59,9 +63,20 @@ static volatile int8_t s_rssi;
 static uint8_t s_itvl_try; // Index into k_itvl_pref of the last request
 static int64_t s_itvl_req_us;
 
-static StreamBufferHandle_t s_tx_sb;
+typedef struct {
+    uint8_t *buf;
+    size_t   cap;
+    size_t   head;
+    size_t   tail;
+    size_t   used;
+} byte_ring_t;
+
+static byte_ring_t s_ctrl_ring;
+static byte_ring_t s_telem_ring;
+static size_t s_ctrl_msg_rem; // Bytes of the active control message that must drain before telemetry interleaves
 static StreamBufferHandle_t s_rx_sb;
 static SemaphoreHandle_t s_tx_mutex;
+static SemaphoreHandle_t s_tx_wake;
 static slaprf_ble_rx_cb_t s_on_rx;
 static slaprf_ble_event_cb_t s_on_event;
 
@@ -489,48 +504,188 @@ void slaprf_ble_set_paired_flag(bool paired) {
     }
 }
 
+static inline void ring_reset(byte_ring_t *r) {
+    r->head = 0;
+    r->tail = 0;
+    r->used = 0;
+}
+
+static inline size_t ring_free_space(const byte_ring_t *r) {
+    return r->cap - r->used;
+}
+
+static void ring_write_raw(byte_ring_t *r, const uint8_t *src, size_t n) {
+    size_t first = r->cap - r->tail;
+    if (first > n) first = n;
+    memcpy(r->buf + r->tail, src, first);
+    if (n > first) {
+        memcpy(r->buf, src + first, n - first);
+    }
+    r->tail = (r->tail + n) % r->cap;
+    r->used += n;
+}
+
+static void ring_read_raw(byte_ring_t *r, uint8_t *dst, size_t n) {
+    size_t first = r->cap - r->head;
+    if (first > n) first = n;
+    if (dst != NULL) {
+        memcpy(dst, r->buf + r->head, first);
+        if (n > first) {
+            memcpy(dst + first, r->buf, n - first);
+        }
+    }
+    r->head = (r->head + n) % r->cap;
+    r->used -= n;
+}
+
+static inline uint16_t ring_peek_u16(const byte_ring_t *r) {
+    const uint8_t lo = r->buf[r->head];
+    const uint8_t hi = r->buf[(r->head + 1U) % r->cap];
+    return (uint16_t)lo | ((uint16_t)hi << 8);
+}
+
 size_t slaprf_ble_write(const void *data, size_t len, uint32_t timeout_ms) {
-    if (!slaprf_ble_ready() || s_tx_sb == NULL || data == NULL || len == 0 || len > TX_BUFFER_BYTES) {
+    if (!slaprf_ble_ready() || s_ctrl_ring.buf == NULL || s_telem_ring.buf == NULL ||
+        s_tx_mutex == NULL || data == NULL || len == 0) {
         return 0;
     }
-    const TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(timeout_ms);
-    if (xSemaphoreTake(s_tx_mutex, pdMS_TO_TICKS(timeout_ms)) != pdTRUE) {
-        s_tx_drops += (uint32_t)len;
-        return 0;
-    }
-    // Never write a partial frame or partial JSON line into the stream buffer: wait (up to
-    // timeout_ms) for full room, or drop the entire record atomically so framing stays intact.
-    while (slaprf_ble_ready() && xStreamBufferSpacesAvailable(s_tx_sb) < len) {
-        if (timeout_ms == 0 || (int32_t)(deadline - xTaskGetTickCount()) <= 0) {
+
+    // 1. Real-time non-blocking telemetry / log record (`timeout_ms == 0`):
+    //    Enqueue atomically into `s_telem_ring`. When BLE RF interference slows draining, evict the
+    //    OLDEST complete telemetry record(s) from the head so crossing latency stays < 120 ms and
+    //    records are never sliced in half (`0` host CRC resyncs).
+    if (timeout_ms == 0) {
+        if (len > TELEM_MAX_RECORD || (2U + len) > s_telem_ring.cap) {
+            s_tx_drops += (uint32_t)len;
+            return 0;
+        }
+        if (xSemaphoreTake(s_tx_mutex, 0) != pdTRUE) {
+            s_tx_drops += (uint32_t)len;
+            return 0;
+        }
+        if (!slaprf_ble_ready()) {
+            xSemaphoreGive(s_tx_mutex);
+            return 0;
+        }
+        while (ring_free_space(&s_telem_ring) < (2U + len) && s_telem_ring.used >= 2U) {
+            const uint16_t old_len = ring_peek_u16(&s_telem_ring);
+            if (old_len == 0 || (size_t)(2U + old_len) > s_telem_ring.used) {
+                s_tx_drops += (uint32_t)s_telem_ring.used;
+                ring_reset(&s_telem_ring);
+                break;
+            }
+            ring_read_raw(&s_telem_ring, NULL, 2U + (size_t)old_len);
+            s_tx_drops += (uint32_t)old_len;
+        }
+        if (ring_free_space(&s_telem_ring) < (2U + len)) {
             xSemaphoreGive(s_tx_mutex);
             s_tx_drops += (uint32_t)len;
             return 0;
         }
+        const uint16_t rec_len = (uint16_t)len;
+        const uint8_t hdr[2] = {(uint8_t)(rec_len & 0xFFU), (uint8_t)(rec_len >> 8)};
+        ring_write_raw(&s_telem_ring, hdr, 2U);
+        ring_write_raw(&s_telem_ring, (const uint8_t *)data, len);
         xSemaphoreGive(s_tx_mutex);
-        vTaskDelay(pdMS_TO_TICKS(4));
-        const int32_t rem = (int32_t)(deadline - xTaskGetTickCount());
-        if (rem <= 0 || xSemaphoreTake(s_tx_mutex, (TickType_t)rem) != pdTRUE) {
-            s_tx_drops += (uint32_t)len;
-            return 0;
+        if (s_tx_wake != NULL) {
+            xSemaphoreGive(s_tx_wake);
         }
+        return len;
+    }
+
+    // 2. Reliable control / JSON message (`timeout_ms > 0`: SLAPRF?, STATUS?, BOOTLOG?, @ok):
+    //    `s_tx_lock` in `slaprf_ble_console.c` already serializes callers; reserve `s_ctrl_msg_rem`
+    //    so `tx_task` drains the entire line/block contiguously without splicing a `0x1E` binary
+    //    record into the middle of a JSON line.
+    if (xSemaphoreTake(s_tx_mutex, pdMS_TO_TICKS(timeout_ms)) != pdTRUE) {
+        s_tx_drops += (uint32_t)len;
+        return 0;
     }
     if (!slaprf_ble_ready()) {
         xSemaphoreGive(s_tx_mutex);
         return 0;
     }
-    const size_t n = xStreamBufferSend(s_tx_sb, data, len, 0);
-    xSemaphoreGive(s_tx_mutex);
-    if (n < len) {
-        s_tx_drops += (uint32_t)(len - n);
+    s_ctrl_msg_rem += len;
+    const uint8_t *p = (const uint8_t *)data;
+    size_t written = 0;
+    TickType_t chunk_deadline = xTaskGetTickCount() + pdMS_TO_TICKS(timeout_ms);
+
+    while (written < len && slaprf_ble_ready()) {
+        const size_t avail = ring_free_space(&s_ctrl_ring);
+        if (avail > 0) {
+            size_t chunk = len - written;
+            if (chunk > avail) chunk = avail;
+            ring_write_raw(&s_ctrl_ring, p + written, chunk);
+            written += chunk;
+            xSemaphoreGive(s_tx_mutex);
+            if (s_tx_wake != NULL) {
+                xSemaphoreGive(s_tx_wake);
+            }
+            if (written >= len) {
+                return written;
+            }
+            // Refresh the stall deadline whenever forward progress was made (supports 4 KB BOOTLOG?).
+            chunk_deadline = xTaskGetTickCount() + pdMS_TO_TICKS(timeout_ms);
+            vTaskDelay(pdMS_TO_TICKS(4));
+            if (xSemaphoreTake(s_tx_mutex, pdMS_TO_TICKS(timeout_ms)) != pdTRUE) {
+                break;
+            }
+            continue;
+        }
+        if ((int32_t)(chunk_deadline - xTaskGetTickCount()) <= 0) {
+            // Timed out stalled: release the unwritten reservation so `tx_task` returns cleanly to telemetry.
+            const size_t rem_unwritten = len - written;
+            if (s_ctrl_msg_rem >= rem_unwritten) {
+                s_ctrl_msg_rem -= rem_unwritten;
+            } else {
+                s_ctrl_msg_rem = s_ctrl_ring.used;
+            }
+            xSemaphoreGive(s_tx_mutex);
+            s_tx_drops += (uint32_t)rem_unwritten;
+            return written;
+        }
+        xSemaphoreGive(s_tx_mutex);
+        vTaskDelay(pdMS_TO_TICKS(4));
+        const int32_t rem_ticks = (int32_t)(chunk_deadline - xTaskGetTickCount());
+        if (rem_ticks <= 0 || xSemaphoreTake(s_tx_mutex, (TickType_t)rem_ticks) != pdTRUE) {
+            if (xSemaphoreTake(s_tx_mutex, pdMS_TO_TICKS(20)) == pdTRUE) {
+                const size_t rem_unwritten = len - written;
+                if (s_ctrl_msg_rem >= rem_unwritten) {
+                    s_ctrl_msg_rem -= rem_unwritten;
+                } else {
+                    s_ctrl_msg_rem = s_ctrl_ring.used;
+                }
+                xSemaphoreGive(s_tx_mutex);
+            }
+            s_tx_drops += (uint32_t)(len - written);
+            return written;
+        }
     }
-    return n;
+
+    if (written < len) {
+        const size_t rem_unwritten = len - written;
+        if (s_ctrl_msg_rem >= rem_unwritten) {
+            s_ctrl_msg_rem -= rem_unwritten;
+        } else {
+            s_ctrl_msg_rem = s_ctrl_ring.used;
+        }
+        s_tx_drops += (uint32_t)rem_unwritten;
+    }
+    xSemaphoreGive(s_tx_mutex);
+    return written;
 }
 
-/** Drains the TX buffer into notifications of up to ATT_MTU - 3 bytes. */
+/** Drains control and whole-record telemetry queues into GATT notifications of up to ATT_MTU - 3 bytes. */
 static void tx_task(void *arg) {
     (void)arg;
     static uint8_t buf[MAX_NOTIFY_BYTES];
+    static uint8_t telem_carry[TELEM_MAX_RECORD];
+    size_t carry_pos = 0;
+    size_t carry_len = 0;
+    bool in_ctrl_msg = false;
+    bool prefer_ctrl = true;
     int64_t next_maint_us = 0;
+
     for (;;) {
         const int64_t now = esp_timer_get_time();
         if (now >= next_maint_us) {
@@ -540,7 +695,7 @@ static void tx_task(void *arg) {
                 int8_t rssi = 0;
                 if (ble_gap_conn_rssi(conn, &rssi) == 0) s_rssi = rssi;
                 refresh_conn_desc(conn);
-                // Only request 20..30 ms if the central settled on a sluggish (> 25 ms) interval.
+                // Request 20 ms (Linux/Windows) or 15 ms (macOS/iOS) if central settled on > 25 ms.
                 const uint32_t itvl = s_itvl_us;
                 if (s_subscribed && itvl > 25000U && now - s_itvl_req_us > 900000 &&
                     s_itvl_try + 1 < (uint8_t)(sizeof(k_itvl_pref) / sizeof(k_itvl_pref[0]))) {
@@ -550,54 +705,126 @@ static void tx_task(void *arg) {
         }
 
         if (!slaprf_ble_ready()) {
-            // Discard anything left from a previous connection.
-            while (xStreamBufferReceive(s_tx_sb, buf, sizeof(buf), 0) > 0) {
+            carry_pos = 0;
+            carry_len = 0;
+            in_ctrl_msg = false;
+            if (s_tx_mutex != NULL && xSemaphoreTake(s_tx_mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+                ring_reset(&s_ctrl_ring);
+                ring_reset(&s_telem_ring);
+                s_ctrl_msg_rem = 0;
+                xSemaphoreGive(s_tx_mutex);
             }
             vTaskDelay(pdMS_TO_TICKS(20));
             continue;
         }
+
         size_t cap = s_mtu > 3 ? (size_t)(s_mtu - 3) : MIN_NOTIFY_BYTES;
         if (cap > MAX_NOTIFY_BYTES) cap = MAX_NOTIFY_BYTES;
         if (cap < MIN_NOTIFY_BYTES) cap = MIN_NOTIFY_BYTES;
-        size_t n = xStreamBufferReceive(s_tx_sb, buf, cap, pdMS_TO_TICKS(100));
+
+        size_t n = 0;
+        if (carry_pos < carry_len) {
+            n = carry_len - carry_pos;
+            if (n > cap) n = cap;
+            memcpy(buf, telem_carry + carry_pos, n);
+            carry_pos += n;
+            if (carry_pos >= carry_len) {
+                carry_pos = 0;
+                carry_len = 0;
+            }
+        } else if (xSemaphoreTake(s_tx_mutex, pdMS_TO_TICKS(20)) == pdTRUE) {
+            if (in_ctrl_msg) {
+                if (s_ctrl_msg_rem == 0) {
+                    in_ctrl_msg = false;
+                } else if (s_ctrl_ring.used > 0) {
+                    n = s_ctrl_ring.used;
+                    if (n > s_ctrl_msg_rem) n = s_ctrl_msg_rem;
+                    if (n > cap) n = cap;
+                    ring_read_raw(&s_ctrl_ring, buf, n);
+                    s_ctrl_msg_rem -= n;
+                    if (s_ctrl_msg_rem == 0) {
+                        in_ctrl_msg = false;
+                        prefer_ctrl = false;
+                    }
+                }
+            }
+
+            if (n == 0 && !in_ctrl_msg) {
+                const bool has_ctrl = s_ctrl_ring.used > 0 && s_ctrl_msg_rem > 0;
+                const bool has_telem = s_telem_ring.used >= 2U;
+                if (has_ctrl && (prefer_ctrl || !has_telem)) {
+                    in_ctrl_msg = true;
+                    n = s_ctrl_ring.used;
+                    if (n > s_ctrl_msg_rem) n = s_ctrl_msg_rem;
+                    if (n > cap) n = cap;
+                    ring_read_raw(&s_ctrl_ring, buf, n);
+                    s_ctrl_msg_rem -= n;
+                    if (s_ctrl_msg_rem == 0) {
+                        in_ctrl_msg = false;
+                        prefer_ctrl = false;
+                    }
+                } else if (has_telem) {
+                    // Pack whole [0x1E][len][0xC5 ...] records into one <= 244 B GATT notification.
+                    while (s_telem_ring.used >= 2U) {
+                        const uint16_t rec_len = ring_peek_u16(&s_telem_ring);
+                        if (rec_len == 0 || rec_len > TELEM_MAX_RECORD ||
+                            (size_t)(2U + rec_len) > s_telem_ring.used) {
+                            ring_reset(&s_telem_ring);
+                            break;
+                        }
+                        if (n == 0 && (size_t)rec_len > cap) {
+                            // MTU still 23 before exchange completes: pop whole record into carry.
+                            ring_read_raw(&s_telem_ring, NULL, 2U);
+                            ring_read_raw(&s_telem_ring, telem_carry, (size_t)rec_len);
+                            carry_len = (size_t)rec_len;
+                            n = cap;
+                            memcpy(buf, telem_carry, n);
+                            carry_pos = n;
+                            break;
+                        }
+                        if (n + (size_t)rec_len > cap) {
+                            break;
+                        }
+                        ring_read_raw(&s_telem_ring, NULL, 2U);
+                        ring_read_raw(&s_telem_ring, buf + n, (size_t)rec_len);
+                        n += (size_t)rec_len;
+                    }
+                    prefer_ctrl = true;
+                }
+            }
+            xSemaphoreGive(s_tx_mutex);
+        }
+
         if (n == 0) {
+            if (s_tx_wake != NULL) {
+                xSemaphoreTake(s_tx_wake, pdMS_TO_TICKS(in_ctrl_msg ? 4 : 50));
+            } else {
+                vTaskDelay(pdMS_TO_TICKS(4));
+            }
             continue;
         }
-        if (n < cap) {
-            // Coalesce multi-gate TDMA bursts (up to 3 Spoke windows arrive ~0.9 ms apart) or
-            // chunked status lines into one <= 244-byte GATT notification to minimize HCI packets.
-            while (n < cap) {
-                const size_t got = xStreamBufferReceive(s_tx_sb, buf + n, cap - n, 0);
-                if (got == 0) {
-                    break;
-                }
-                n += got;
-            }
-        }
-        // Pace multi-packet bursts (such as ~980-byte STATUS? replies on a 20-30 ms connection
-        // interval) when NimBLE's ACL TX queue or MSYS_1 pool is temporarily full instead of
-        // dropping middle chunks of a JSON line.
-        bool sent = false;
-        for (int attempt = 0; attempt < 35 && slaprf_ble_ready(); attempt++) {
+
+        // Never drop an already-dequeued notification chunk while connected: hold and pace across
+        // transient NimBLE ACL/MSYS congestion so zero JSON lines or binary 0x1E records ever tear.
+        // Incoming 50 Hz sweeps continue non-blocking into `s_telem_ring` (head-dropping whole
+        // oldest records if congestion exceeds TELEM_RING_BYTES).
+        while (slaprf_ble_ready()) {
             struct os_mbuf *om = ble_hs_mbuf_from_flat(buf, (uint16_t)n);
             if (om == NULL) {
-                vTaskDelay(pdMS_TO_TICKS(4));
+                vTaskDelay(pdMS_TO_TICKS(3));
                 continue;
             }
             const int rc = ble_gatts_notify_custom(s_conn, s_tx_handle, om);
             if (rc == 0) {
                 s_tx_notifies++;
                 s_tx_bytes += (uint32_t)n;
-                sent = true;
                 break;
             }
             if (rc != BLE_HS_ENOMEM && rc != BLE_HS_EBUSY) {
+                s_tx_drops += (uint32_t)n;
                 break;
             }
-            vTaskDelay(pdMS_TO_TICKS(4));
-        }
-        if (!sent) {
-            s_tx_drops += (uint32_t)n;
+            vTaskDelay(pdMS_TO_TICKS(3));
         }
     }
 }
@@ -637,9 +864,16 @@ void slaprf_ble_link_start(const char *label, uint32_t fingerprint, uint8_t role
     s_on_rx = on_rx;
     s_on_event = on_event;
     s_adv_paired = paired;
-    s_tx_sb = xStreamBufferCreate(TX_BUFFER_BYTES, 1);
+    s_ctrl_ring.buf = (uint8_t *)malloc(CTRL_RING_BYTES);
+    s_ctrl_ring.cap = s_ctrl_ring.buf ? CTRL_RING_BYTES : 0;
+    ring_reset(&s_ctrl_ring);
+    s_telem_ring.buf = (uint8_t *)malloc(TELEM_RING_BYTES);
+    s_telem_ring.cap = s_telem_ring.buf ? TELEM_RING_BYTES : 0;
+    ring_reset(&s_telem_ring);
+    s_ctrl_msg_rem = 0;
     s_rx_sb = xStreamBufferCreate(RX_BUFFER_BYTES, 1);
     s_tx_mutex = xSemaphoreCreateMutex();
+    s_tx_wake = xSemaphoreCreateBinary();
 
     // Scan-response name "SlapRF <label>" (at most 14 characters so 16 + 15 <= 31-byte scan response).
     char clean[16] = {0};

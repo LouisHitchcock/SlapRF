@@ -18,7 +18,8 @@
       <td><code>&plusmn;{{ printf "%.2f ms" .stdLapDeltaMs }}</code></td>
       <td>
         {{- $dlUrl := cond (or (hasPrefix .src "http://") (hasPrefix .src "https://")) .src (.src | relURL) -}}
-        <a href="{{ $inspectorBase }}?bundle={{ .file }}">Inspect</a>
+        {{- $slug := strings.TrimSuffix ".zip" .file -}}
+        <a href="{{ $inspectorBase }}#{{ $slug }}">Inspect</a>
         <a href="{{ $dlUrl }}" download="{{ .file }}">Download .zip</a>
       </td>
     </tr>

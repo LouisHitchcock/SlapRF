@@ -489,11 +489,80 @@ function fmtSignedMs(v: number | undefined): string {
   return `${v >= 0 ? "+" : ""}${v.toFixed(2)} ms`;
 }
 
+export function datasetSlugFromSrc(src: string): string {
+  const clean = src.split("?")[0].split("#")[0];
+  const base = clean.split("/").pop() || "";
+  return base.replace(/\.zip$/i, "");
+}
+
+function parseDatasetUrlState(
+  datasets: GateCamDatasetOption[] | undefined,
+  loc: Pick<Location, "search" | "hash">,
+): { datasetIdx: number; passId: number | null; hadLegacyQuery: boolean } {
+  if (!datasets || datasets.length === 0) {
+    return { datasetIdx: 0, passId: null, hadLegacyQuery: false };
+  }
+  let token = "";
+  let passId: number | null = null;
+  let hadLegacyQuery = false;
+
+  const rawHash = (loc.hash || "").replace(/^#+/, "").replace(/^\/+/, "").trim();
+  if (rawHash) {
+    const parts = rawHash.split("/").filter(Boolean);
+    if (parts.length > 0) {
+      try {
+        token = decodeURIComponent(parts[0]);
+      } catch {
+        token = parts[0];
+      }
+    }
+    if (parts.length > 1) {
+      const m = /^pass-(\d+)$/i.exec(parts[1]);
+      if (m) {
+        passId = parseInt(m[1], 10);
+      }
+    }
+  }
+
+  const params = new URLSearchParams(loc.search || "");
+  const qBundle = params.get("bundle");
+  if (qBundle) {
+    hadLegacyQuery = true;
+    if (!token) {
+      token = qBundle.trim();
+    }
+  }
+
+  if (!token) {
+    return { datasetIdx: 0, passId, hadLegacyQuery };
+  }
+
+  const lower = token.toLowerCase();
+  const stripped = lower.replace(/\.zip$/i, "");
+  const hit = datasets.findIndex((d) => {
+    const slug = datasetSlugFromSrc(d.src).toLowerCase();
+    const fname = (d.src.split("/").pop() || "").toLowerCase();
+    return (
+      slug === stripped ||
+      fname === lower ||
+      d.src.toLowerCase().endsWith(lower) ||
+      d.label.toLowerCase() === lower
+    );
+  });
+  return {
+    datasetIdx: hit >= 0 ? hit : 0,
+    passId,
+    hadLegacyQuery,
+  };
+}
+
 export class GateCamBenchmarkViewer {
   private readonly host: HTMLElement;
   private readonly cfg: GateCamViewerConfig;
 
   private activeUrl: string;
+  private activeDatasetIdx = -1;
+  private pendingUrlPassId: number | null = null;
   private localBlobUrl: string | null = null;
   private localLabel: string | null = null;
   private bundle: ParsedGateCamBundle | null = null;
@@ -551,13 +620,13 @@ export class GateCamBenchmarkViewer {
     this.cfg = cfg;
     let initialIdx = 0;
     if (cfg.datasets && cfg.datasets.length > 0 && typeof window !== "undefined") {
-      const qBundle = new URLSearchParams(window.location.search).get("bundle");
-      if (qBundle) {
-        const hit = cfg.datasets.findIndex(
-          (d) => d.src.endsWith(qBundle) || d.label.toLowerCase() === qBundle.toLowerCase(),
-        );
-        if (hit >= 0) initialIdx = hit;
-      }
+      const parsedState = parseDatasetUrlState(cfg.datasets, window.location);
+      initialIdx = parsedState.datasetIdx;
+      this.pendingUrlPassId = parsedState.passId;
+      this.activeDatasetIdx = initialIdx;
+      this.syncLocationUrl(initialIdx, this.pendingUrlPassId, false);
+      window.addEventListener("hashchange", () => this.onLocationChange());
+      window.addEventListener("popstate", () => this.onLocationChange());
     }
     this.activeUrl =
       cfg.datasets && cfg.datasets.length > 0 ? cfg.datasets[initialIdx].src : cfg.bundleUrl;
@@ -566,6 +635,71 @@ export class GateCamBenchmarkViewer {
     this.buildShell(initialLabel, initialIdx);
     if (this.activeUrl) {
       void this.loadUrl(this.activeUrl);
+    }
+  }
+
+  private syncLocationUrl(datasetIdx: number, passId: number | null, pushHistory = false): void {
+    const datasets = this.cfg.datasets;
+    if (!datasets || datasets.length === 0 || typeof window === "undefined" || !window.history?.replaceState) {
+      return;
+    }
+    const nextUrl = new URL(window.location.href);
+    nextUrl.searchParams.delete("bundle");
+    if (datasetIdx < 0 || datasetIdx >= datasets.length) {
+      nextUrl.hash = "";
+    } else {
+      const slug = datasetSlugFromSrc(datasets[datasetIdx].src);
+      if (slug) {
+        nextUrl.hash = passId && passId > 0 ? `#${slug}/pass-${passId}` : `#${slug}`;
+      }
+    }
+    if (nextUrl.toString() === window.location.href) {
+      return;
+    }
+    if (pushHistory && window.history.pushState) {
+      window.history.pushState(null, "", nextUrl.toString());
+    } else {
+      window.history.replaceState(null, "", nextUrl.toString());
+    }
+  }
+
+  private onLocationChange(): void {
+    const datasets = this.cfg.datasets;
+    if (!datasets || datasets.length === 0 || typeof window === "undefined") {
+      return;
+    }
+    if (!this.host.isConnected) {
+      return;
+    }
+    const rawHash = (window.location.hash || "").replace(/^#+/, "").trim();
+    const qBundle = new URLSearchParams(window.location.search).get("bundle");
+    if (!rawHash && !qBundle && this.localBlobUrl) {
+      return;
+    }
+    const parsedState = parseDatasetUrlState(datasets, window.location);
+    const nextDs = datasets[parsedState.datasetIdx];
+    if (!nextDs) return;
+
+    if (parsedState.datasetIdx !== this.activeDatasetIdx || this.activeUrl !== nextDs.src) {
+      this.stopPlayback();
+      this.clearLocalBlob();
+      this.activeDatasetIdx = parsedState.datasetIdx;
+      this.pendingUrlPassId = parsedState.passId;
+      this.titleEl.textContent = nextDs.label;
+      this.datasetMenuBtns.forEach((b, j) => b.classList.toggle("is-active", j === parsedState.datasetIdx));
+      this.syncLocationUrl(parsedState.datasetIdx, parsedState.passId, false);
+      void this.loadUrl(nextDs.src);
+      return;
+    }
+
+    if (parsedState.passId && this.bundle) {
+      const target = this.bundle.passes.find((p) => p.passId === parsedState.passId);
+      if (target && target.passId !== this.selectedPassId) {
+        this.stopPlayback();
+        this.selectedPassId = target.passId;
+        this.selectCrossingFrameForPass(target);
+        this.render();
+      }
     }
   }
 
@@ -651,18 +785,11 @@ export class GateCamBenchmarkViewer {
         closeCrumbMenu();
         this.stopPlayback();
         this.clearLocalBlob();
+        this.activeDatasetIdx = idx;
+        this.pendingUrlPassId = null;
         this.titleEl.textContent = ds.label;
         this.datasetMenuBtns.forEach((b, j) => b.classList.toggle("is-active", j === idx));
-        if (typeof window !== "undefined" && window.history?.replaceState) {
-          const fname = ds.src.split("/").pop() || "";
-          const nextUrl = new URL(window.location.href);
-          if (idx === 0) {
-            nextUrl.searchParams.delete("bundle");
-          } else if (fname) {
-            nextUrl.searchParams.set("bundle", fname);
-          }
-          window.history.replaceState(null, "", nextUrl.toString());
-        }
+        this.syncLocationUrl(idx, null, true);
         void this.loadUrl(ds.src);
       });
       this.datasetMenuBtns.push(opt);
@@ -965,9 +1092,12 @@ export class GateCamBenchmarkViewer {
   public async loadLocalFile(file: File): Promise<void> {
     this.stopPlayback();
     this.activeUrl = "";
+    this.activeDatasetIdx = -1;
+    this.pendingUrlPassId = null;
     this.clearLocalBlob();
     this.titleEl.textContent = file.name;
     this.datasetMenuBtns.forEach((b) => b.classList.remove("is-active"));
+    this.syncLocationUrl(-1, null, false);
     const setSub = this.showLoadingState(
       "Loading dataset",
       `Reading ${file.name} and verifying SHA-256 manifest…`,
@@ -991,9 +1121,14 @@ export class GateCamBenchmarkViewer {
   private applyBundle(parsed: ParsedGateCamBundle): void {
     this.revokeFrameUrls();
     this.bundle = parsed;
-    // Default selection: first paired lap if present, else first pass
+    const requestedPass =
+      this.pendingUrlPassId !== null
+        ? parsed.passes.find((p) => p.passId === this.pendingUrlPassId)
+        : undefined;
+    this.pendingUrlPassId = null;
+    // Default selection: URL-requested pass if valid, else first paired lap if present, else first pass
     const firstLap = parsed.passes.find((p) => (p.lapNumber ?? 0) > 0);
-    const initial = firstLap || parsed.passes[0];
+    const initial = requestedPass || firstLap || parsed.passes[0];
     this.selectedPassId = initial ? initial.passId : 0;
     this.selectCrossingFrameForPass(initial);
     this.render();
@@ -1154,6 +1289,9 @@ export class GateCamBenchmarkViewer {
     this.stopPlayback();
     const target = list[nextIdx];
     this.selectedPassId = target.passId;
+    if (this.activeDatasetIdx >= 0) {
+      this.syncLocationUrl(this.activeDatasetIdx, target.passId, false);
+    }
     this.selectCrossingFrameForPass(target);
     this.render();
   }
@@ -2096,6 +2234,9 @@ export class GateCamBenchmarkViewer {
       tr.addEventListener("click", () => {
         this.stopPlayback();
         this.selectedPassId = p.passId;
+        if (this.activeDatasetIdx >= 0) {
+          this.syncLocationUrl(this.activeDatasetIdx, p.passId, false);
+        }
         this.selectCrossingFrameForPass(p);
         this.render();
       });

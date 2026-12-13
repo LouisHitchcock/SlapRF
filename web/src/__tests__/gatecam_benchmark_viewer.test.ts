@@ -297,4 +297,205 @@ describe("GateCamBenchmarkViewer", () => {
     const badParsed = await extractGateCamBundle(badZip);
     expect(badParsed.integrity.status).toBe("failed");
   });
+
+  it("reflects active dataset and pass in URL hash and restores selection on refresh", async () => {
+    const encoder = new TextEncoder();
+    const fakeJpg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+    const makeZipUrl = async (callsign: string) => {
+      const rep = encoder.encode(
+        JSON.stringify({
+          schemaVersion: 1,
+          gate: { p1x: 0.5, p1y: 0.1, p2x: 0.5, p2y: 0.9, dirSign: 1, bandHalfWidthNorm: 0.12 },
+          camera: { targetFps: 200, shutterUs: 0, rollingShutterComp: true, lookbackHalfMs: 450, motionModel: "mog2" },
+          camInfo: { frameWidth: 640, frameHeight: 360, actualFps: 200, opencvVersion: "pure-go-v4l2" },
+          sync: { connected: true, clockLocked: true, minRttUs: 200, syncErrorBoundMs: 0.2 },
+          stats: {
+            totalPasses: 2,
+            validPasses: 2,
+            manualPasses: 0,
+            needsManualCount: 0,
+            excludedCount: 0,
+            meanBiasMs: -5,
+            stdBiasMs: 2,
+            p95AbsBiasMs: 7,
+            maxAbsBiasMs: 7,
+            meanBiasCm: -3,
+            lapCount: 1,
+            meanLapDeltaMs: -1.2,
+            stdLapDeltaMs: 0,
+            p95AbsLapDeltaMs: 1.2,
+            maxAbsLapDeltaMs: 1.2,
+            histogram: [],
+            speedBuckets: [],
+          },
+          evidencePasses: [
+            {
+              passId: 10,
+              createdAt: "17:00:00",
+              gateId: 1,
+              gateName: "Start",
+              slotIndex: 0,
+              callsign,
+              frequencyMhz: 5880,
+              peakRssiDbm: -45,
+              holdMs: 100,
+              estimatedSpeedMph: 35,
+              status: "AUTO",
+              confidence: 0.9,
+              rfTimestampUs: 1_000_000,
+              camTimestampUs: 1_000_000,
+              crossingFrameIdx: 10,
+              frameCount: 1,
+              frames: [
+                {
+                  index: 10,
+                  sensorTimestampNs: 1_000_000_000,
+                  exposureTimeNs: 0,
+                  rollingShutterSkewNs: 0,
+                  frameWidth: 640,
+                  frameHeight: 360,
+                  hasBlob: true,
+                  onTrack: true,
+                  blobCx: 0.5,
+                  blobCy: 0.5,
+                  blobBoxX: 0.48,
+                  blobBoxY: 0.45,
+                  blobBoxW: 0.04,
+                  blobBoxH: 0.1,
+                  blobAreaPx: 100,
+                  flowVx: 1,
+                  flowVy: 0,
+                  signedDistPx: 0,
+                  frameTimestampUs: 1_000_000,
+                  relToRfMs: 0,
+                  frameFile: "passes/pass_010_frame_010.jpg",
+                },
+              ],
+            },
+            {
+              passId: 11,
+              createdAt: "17:00:12",
+              gateId: 1,
+              gateName: "Start",
+              slotIndex: 0,
+              callsign,
+              frequencyMhz: 5880,
+              peakRssiDbm: -44,
+              holdMs: 100,
+              estimatedSpeedMph: 45,
+              status: "AUTO",
+              confidence: 0.95,
+              rfTimestampUs: 13_000_000,
+              camTimestampUs: 13_000_000,
+              crossingFrameIdx: 10,
+              frameCount: 1,
+              lapNumber: 1,
+              lapRfSec: 12.0,
+              lapCamSec: 12.0012,
+              lapDeltaMs: -1.2,
+              frames: [
+                {
+                  index: 10,
+                  sensorTimestampNs: 13_000_000_000,
+                  exposureTimeNs: 0,
+                  rollingShutterSkewNs: 0,
+                  frameWidth: 640,
+                  frameHeight: 360,
+                  hasBlob: true,
+                  onTrack: true,
+                  blobCx: 0.5,
+                  blobCy: 0.5,
+                  blobBoxX: 0.48,
+                  blobBoxY: 0.45,
+                  blobBoxW: 0.04,
+                  blobBoxH: 0.1,
+                  blobAreaPx: 100,
+                  flowVx: 1,
+                  flowVy: 0,
+                  signedDistPx: 0,
+                  frameTimestampUs: 13_000_000,
+                  relToRfMs: 0,
+                  frameFile: "passes/pass_011_frame_010.jpg",
+                },
+              ],
+            },
+          ],
+        }),
+      );
+      const hRep = await sha256Hex(rep);
+      const hJpg = await sha256Hex(fakeJpg);
+      const sums = encoder.encode(
+        `${hRep}  gatecam-report.json\n${hJpg}  passes/pass_010_frame_010.jpg\n${hJpg}  passes/pass_011_frame_010.jpg\n`,
+      );
+      const buf = buildStoreZip([
+        { name: "gatecam-report.json", data: rep },
+        { name: "passes/pass_010_frame_010.jpg", data: fakeJpg },
+        { name: "passes/pass_011_frame_010.jpg", data: fakeJpg },
+        { name: "SHA256SUMS", data: sums },
+      ]);
+      return URL.createObjectURL(new Blob([buf], { type: "application/zip" }));
+    };
+
+    const blobA = await makeZipUrl("RunTwoPilot");
+    const blobB = await makeZipUrl("RunOnePilot");
+    // Append fake filename fragments via query-less blob interception using fetch mock
+    const origFetch = window.fetch.bind(window);
+    const urlA = "https://example.test/runs/2026-12-12-outdoor-5in-ble-run2-200fps.zip";
+    const urlB = "https://example.test/runs/2026-12-12-outdoor-5in-ble-run1-200fps.zip";
+    window.fetch = (async (input: RequestInfo | URL) => {
+      const u = typeof input === "string" ? input : input.toString();
+      if (u === urlA) return origFetch(blobA);
+      if (u === urlB) return origFetch(blobB);
+      return origFetch(input);
+    }) as typeof fetch;
+
+    const origHref = window.location.href;
+    const datasets = [
+      { label: "Outdoor 5\" Quad · BLE #2", src: urlA },
+      { label: "Outdoor 5\" Quad · BLE #1", src: urlB },
+    ];
+    const host1 = document.createElement("div");
+    const host2 = document.createElement("div");
+    document.body.append(host1, host2);
+    try {
+      window.history.replaceState(null, "", window.location.pathname);
+      new GateCamBenchmarkViewer(host1, {
+        title: "GateCam Inspector",
+        bundleUrl: urlA,
+        datasets,
+      });
+      // Immediately reflects Dataset #0 in URL hash
+      expect(window.location.hash).toBe("#2026-12-12-outdoor-5in-ble-run2-200fps");
+
+      // Switch to Dataset #1 via breadcrumb dropdown
+      const opts = Array.from(host1.querySelectorAll<HTMLButtonElement>(".doc-gc-crumb-opt"));
+      expect(opts.length).toBe(2);
+      opts[1].click();
+      expect(window.location.hash).toBe("#2026-12-12-outdoor-5in-ble-run1-200fps");
+
+      // Wait for Dataset #1 bundle to render, then step back to Pass #10
+      await new Promise((r) => setTimeout(r, 40));
+      const prevBtn = host1.querySelector<HTMLButtonElement>(".doc-gc-nav-btn")!;
+      prevBtn.click();
+      expect(window.location.hash).toBe("#2026-12-12-outdoor-5in-ble-run1-200fps/pass-10");
+
+      // Simulate page refresh at `#2026-12-12-outdoor-5in-ble-run1-200fps/pass-10`
+      host1.remove();
+      new GateCamBenchmarkViewer(host2, {
+        title: "GateCam Inspector",
+        bundleUrl: urlA,
+        datasets,
+      });
+      await new Promise((r) => setTimeout(r, 40));
+      expect(host2.querySelector(".doc-gc-crumb-label")?.textContent).toBe("Outdoor 5\" Quad · BLE #1");
+      expect(host2.querySelector(".doc-gc-hud-top")?.textContent || "").toContain("Pass #10");
+    } finally {
+      window.fetch = origFetch;
+      URL.revokeObjectURL(blobA);
+      URL.revokeObjectURL(blobB);
+      host1.remove();
+      host2.remove();
+      window.history.replaceState(null, "", origHref);
+    }
+  });
 });

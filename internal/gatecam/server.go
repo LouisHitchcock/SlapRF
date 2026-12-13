@@ -1353,10 +1353,30 @@ func retainedKeyframeIndices(p *PassRecord) []int {
 		}
 	}
 	addSpan(p.CrossingFrameIdx, 24)
-	addSpan(p.AutoCrossingFrameIdx, 24)
+	if p.AutoStatus == PassStatusAuto {
+		addSpan(p.AutoCrossingFrameIdx, 24)
+	}
 	addSpan(p.RFNearestFrameIdx, 8)
 	if p.ManualFrameIdx != nil {
 		addSpan(*p.ManualFrameIdx, 24)
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	minK, maxK := len(p.Frames), -1
+	for k := range seen {
+		if k < minK {
+			minK = k
+		}
+		if k > maxK {
+			maxK = k
+		}
+	}
+	// Fill any interior gap between RF/Auto/Manual spans so exported DVR clips play back contiguously without jumps.
+	if maxK > minK && maxK-minK <= 180 {
+		for k := minK; k <= maxK; k++ {
+			seen[k] = true
+		}
 	}
 	out := make([]int, 0, len(seen))
 	for k := range seen {

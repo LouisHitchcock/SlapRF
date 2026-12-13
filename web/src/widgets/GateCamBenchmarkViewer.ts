@@ -810,7 +810,7 @@ export class GateCamBenchmarkViewer {
     this.isPlaying = true;
     this.endHoldRemainingMs = 0;
     this.playCursorMs = frames[this.selectedFramePos].relToRfMs;
-    this.lastPlayTs = performance.now();
+    this.lastPlayTs = 0;
     this.syncPlayButtonDOM();
     this.playRafId = window.requestAnimationFrame((ts) => this.onPlayTick(ts));
   }
@@ -824,7 +824,8 @@ export class GateCamBenchmarkViewer {
       return;
     }
 
-    const dtWallMs = Math.min(80, Math.max(0, nowTs - this.lastPlayTs));
+    const prevTs = this.lastPlayTs > 0 ? this.lastPlayTs : nowTs;
+    const dtWallMs = Math.min(80, Math.max(0, nowTs - prevTs));
     this.lastPlayTs = nowTs;
 
     if (this.endHoldRemainingMs > 0) {
@@ -840,9 +841,22 @@ export class GateCamBenchmarkViewer {
 
     const minMs = frames[0].relToRfMs;
     const maxMs = frames[frames.length - 1].relToRfMs;
-    this.playCursorMs += dtWallMs * this.playbackRate;
+    let nextCursorMs = this.playCursorMs + dtWallMs * this.playbackRate;
+
+    // If a legacy/sparse archive has a >25 ms missing-frame gap, step directly across the dead gap
+    // instead of stalling playback for seconds on a static frame.
+    for (let i = 0; i < frames.length - 1; i++) {
+      const a = frames[i].relToRfMs;
+      const b = frames[i + 1].relToRfMs;
+      if (b - a > 25 && this.playCursorMs <= a + 12.5 && nextCursorMs > a + 12.5 && nextCursorMs < b) {
+        nextCursorMs = b;
+        break;
+      }
+    }
+    this.playCursorMs = nextCursorMs;
 
     if (this.playCursorMs >= maxMs) {
+      this.playCursorMs = maxMs;
       this.selectedFramePos = frames.length - 1;
       this.syncDVRFrameDOM();
       if (this.loopEnabled) {
@@ -866,7 +880,9 @@ export class GateCamBenchmarkViewer {
     }
     if (bestIdx !== this.selectedFramePos && this.playCursorMs >= minMs) {
       this.selectedFramePos = bestIdx;
-      this.syncDVRFrameDOM();
+      this.syncDVRFrameDOM(this.playCursorMs);
+    } else {
+      this.syncContinuousPlayheadDOM(pass!, frames, this.playCursorMs);
     }
 
     this.playRafId = window.requestAnimationFrame((ts) => this.onPlayTick(ts));
@@ -1507,7 +1523,7 @@ export class GateCamBenchmarkViewer {
     return wrap;
   }
 
-  private syncDVRFrameDOM(): void {
+  private syncDVRFrameDOM(cursorOverrideMs?: number): void {
     const pass = this.currentPass();
     if (!pass) return;
     const frames = pass.frames || [];
@@ -1543,28 +1559,37 @@ export class GateCamBenchmarkViewer {
     }
 
     if (frames.length > 0 && curFrame) {
-      const minMs = frames[0].relToRfMs;
-      const maxMs = frames[frames.length - 1].relToRfMs;
-      const spanMs = Math.max(0.001, maxMs - minMs);
-      const pct = Math.max(0, Math.min(100, ((curFrame.relToRfMs - minMs) / spanMs) * 100));
-      if (this.scrubberFillEl) {
-        this.scrubberFillEl.style.width = `${pct.toFixed(2)}%`;
-      }
-      if (this.scrubberThumbEl) {
-        this.scrubberThumbEl.style.left = `${pct.toFixed(2)}%`;
-      }
       if (this.camCueBtnEl) {
         this.camCueBtnEl.classList.toggle("is-active", curFrame.index === pass.crossingFrameIdx);
       }
       if (this.rfCueBtnEl && typeof pass.rfNearestFrameIdx === "number") {
         this.rfCueBtnEl.classList.toggle("is-active", curFrame.index === pass.rfNearestFrameIdx);
       }
+      const playheadMs = typeof cursorOverrideMs === "number" ? cursorOverrideMs : curFrame.relToRfMs;
+      this.syncContinuousPlayheadDOM(pass, frames, playheadMs);
+    }
+  }
+
+  private syncContinuousPlayheadDOM(
+    pass: GateCamEvidencePass,
+    frames: GateCamEvidenceFrame[],
+    playheadMs: number,
+  ): void {
+    if (frames.length === 0) return;
+    const minMs = frames[0].relToRfMs;
+    const maxMs = frames[frames.length - 1].relToRfMs;
+    const spanMs = Math.max(0.001, maxMs - minMs);
+    const pct = Math.max(0, Math.min(100, ((playheadMs - minMs) / spanMs) * 100));
+    if (this.scrubberFillEl) {
+      this.scrubberFillEl.style.width = `${pct.toFixed(2)}%`;
+    }
+    if (this.scrubberThumbEl) {
+      this.scrubberThumbEl.style.left = `${pct.toFixed(2)}%`;
     }
 
-    if (this.rssiPlayheadLineEl && this.rssiRange && curFrame) {
+    if (this.rssiPlayheadLineEl && this.rssiRange) {
       const { minRel, maxRel, padL, plotW, padT, plotH, minDbm, maxDbm } = this.rssiRange;
-      const x =
-        padL + ((curFrame.relToRfMs - minRel) / Math.max(1, maxRel - minRel)) * plotW;
+      const x = padL + ((playheadMs - minRel) / Math.max(1, maxRel - minRel)) * plotW;
       const xClamped = Math.max(padL, Math.min(padL + plotW, x));
       this.rssiPlayheadLineEl.setAttribute("x1", xClamped.toFixed(1));
       this.rssiPlayheadLineEl.setAttribute("x2", xClamped.toFixed(1));
@@ -1575,7 +1600,7 @@ export class GateCamBenchmarkViewer {
         );
       }
       if (this.rssiPlayheadDotEl) {
-        const curDbm = this.interpRssiAtMs(pass.rssiTrace, curFrame.relToRfMs);
+        const curDbm = this.interpRssiAtMs(pass.rssiTrace, playheadMs);
         if (curDbm !== null) {
           const yClamped =
             padT +

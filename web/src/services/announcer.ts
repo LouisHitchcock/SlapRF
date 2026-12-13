@@ -362,7 +362,7 @@ export class Announcer {
           this.lastTimingHwMode !== null && this.lastTimingHwMode !== this.store.timingHardwareMode;
         if (simChanged || armedChanged || hwChanged) {
           this.beepConfigDirty = true;
-          this.telemetryBeepStates.clear();
+          this.clearCrossingAndStartLocks();
         }
         if (simChanged) {
           this.clear();
@@ -957,6 +957,32 @@ export class Announcer {
   }
 
   private onLap(lap: LapRecord): void {
+    this.syncScopeResetIfNeeded();
+    this.lastStartPassTsUs.delete(lap.slotIndex);
+
+    const scopedStore = this.getActiveCrossingScopeStore();
+    const startGate =
+      scopedStore.nodes.find((n) => n.role === "START_FINISH") ?? scopedStore.nodes[0];
+    const eff = startGate
+      ? pilotGateRulesAt(scopedStore, startGate.gateId, lap.slotIndex)
+      : scopedStore.rules;
+    const minLapUs = Math.max(
+      1_000_000,
+      Math.round(((eff.minLapSec ?? 0) > 0 ? eff.minLapSec : 0) * 1_000_000)
+    );
+    const prevLap = this.lastAnnouncedLapBySlot.get(lap.slotIndex);
+    const isSupersededSameLap =
+      prevLap !== undefined &&
+      prevLap.lapNumber === lap.lapNumber &&
+      lap.completedAtUs > 0 &&
+      prevLap.completedAtUs > 0 &&
+      lap.completedAtUs + 1_000_000 >= prevLap.completedAtUs &&
+      lap.completedAtUs - prevLap.completedAtUs < minLapUs;
+    this.lastAnnouncedLapBySlot.set(lap.slotIndex, {
+      lapNumber: lap.lapNumber,
+      completedAtUs: lap.completedAtUs,
+    });
+
     const liveHit = this.getLiveRunningRaceHeatContext();
     if (liveHit) {
       const { heat: liveHeat, race: liveRace } = liveHit;
@@ -966,7 +992,9 @@ export class Announcer {
       );
       if (!seat) return;
       if (!this.prefs.enabled) return;
-      this.playGatePassBeep(lap.slotIndex);
+      if (!isSupersededSameLap && !eff.beepOnCross) {
+        this.playGatePassBeep(lap.slotIndex);
+      }
       const stageFmt = resolveHeatStageFormat(liveHeat, liveRace);
       const allowLapCallout = isQualifierStageFormat(stageFmt)
         ? this.prefs.qualifierLapCallouts !== false
@@ -975,10 +1003,20 @@ export class Announcer {
     }
     const pilot = this.store.pilot(lap.slotIndex);
     const callsign = pilot?.callsign ?? lap.callsign;
-    this.say(lapCallout(callsign, lap.lapTimeSec, pilot?.phoneticName), false, false, lap.slotIndex);
+    const phrase = lapCallout(callsign, lap.lapTimeSec, pilot?.phoneticName);
+    if (isSupersededSameLap) {
+      // If the superseded lap callout is still queued, update it in place; otherwise avoid repeating.
+      const queued = this.queue.find((item) => item.slotIndex === lap.slotIndex);
+      if (queued) {
+        queued.text = phrase;
+      }
+      return;
+    }
+    this.say(phrase, false, false, lap.slotIndex);
   }
 
   private beepConfigDirty = true;
+  private lastBeepScopeResetKey = "";
   private cachedBeepScope: {
     active: boolean;
     scopedStore: AppStore;
@@ -993,16 +1031,24 @@ export class Announcer {
           rssiIdx: number;
           enterDbm: number;
           exitDbm: number;
+          minLapUs: number;
         }>;
       }
     >;
   } | null = null;
   private readonly crossingBeepWallMs = new Map<string, number>();
+  private readonly crossingBeepTsUs = new Map<string, number>();
+  private readonly lastStartPassTsUs = new Map<number, number>();
+  private readonly lastAnnouncedLapBySlot = new Map<
+    number,
+    { lapNumber: number; completedAtUs: number }
+  >();
   private readonly telemetryBeepStates = new Map<
     string,
     {
       inGate: boolean;
       peakBeepFired: boolean;
+      beepFiredSinceExit: boolean;
       awaitingRearm: boolean;
       enterTsUs: number;
       aboveEnterUs: number;
@@ -1013,9 +1059,57 @@ export class Announcer {
       fallingStreak: number;
       lastExitUs: number;
       lastSampleTsUs: number;
+      lastBeepTsUs: number;
+      lastBeepMode: "enter" | "peak" | "exit" | "";
       lastAudioWallMs: number;
     }
   >();
+
+  private clearCrossingAndStartLocks(): void {
+    this.telemetryBeepStates.clear();
+    this.crossingBeepWallMs.clear();
+    this.crossingBeepTsUs.clear();
+    this.lastStartPassTsUs.clear();
+    this.lastAnnouncedLapBySlot.clear();
+  }
+
+  private syncScopeResetIfNeeded(): void {
+    const detTag = isAiDetectorActive(this.store) ? "ai" : "cl";
+    const liveHit = this.getLiveRunningRaceHeatContext();
+    let scopeKey: string;
+    if (liveHit) {
+      let heatCrossCount = 0;
+      for (const s of liveHit.heat.seats) {
+        heatCrossCount += (s.crossings?.length ?? 0) + (s.splitCrossings?.length ?? 0);
+      }
+      scopeKey = `${detTag}:race:${liveHit.race.raceId}:${liveHit.heat.id}:${liveHit.heat.state}:${heatCrossCount === 0 ? "0" : "1"}`;
+    } else {
+      const pracSess = this.store.activePracticeSession ?? this.store.selectedPracticeSession;
+      if (pracSess) {
+        const empty = (pracSess.crossings?.length ?? 0) === 0 && (pracSess.laps?.length ?? 0) === 0;
+        scopeKey = `${detTag}:prac:${pracSess.sessionId}:${empty ? "0" : "1"}`;
+      } else {
+        const empty = this.store.crossings.length === 0 && this.store.laps.length === 0;
+        scopeKey = `${detTag}:global:${empty ? "0" : "1"}`;
+      }
+    }
+    if (this.lastBeepScopeResetKey && this.lastBeepScopeResetKey !== scopeKey) {
+      // Clear per-pilot minLap/start-pass lockouts whenever switching sessions/heats or clearing laps.
+      const prevPrefix = this.lastBeepScopeResetKey.slice(0, -2);
+      const nextPrefix = scopeKey.slice(0, -2);
+      if (prevPrefix !== nextPrefix || scopeKey.endsWith(":0")) {
+        this.clearCrossingAndStartLocks();
+      }
+    }
+    this.lastBeepScopeResetKey = scopeKey;
+  }
+
+  private static isLockedByMinLap(lastTsUs: number, candidateTsUs: number, minLapUs: number): boolean {
+    if (lastTsUs <= 0 || candidateTsUs <= 0 || minLapUs <= 0) return false;
+    // Allow immediate recovery if the hardware/engine monotonic clock restarted backwards.
+    if (candidateTsUs + 1_000_000 < lastTsUs) return false;
+    return candidateTsUs - lastTsUs < minLapUs;
+  }
 
   /**
    * Resolves the active scoped `AppStore` view (running race heat or active/selected practice session)
@@ -1034,6 +1128,7 @@ export class Announcer {
   }
 
   private resolveBeepScope() {
+    this.syncScopeResetIfNeeded();
     if (!this.beepConfigDirty && this.cachedBeepScope) {
       return this.cachedBeepScope;
     }
@@ -1050,6 +1145,7 @@ export class Announcer {
           rssiIdx: number;
           enterDbm: number;
           exitDbm: number;
+          minLapUs: number;
         }>;
       }
     >();
@@ -1092,6 +1188,7 @@ export class Announcer {
         rssiIdx: number;
         enterDbm: number;
         exitDbm: number;
+        minLapUs: number;
       }> = [];
       for (let i = 0; i < basePilots.length; i++) {
         const p = basePilots[i];
@@ -1100,7 +1197,12 @@ export class Announcer {
         }
         const enterDbm = enterThresholdAt(scopedStore, node.gateId, p.slotIndex).dbm;
         const exitDbm = exitThresholdAt(scopedStore, node.gateId, p.slotIndex).dbm;
-        pilots.push({ slotIndex: p.slotIndex, rssiIdx: i, enterDbm, exitDbm });
+        const pilotEff = pilotGateRulesAt(scopedStore, node.gateId, p.slotIndex);
+        const minLapUs = Math.max(
+          250_000,
+          Math.round((pilotEff.minLapSec > 0 ? pilotEff.minLapSec : 0) * 1_000_000)
+        );
+        pilots.push({ slotIndex: p.slotIndex, rssiIdx: i, enterDbm, exitDbm, minLapUs });
       }
       if (pilots.length === 0) continue;
       const minCrossingSec = eff.minCrossingSec > 0 ? eff.minCrossingSec : 0.12;
@@ -1124,6 +1226,8 @@ export class Announcer {
    * - `"enter"`: single beep the instant RSSI crosses above `enterThreshold`.
    * - `"peak"`: single beep right as the RSSI crest turns the corner over the gate and begins dropping away.
    * - `"exit"`: single beep the instant RSSI drops below `exitThreshold`.
+   * Enforces strict once-per-gate-arming hysteresis (must drop to `exitThreshold` before re-arming
+   * after a beep) and suppresses any repeat beep on the same `(gateId, slotIndex)` inside `minLapSec`.
    */
   private onTelemetryBeep(frame: TimerTelemetryFrame): void {
     // In AI detector mode (on real hardware), `enterDbm`/`exitDbm` Classic thresholds are inactive;
@@ -1150,6 +1254,7 @@ export class Announcer {
         st = {
           inGate: false,
           peakBeepFired: false,
+          beepFiredSinceExit: false,
           awaitingRearm: false,
           enterTsUs: 0,
           aboveEnterUs: 0,
@@ -1160,14 +1265,23 @@ export class Announcer {
           fallingStreak: 0,
           lastExitUs: 0,
           lastSampleTsUs: 0,
+          lastBeepTsUs: 0,
+          lastBeepMode: gateCfg.beepMode,
           lastAudioWallMs: 0,
         };
         this.telemetryBeepStates.set(key, st);
+      } else if (st.lastBeepMode !== gateCfg.beepMode) {
+        // User changed beepMode in Timing Rules: clear minLap cooldown so bench walk-tests sound immediately.
+        st.lastBeepMode = gateCfg.beepMode;
+        st.lastBeepTsUs = 0;
+        st.beepFiredSinceExit = false;
+        this.crossingBeepTsUs.delete(key);
       }
 
       if (s === undefined || s <= -120) {
         st.inGate = false;
         st.peakBeepFired = false;
+        st.beepFiredSinceExit = false;
         st.awaitingRearm = false;
         continue;
       }
@@ -1175,8 +1289,13 @@ export class Announcer {
         st.lastSampleTsUs > 0 &&
         (tsUs < st.lastSampleTsUs || tsUs - st.lastSampleTsUs > 350_000)
       ) {
+        if (tsUs + 1_000_000 < st.lastSampleTsUs) {
+          st.lastBeepTsUs = 0;
+          this.crossingBeepTsUs.delete(key);
+        }
         st.inGate = false;
         st.peakBeepFired = false;
+        st.beepFiredSinceExit = false;
         st.awaitingRearm = false;
       }
       const dtUs =
@@ -1189,12 +1308,19 @@ export class Announcer {
       const effExit =
         p.exitDbm === 0 || p.exitDbm > enterDbm - 2 ? enterDbm - 2 : p.exitDbm;
 
+      if (s <= effExit) {
+        st.beepFiredSinceExit = false;
+      }
+
       if (!st.inGate) {
         if (st.awaitingRearm) {
-          const rearmed =
-            s <= effExit ||
-            (s <= enterDbm - 3 && tsUs >= st.lastExitUs + 600_000) ||
-            (s < enterDbm && tsUs >= st.lastExitUs + 2_500_000);
+          // Once a beep has already sounded during this presence, require a full drop below `effExit`
+          // before re-arming; only un-beeped shallow approach ripples may re-arm mid-valley.
+          const rearmed = st.beepFiredSinceExit
+            ? s <= effExit
+            : s <= effExit ||
+              (s <= enterDbm - 3 && tsUs >= st.lastExitUs + 600_000) ||
+              (s < enterDbm && tsUs >= st.lastExitUs + 2_500_000);
           if (!rearmed) continue;
           st.awaitingRearm = false;
         }
@@ -1209,7 +1335,14 @@ export class Announcer {
           st.peakTsUs = tsUs;
           st.prevRssi = s;
           st.fallingStreak = 0;
-          if (gateCfg.beepMode === "enter") {
+          if (
+            gateCfg.beepMode === "enter" &&
+            !st.beepFiredSinceExit &&
+            !Announcer.isLockedByMinLap(st.lastBeepTsUs, tsUs, p.minLapUs)
+          ) {
+            st.beepFiredSinceExit = true;
+            st.lastBeepTsUs = tsUs;
+            this.crossingBeepTsUs.set(key, tsUs);
             st.lastAudioWallMs = nowMs;
             playShortCrossingBeep(cfg.scopedStore, gateCfg.gateId, vol);
           }
@@ -1247,46 +1380,84 @@ export class Announcer {
           st.aboveEnterAreaDbSec >= Math.max(0.18, minCrossSec * 1.5));
 
       // In "peak" mode, trigger right as the genuine pass crest turns the corner over the gate and starts dropping away.
-      if (gateCfg.beepMode === "peak" && !st.peakBeepFired && hasGenuinePassEnergy) {
+      if (gateCfg.beepMode === "peak" && !st.peakBeepFired && !st.beepFiredSinceExit && hasGenuinePassEnergy) {
         const riseAboveEnter = Math.max(0, st.peakRssi - enterDbm);
         const peakDropDb = Math.min(2.2, Math.max(1.2, riseAboveEnter * 0.28));
         const droppedFromPeak = st.peakRssi - s;
         const confirmedFall = st.fallingStreak >= 2 || tsUs - st.peakTsUs >= 35_000;
         if (droppedFromPeak >= peakDropDb && confirmedFall) {
           st.peakBeepFired = true;
-          st.lastAudioWallMs = nowMs;
-          playShortCrossingBeep(cfg.scopedStore, gateCfg.gateId, vol);
+          if (!Announcer.isLockedByMinLap(st.lastBeepTsUs, st.peakTsUs, p.minLapUs)) {
+            st.beepFiredSinceExit = true;
+            st.lastBeepTsUs = st.peakTsUs;
+            this.crossingBeepTsUs.set(key, st.peakTsUs);
+            st.lastAudioWallMs = nowMs;
+            playShortCrossingBeep(cfg.scopedStore, gateCfg.gateId, vol);
+          }
         }
       }
 
       const exitedBelow = s <= effExit;
       const exitedValley =
         !exitedBelow &&
+        !st.beepFiredSinceExit &&
         s <= enterDbm - 3 &&
         st.peakRssi - s >= 10 &&
         tsUs >= st.peakTsUs + 500_000;
       if (exitedBelow || exitedValley) {
+        const hadBeepBeforeExit = st.beepFiredSinceExit;
         st.inGate = false;
         st.lastExitUs = tsUs;
         st.awaitingRearm = !exitedBelow;
-        if (gateCfg.beepMode === "exit") {
+        const exitRefTsUs = st.peakTsUs > 0 ? st.peakTsUs : tsUs;
+        if (
+          gateCfg.beepMode === "exit" &&
+          !hadBeepBeforeExit &&
+          !Announcer.isLockedByMinLap(st.lastBeepTsUs, exitRefTsUs, p.minLapUs)
+        ) {
+          st.lastBeepTsUs = exitRefTsUs;
+          this.crossingBeepTsUs.set(key, exitRefTsUs);
           st.lastAudioWallMs = nowMs;
           playShortCrossingBeep(cfg.scopedStore, gateCfg.gateId, vol);
-        } else if (gateCfg.beepMode === "peak" && !st.peakBeepFired && hasGenuinePassEnergy) {
+        } else if (
+          gateCfg.beepMode === "peak" &&
+          !st.peakBeepFired &&
+          !hadBeepBeforeExit &&
+          hasGenuinePassEnergy
+        ) {
           st.peakBeepFired = true;
-          st.lastAudioWallMs = nowMs;
-          playShortCrossingBeep(cfg.scopedStore, gateCfg.gateId, vol);
-        }
-      } else if (tsUs - st.enterTsUs > 8_000_000) {
-        if (st.peakRssi >= enterDbm + 3 && s <= enterDbm - 2 && st.peakRssi - s >= 6) {
-          st.inGate = false;
-          st.lastExitUs = tsUs;
-          st.awaitingRearm = true;
-          if (gateCfg.beepMode === "exit") {
+          if (!Announcer.isLockedByMinLap(st.lastBeepTsUs, exitRefTsUs, p.minLapUs)) {
+            st.lastBeepTsUs = exitRefTsUs;
+            this.crossingBeepTsUs.set(key, exitRefTsUs);
             st.lastAudioWallMs = nowMs;
             playShortCrossingBeep(cfg.scopedStore, gateCfg.gateId, vol);
           }
-        } else {
+        }
+        if (exitedBelow) {
+          st.beepFiredSinceExit = false;
+        }
+      } else if (tsUs - st.enterTsUs > 8_000_000) {
+        if (
+          !st.beepFiredSinceExit &&
+          st.peakRssi >= enterDbm + 3 &&
+          s <= enterDbm - 2 &&
+          st.peakRssi - s >= 6
+        ) {
+          st.inGate = false;
+          st.lastExitUs = tsUs;
+          st.awaitingRearm = true;
+          const exitRefTsUs = st.peakTsUs > 0 ? st.peakTsUs : tsUs;
+          if (
+            gateCfg.beepMode === "exit" &&
+            !Announcer.isLockedByMinLap(st.lastBeepTsUs, exitRefTsUs, p.minLapUs)
+          ) {
+            st.beepFiredSinceExit = true;
+            st.lastBeepTsUs = exitRefTsUs;
+            this.crossingBeepTsUs.set(key, exitRefTsUs);
+            st.lastAudioWallMs = nowMs;
+            playShortCrossingBeep(cfg.scopedStore, gateCfg.gateId, vol);
+          }
+        } else if (!st.beepFiredSinceExit) {
           st.inGate = false;
         }
       }
@@ -1299,23 +1470,39 @@ export class Announcer {
    */
   private onCrossingBeep(ev: GateCrossingEvent): void {
     if (ev.invalidReason) return;
+    this.syncScopeResetIfNeeded();
     const scopedStore = this.getActiveCrossingScopeStore();
     const eff = pilotGateRulesAt(scopedStore, ev.gateId, ev.slotIndex);
     if (!eff.beepOnCross || eff.beepMode === "off") return;
     const nowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
     const key = `${ev.gateId}:${ev.slotIndex}`;
+    const minLapUs = Math.max(
+      450_000,
+      Math.round((eff.minLapSec > 0 ? eff.minLapSec : 0) * 1_000_000)
+    );
     const lastCrossWall = this.crossingBeepWallMs.get(key) ?? -1e9;
     if (nowMs - lastCrossWall < 450) {
       return;
     }
+    const st = this.telemetryBeepStates.get(key);
+    const prevBeepTsUs = Math.max(
+      this.crossingBeepTsUs.get(key) ?? 0,
+      st?.lastBeepTsUs ?? 0
+    );
+    if (ev.timestampUs > 0 && Announcer.isLockedByMinLap(prevBeepTsUs, ev.timestampUs, minLapUs)) {
+      return;
+    }
     const isAiMode = isAiDetectorActive(this.store);
     if (!isAiMode) {
-      const st = this.telemetryBeepStates.get(key);
       if (st && (st.peakBeepFired || (st.lastAudioWallMs > 0 && nowMs - st.lastAudioWallMs < 3000))) {
         return;
       }
       if (st) {
         st.peakBeepFired = true;
+        st.beepFiredSinceExit = true;
+        if (ev.timestampUs > 0) {
+          st.lastBeepTsUs = ev.timestampUs;
+        }
         st.lastAudioWallMs = nowMs;
       }
     }
@@ -1327,6 +1514,9 @@ export class Announcer {
       if (!inHeat) return;
     }
     this.crossingBeepWallMs.set(key, nowMs);
+    if (ev.timestampUs > 0) {
+      this.crossingBeepTsUs.set(key, ev.timestampUs);
+    }
     const vol = this.prefs.volume > 0 ? this.prefs.volume : 0.9;
     playShortCrossingBeep(scopedStore, ev.gateId, vol);
   }
@@ -1335,14 +1525,32 @@ export class Announcer {
    * When a pilot crosses the Start/Finish gate with no previous start pass to compare against
    * (initial holeshot or first pass after reset/timeout), call out just their name in practice,
    * or play an instant gate-pass confirmation beep during a live race heat.
+   * Deduplicates within `minLapSec` so a dual-peak / pre-start takeoff bump superseded by the
+   * stronger takeoff pass `< minLapSec` later never announces the pilot's name twice.
    */
   private onStartPass(ev: GateCrossingEvent): void {
+    this.syncScopeResetIfNeeded();
+    const scopedStore = this.getActiveCrossingScopeStore();
+    const eff = pilotGateRulesAt(scopedStore, ev.gateId, ev.slotIndex);
+    const minLapUs = Math.max(
+      1_000_000,
+      Math.round((eff.minLapSec > 0 ? eff.minLapSec : 0) * 1_000_000)
+    );
+    const prevStartUs = this.lastStartPassTsUs.get(ev.slotIndex) ?? 0;
+    if (ev.timestampUs > 0 && Announcer.isLockedByMinLap(prevStartUs, ev.timestampUs, minLapUs)) {
+      // Anchor to the superseded start timestamp while suppressing the duplicate name callout.
+      this.lastStartPassTsUs.set(ev.slotIndex, ev.timestampUs);
+      return;
+    }
+    if (ev.timestampUs > 0) {
+      this.lastStartPassTsUs.set(ev.slotIndex, ev.timestampUs);
+    }
+
     const liveHit = this.getLiveRunningRaceHeatContext();
     if (liveHit) {
       if (!this.prefs.enabled) return;
       // Avoid double-beeping if `beepOnCross` already played the high-priority synthetic beep.
-      const scopedStore = this.store.forRaceWorkspace(() => liveHit.race);
-      if (pilotGateRulesAt(scopedStore, ev.gateId, ev.slotIndex).beepOnCross) return;
+      if (eff.beepOnCross) return;
       const inHeat = liveHit.heat.seats.some(
         (s) => s.pilotSlotIndex === ev.slotIndex && s.status !== "dns" && s.status !== "dq"
       );

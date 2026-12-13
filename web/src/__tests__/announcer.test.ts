@@ -1151,6 +1151,91 @@ describe("services/announcer — Phonetic Names, Lap Formatting, Queue Dedup & W
     }
   });
 
+  it("suppresses repeat crossing beeps and duplicate start-gate pilot name callouts inside minLapSec", () => {
+    const rig = installFakeSpeechAndAudio();
+    const store = makeStore({
+      pilots: [
+        makePilot(1, {
+          callsign: "OneEye",
+          enabled: true,
+          channel: 7,
+          enterThreshold: -58,
+          exitThreshold: -68,
+        }),
+      ],
+      gates: [
+        makeGate(1, { role: "START_FINISH", trackOrder: 1, assignedTimerId: 1 }),
+        makeGate(2, { role: "SECTOR_GATE", trackOrder: 2, assignedTimerId: 2 }),
+      ],
+      rules: {
+        minLapSec: 12,
+        maxLapSec: 120,
+        minCrossingSec: 0.12,
+        beepOnCross: true,
+        beepMode: "peak",
+      },
+    });
+    const ann = new Announcer(store);
+    ann.update({ enabled: true, voiceURI: "system", voiceExplicit: true });
+    rig.spokenTexts.length = 0;
+    try {
+      const startIdx = rig.oscillatorsStarted.length;
+      const nonKeepAwake = () => rig.oscillatorsStarted.slice(startIdx).filter((hz) => hz !== 440);
+
+      // 1. First peak on H1 at t = 10.0s (arming/takeoff pass): beeps ONCE and speaks "OneEye" ONCE
+      store.ingestTelemetry({ timerId: 1, seqNum: 1, timestampUs: 10_000_000, rssi: [-82] });
+      store.ingestTelemetry({ timerId: 1, seqNum: 2, timestampUs: 10_050_000, rssi: [-50] });
+      store.ingestTelemetry({ timerId: 1, seqNum: 3, timestampUs: 10_120_000, rssi: [-42] });
+      store.ingestTelemetry({ timerId: 1, seqNum: 4, timestampUs: 10_145_000, rssi: [-43.5] });
+      store.ingestTelemetry({ timerId: 1, seqNum: 5, timestampUs: 10_170_000, rssi: [-46.0] });
+      store.ingestTelemetry({ timerId: 1, seqNum: 6, timestampUs: 10_300_000, rssi: [-74] });
+      store.ingestCrossing(
+        makeCrossing(714, 1, 1, 10_120_000, { isStartFinish: true, startedLap: true })
+      );
+      expect(nonKeepAwake().length).toBe(1);
+      expect(rig.spokenTexts).toEqual(["OneEye"]);
+
+      // 2. Second stronger peak 1.2s later (t = 11.3s < minLapSec 12s) supersedes the start pass:
+      //    MUST NOT beep again and MUST NOT repeat "OneEye"!
+      store.ingestTelemetry({ timerId: 1, seqNum: 7, timestampUs: 11_200_000, rssi: [-48] });
+      store.ingestTelemetry({ timerId: 1, seqNum: 8, timestampUs: 11_320_000, rssi: [-36] });
+      store.ingestTelemetry({ timerId: 1, seqNum: 9, timestampUs: 11_345_000, rssi: [-37.5] });
+      store.ingestTelemetry({ timerId: 1, seqNum: 10, timestampUs: 11_370_000, rssi: [-40.0] });
+      store.ingestTelemetry({ timerId: 1, seqNum: 11, timestampUs: 11_520_000, rssi: [-74] });
+      store.ingestCrossing(
+        makeCrossing(715, 1, 1, 11_320_000, { isStartFinish: true, startedLap: true })
+      );
+      expect(nonKeepAwake().length).toBe(1);
+      expect(rig.spokenTexts).toEqual(["OneEye"]);
+
+      // 3. Another H1 bounce 2.85s later (t = 14.2s, still inside 12s minLapSec): stays silent!
+      store.ingestTelemetry({ timerId: 1, seqNum: 12, timestampUs: 14_100_000, rssi: [-49] });
+      store.ingestTelemetry({ timerId: 1, seqNum: 13, timestampUs: 14_200_000, rssi: [-41] });
+      store.ingestTelemetry({ timerId: 1, seqNum: 14, timestampUs: 14_230_000, rssi: [-42.6] });
+      store.ingestTelemetry({ timerId: 1, seqNum: 15, timestampUs: 14_260_000, rssi: [-45.0] });
+      store.ingestTelemetry({ timerId: 1, seqNum: 16, timestampUs: 14_400_000, rssi: [-74] });
+      expect(nonKeepAwake().length).toBe(1);
+
+      // 4. Sector gate T1 (timerId=2) crossed 4.5s into the lap (t = 15.8s): STILL beeps cleanly!
+      store.ingestTelemetry({ timerId: 2, seqNum: 20, timestampUs: 15_700_000, rssi: [-50] });
+      store.ingestTelemetry({ timerId: 2, seqNum: 21, timestampUs: 15_800_000, rssi: [-40] });
+      store.ingestTelemetry({ timerId: 2, seqNum: 22, timestampUs: 15_830_000, rssi: [-41.5] });
+      store.ingestTelemetry({ timerId: 2, seqNum: 23, timestampUs: 15_860_000, rssi: [-44.0] });
+      store.ingestTelemetry({ timerId: 2, seqNum: 24, timestampUs: 16_000_000, rssi: [-74] });
+      expect(nonKeepAwake().length).toBe(2);
+
+      // 5. Completing the lap at H1 after minLapSec has elapsed (t = 24.5s >= 10.12s + 12s): beeps cleanly!
+      store.ingestTelemetry({ timerId: 1, seqNum: 30, timestampUs: 24_400_000, rssi: [-48] });
+      store.ingestTelemetry({ timerId: 1, seqNum: 31, timestampUs: 24_500_000, rssi: [-38] });
+      store.ingestTelemetry({ timerId: 1, seqNum: 32, timestampUs: 24_530_000, rssi: [-39.6] });
+      store.ingestTelemetry({ timerId: 1, seqNum: 33, timestampUs: 24_560_000, rssi: [-42.0] });
+      store.ingestTelemetry({ timerId: 1, seqNum: 34, timestampUs: 24_700_000, rssi: [-74] });
+      expect(nonKeepAwake().length).toBe(3);
+    } finally {
+      ann.stop();
+    }
+  });
+
   it("expands compact heat and Chase the Ace short codes into natural spoken phrases", () => {
     expect(formatSpokenHeatLabel({ id: "Q1-1", shortLabel: "Q1-H1" })).toBe(
       "Qualifying Round 1, Heat 1"

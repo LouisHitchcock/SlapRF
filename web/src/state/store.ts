@@ -645,9 +645,23 @@ export class AppStore {
     return mx;
   }
 
+  private sessionRecordedMinEventTsUs(sess: PracticeSession | undefined | null): number {
+    if (!sess) return 0;
+    let mn = 0;
+    for (const c of sess.crossings ?? []) {
+      if (c.timestampUs > 0 && (mn === 0 || c.timestampUs < mn)) mn = c.timestampUs;
+    }
+    for (const l of sess.laps ?? []) {
+      const startUs = Math.max(1, Math.round(l.completedAtUs - l.lapTimeSec * 1_000_000));
+      if (startUs > 0 && (mn === 0 || startUs < mn)) mn = startUs;
+    }
+    return mn;
+  }
+
   /**
    * Returns true when the live WebSocket ring buffer continuously covers `sess`'s latest recorded
-   * crossing/lap after any cached `.rfbin` trace (false if the screen/WebView was suspended mid-pack).
+   * crossing/lap after any cached `.rfbin` trace (false if the screen/WebView was suspended mid-pack
+   * or the browser tab was opened mid-session without prior trace history).
    */
   public liveHistoryCoversSessionEvents(sess: PracticeSession | undefined | null): boolean {
     if (!sess || !sess.active) return false;
@@ -655,14 +669,24 @@ export class AppStore {
     if (eventMaxUs <= 0) return true;
     const cachedMaxUs = this.sessionTraces.get(sess.sessionId)?.maxTsUs ?? 0;
     if (cachedMaxUs >= eventMaxUs) return true;
+    const minEventUs = this.sessionRecordedMinEventTsUs(sess);
     const nodes = this.practiceSessionNodes(sess).nodes;
     if (nodes.length === 0) return false;
+    // Once a live session runs longer than HISTORY_US (15 min), trimHistory slides `firstLiveUs` forward;
+    // a near-full ring buffer (>= HISTORY_US - 30s) with `lastLiveUs >= eventMaxUs` proves continuous streaming.
+    const fullSlidingWindowSpanUs = Math.max(60_000_000, HISTORY_US - 30_000_000);
     for (let i = 0; i < nodes.length; i++) {
       const live = this.historyFor(nodes[i].gateId);
       if (live.length === 0) continue;
       const firstLiveUs = live[0].timestampUs;
       const lastLiveUs = live[live.length - 1].timestampUs;
-      if (lastLiveUs >= eventMaxUs && (cachedMaxUs === 0 ? firstLiveUs <= eventMaxUs - 2_000_000 : firstLiveUs <= cachedMaxUs + 1_000_000)) {
+      if (lastLiveUs < eventMaxUs - 500_000) continue;
+      const spansFullRing = lastLiveUs - firstLiveUs >= fullSlidingWindowSpanUs;
+      const bridgesFromAnchor =
+        cachedMaxUs > 0
+          ? firstLiveUs <= cachedMaxUs + 1_500_000
+          : firstLiveUs <= (minEventUs > 0 ? minEventUs + 1_500_000 : eventMaxUs);
+      if (spansFullRing || bridgesFromAnchor) {
         return true;
       }
     }
@@ -673,9 +697,14 @@ export class AppStore {
    * Returns true when `sess` has recorded telemetry/laps/crossings that are not yet present in
    * `this.sessionTraces` (including when an empty trace was cached before `action=start` and the
    * session was later flown, or when the mobile WebView missed frames while locked in a pocket).
+   * When `sess.active` is true and live WebSocket telemetry continuously covers the session, returns false
+   * so active crossings/laps never trigger redundant multi-megabyte `.rfbin` HTTP downloads.
    */
   public sessionTraceNeedsRefresh(sess: PracticeSession | undefined | null): boolean {
     if (!sess || !sess.sessionId) return false;
+    if (sess.active && this.liveHistoryCoversSessionEvents(sess)) {
+      return false;
+    }
     const eventMaxUs = this.sessionRecordedMaxEventTsUs(sess);
     const hasRecordedData =
       eventMaxUs > 0 || Boolean(sess.traceSampleCount && sess.traceSampleCount > 0);
@@ -735,15 +764,27 @@ export class AppStore {
         cached.mergedLiveByGate = byGateCache;
       }
       const prev = byGateCache.get(gateId);
-      if (
-        prev &&
-        prev.cachedLen === cachedGate.length &&
-        prev.liveLen === live.length &&
-        prev.liveLastTs === liveLastTs
-      ) {
-        return prev.frames;
+      if (prev && prev.cachedLen === cachedGate.length) {
+        if (prev.liveLastTs === liveLastTs) {
+          return prev.frames;
+        }
+        // Incremental O(1) forward append on 50 Hz telemetry batches without reallocating/copying 100k+ frames!
+        if (liveLastTs > prev.liveLastTs && live[0].timestampUs <= prev.liveLastTs + 250_000) {
+          let lo = 0;
+          let hi = live.length;
+          while (lo < hi) {
+            const mid = (lo + hi) >> 1;
+            if (live[mid].timestampUs <= prev.liveLastTs) lo = mid + 1;
+            else hi = mid;
+          }
+          for (let i = lo; i < live.length; i++) {
+            prev.frames.push(live[i]);
+          }
+          prev.liveLen = live.length;
+          prev.liveLastTs = liveLastTs;
+          return prev.frames;
+        }
       }
-      let firstNewIdx = live.length;
       let lo = 0;
       let hi = live.length;
       while (lo < hi) {
@@ -751,7 +792,7 @@ export class AppStore {
         if (live[mid].timestampUs <= lastCachedTs) lo = mid + 1;
         else hi = mid;
       }
-      firstNewIdx = lo;
+      const firstNewIdx = lo;
       const merged =
         firstNewIdx === 0
           ? cachedGate.concat(live)

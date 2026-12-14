@@ -23,6 +23,7 @@ import {
 import { AppStore } from "../state/store";
 import { Sidebar } from "../layout/Sidebar";
 import { RacesView } from "../views/RacesView";
+import { PracticeView } from "../views/PracticeView";
 import { PracticeReviewTab } from "../views/live/PracticeReviewTab";
 import { PilotPanel } from "../views/live/PilotPanel";
 import { AiAssistantDrawer } from "../widgets/AiAssistantDrawer";
@@ -1423,6 +1424,86 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       document.querySelectorAll(".slaprf-modal-backdrop, .confirm-modal-backdrop, .custom-select-popover").forEach((n) => n.remove());
       reviewTab.destroy();
       pilotPanel.destroy();
+    }
+  });
+
+  it("never re-downloads full .rfbin session traces on live Signals crossings and merges 50 Hz frames incrementally in place", () => {
+    const prevHash = location.hash;
+    const store = makeStore({
+      simulatorRunning: true,
+      practiceState: {
+        initialized: true,
+        activeSessionId: "long-sim-pack",
+        selectedSessionId: "long-sim-pack",
+        sessions: [
+          {
+            sessionId: "long-sim-pack",
+            name: "Long Sim Pack",
+            active: true,
+            paused: false,
+            createdAt: "2026-12-13T20:00:00Z",
+            pilots: [makePilot(1)],
+            pilotSlots: [1],
+            tags: [],
+            laps: [],
+            crossings: [],
+            breaks: [],
+          },
+        ],
+      },
+    });
+
+    // Seed initial cached .rfbin frame at t = 10s, then stream live frames spanning a full 15-min sliding window up to t = 40m
+    store.setSessionTrace("long-sim-pack", [
+      { timerId: 1, timestampUs: 10_000_000, rssi: [-85, -88, -88, -88] },
+    ]);
+    const tStartUs = 1_500_000_000; // 25m
+    const tEndUs = 2_400_000_000;   // 40m (15-min continuous window in RAM, well past initial t=10s cachedMaxUs)
+    store.ingestTelemetry({ timerId: 1, timestampUs: tStartUs, rssi: [-84, -88, -88, -88] });
+    store.ingestTelemetry({ timerId: 1, timestampUs: tEndUs, rssi: [-32, -88, -88, -88] });
+
+    const mock = makeMockApiClient(store);
+    location.hash = "#/practice/long-sim-pack/signals";
+    const host = mountHtml(`<div data-practice-sig-host></div>`);
+    const view = new PracticeView(host.querySelector<HTMLElement>("[data-practice-sig-host]")!, store, mock.api);
+
+    try {
+      mock.calls.length = 0;
+
+      // Verify O(1) in-place incremental merge on 50 Hz telemetry frames (same array reference, no full concat reallocation)
+      const mergedBefore = store.sessionTraceHistoryFor("long-sim-pack", 1, true);
+      const lenBefore = mergedBefore.length;
+      store.ingestTelemetry({ timerId: 1, timestampUs: tEndUs + 20_000, rssi: [-35, -88, -88, -88] });
+      const mergedAfter = store.sessionTraceHistoryFor("long-sim-pack", 1, true);
+      expect(mergedAfter).toBe(mergedBefore);
+      expect(mergedAfter.length).toBe(lenBefore + 1);
+
+      // Emit a live gate crossing while viewing Practice -> Signals: ZERO redundant ensurePracticeSessionTrace HTTP calls!
+      store.ingestCrossing({
+        eventId: 500,
+        gateId: 1,
+        gateName: "T1",
+        isStartFinish: true,
+        slotIndex: 1,
+        callsign: "Pilot 1",
+        frequencyMhz: 5658,
+        peakRssiDbm: -32,
+        timestampUs: tEndUs + 10_000,
+        laprfPeakHeight: 1900,
+        beamwidthMs: 280,
+        estimatedSpeedMph: 24,
+        holdMs: 360,
+        aboveEnterMs: 180,
+        aboveEnterAreaDbSec: 2.1,
+        passAreaDbSec: 3.2,
+        passingNumber: 1,
+      });
+
+      const traceDownloads = mock.calls.filter((c) => c.method === "ensurePracticeSessionTrace");
+      expect(traceDownloads.length).toBe(0);
+    } finally {
+      view.destroy();
+      location.hash = prevHash;
     }
   });
 });

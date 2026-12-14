@@ -680,14 +680,9 @@ export class PracticeView extends Component {
       dirEl.style.display = "none";
       wsEl.style.display = "";
       const selSess = this.store.selectedPracticeSession;
-      const needsTraceOnTab =
-        this.mobilePracticeTab === "review" ||
-        this.mobilePracticeTab === "signals" ||
-        this.mobilePracticeTab === "ai";
       if (
         selSess &&
         (!selSess.active ||
-          needsTraceOnTab ||
           !this.store.hasSessionTrace(selSess.sessionId) ||
           !this.store.liveHistoryCoversSessionEvents(selSess)) &&
         this.store.sessionTraceNeedsRefresh(selSess)

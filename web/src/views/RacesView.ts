@@ -13396,11 +13396,20 @@ export class RacesView extends Component {
   }
 
   private renderInner(): void {
-    this.raceSignalsChartEl?.remove();
-    this.raceTrackEl?.remove();
-    this.raceAnalyticsEl?.remove();
     const race = this.currentRace;
     const allRaces = this.getEffectiveRaces();
+    const stayingInControl =
+      !this.showDirectory &&
+      allRaces.length > 0 &&
+      Boolean(race.raceId) &&
+      this.activeTab === "control" &&
+      this.prevRenderedModeRaceId === race.raceId &&
+      this.el.querySelector(':scope > .races-page.is-control-page[data-rc-page="control"]') !== null;
+    if (!stayingInControl) {
+      this.raceSignalsChartEl?.remove();
+    }
+    this.raceTrackEl?.remove();
+    this.raceAnalyticsEl?.remove();
     this.lastSig = this.computeSig(race, this.getActiveHeatForRace(race));
 
     if (this.showDirectory || allRaces.length === 0 || !race.raceId) {

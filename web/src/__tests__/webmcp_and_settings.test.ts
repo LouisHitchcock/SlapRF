@@ -2062,6 +2062,7 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
 
   it("renders separate Gemini and Claude settings boxes with per-provider model/effort controls and active backend chooser", async () => {
     const prevSaved = window.localStorage.getItem("slaprf.backend.url");
+    let aiEnabled = true;
     let claudeLoggedIn = false;
     let activeProvider: "antigravity" | "claude" = "antigravity";
     const providerSettings: Record<
@@ -2077,7 +2078,7 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       supported: true,
       available: true,
       config: {
-        enabled: true,
+        enabled: aiEnabled,
         provider: activeProvider,
         model: providerSettings[activeProvider].model,
         effort: providerSettings[activeProvider].effort,
@@ -2150,12 +2151,16 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       }
       if (url.endsWith("/v1/ai/config") && method === "PUT") {
         const body = JSON.parse(String(init?.body || "{}")) as {
+          enabled?: boolean;
           provider?: "antigravity" | "claude";
           providerSettings?: Record<
             "antigravity" | "claude",
             { model?: string; effort?: string; fallbackModel?: string }
           >;
         };
+        if (typeof body.enabled === "boolean") {
+          aiEnabled = body.enabled;
+        }
         if (body.provider) {
           activeProvider = body.provider;
         }
@@ -2248,6 +2253,29 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       expect(host.querySelector('[data-testid="ai-provider-badge-claude"]')?.textContent).toBe(
         "Active"
       );
+
+      // Toggling AI Assistant OFF hides the Gemini & Claude boxes and sub-options; toggling ON restores them
+      const enableToggle = host.querySelector<HTMLInputElement>(
+        '[data-testid="inapp-ai-enable-toggle"]'
+      )!;
+      enableToggle.checked = false;
+      enableToggle.dispatchEvent(new Event("change", { bubbles: true }));
+      await new Promise<void>((r) => window.setTimeout(r, 10));
+      expect(host.querySelector('[data-testid="ai-provider-card-antigravity"]')).toBe(null);
+      expect(host.querySelector('[data-testid="ai-provider-card-claude"]')).toBe(null);
+      expect(host.querySelector('[data-testid="ai-provider-option-antigravity"]')).toBe(null);
+      expect(host.querySelector('[data-testid="inapp-ai-speak-toggle"]')).toBe(null);
+      expect(host.querySelector('[data-testid="inapp-ai-settings-section"]') !== null).toBe(true);
+      expect(host.querySelector('[data-testid="mcp-settings-card"]') !== null).toBe(true);
+
+      const reEnableToggle = host.querySelector<HTMLInputElement>(
+        '[data-testid="inapp-ai-enable-toggle"]'
+      )!;
+      reEnableToggle.checked = true;
+      reEnableToggle.dispatchEvent(new Event("change", { bubbles: true }));
+      await new Promise<void>((r) => window.setTimeout(r, 10));
+      expect(host.querySelector('[data-testid="ai-provider-card-antigravity"]') !== null).toBe(true);
+      expect(host.querySelector('[data-testid="ai-provider-card-claude"]') !== null).toBe(true);
 
       card.destroy();
     } finally {

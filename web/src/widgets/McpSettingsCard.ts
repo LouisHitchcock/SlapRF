@@ -309,10 +309,12 @@ export class McpSettingsCard extends Component {
       ? `${activeLabel} (${activeProv.account})`
       : activeLabel;
 
-    // Show the backend chooser whenever more than one local AI provider is detected on the machine
+    const isEnabled = Boolean(snap.config.enabled);
+
+    // Show the backend chooser whenever AI Assistant is enabled and >1 local AI provider is detected
     const chooserProviders = installedProviders.length > 1 ? installedProviders : loggedInProviders;
     const multiProviderRow =
-      chooserProviders.length > 1
+      isEnabled && chooserProviders.length > 1
         ? `
         <div class="option-row">
           <div>
@@ -338,26 +340,8 @@ export class McpSettingsCard extends Component {
         </div>`
         : "";
 
-    return `
-      <div class="card mcp-settings-card" data-testid="inapp-ai-settings-section">
-        <div class="mcp-inapp-ai-section">
-          <div class="option-row">
-            <div>
-              <div class="option-title">AI Assistant</div>
-              <div class="option-sub">Connected to ${esc(providerSummary)}. Show the floating voice-first AI Assistant button below Theme (<code class="mono">Ctrl+K</code> to talk).</div>
-            </div>
-            <div class="option-actions mcp-inapp-ai-actions">
-              <label class="switch switch-lg">
-                <input
-                  type="checkbox"
-                  data-ai-settings-toggle="enabled"
-                  data-testid="inapp-ai-enable-toggle"
-                  ${snap.config.enabled ? "checked" : ""}
-                />
-                <span></span>
-              </label>
-            </div>
-          </div>
+    const enabledSubRowsHtml = isEnabled
+      ? `
           ${multiProviderRow}
           <div class="option-row mcp-ai-voice-row">
             <div>
@@ -374,7 +358,30 @@ export class McpSettingsCard extends Component {
               <span></span>
             </label>
           </div>
-          ${this.renderAiAudioSinkRow(snap)}
+          ${this.renderAiAudioSinkRow(snap)}`
+      : "";
+
+    return `
+      <div class="card mcp-settings-card" data-testid="inapp-ai-settings-section">
+        <div class="mcp-inapp-ai-section">
+          <div class="option-row">
+            <div>
+              <div class="option-title">AI Assistant</div>
+              <div class="option-sub">Connected to ${esc(providerSummary)}. Show the floating voice-first AI Assistant button below Theme (<code class="mono">Ctrl+K</code> to talk).</div>
+            </div>
+            <div class="option-actions mcp-inapp-ai-actions">
+              <label class="switch switch-lg">
+                <input
+                  type="checkbox"
+                  data-ai-settings-toggle="enabled"
+                  data-testid="inapp-ai-enable-toggle"
+                  ${isEnabled ? "checked" : ""}
+                />
+                <span></span>
+              </label>
+            </div>
+          </div>
+          ${enabledSubRowsHtml}
         </div>
       </div>`;
   }
@@ -601,9 +608,9 @@ export class McpSettingsCard extends Component {
 
     const aiAssistantCardHtml = this.aiSnap.available ? this.renderInAppAiCard() : "";
 
-    // Render dedicated boxes for Gemini first, then Claude right below it, whenever supported & detected on desktop
+    // Render dedicated boxes for Gemini first, then Claude right below it, only while AI Assistant is enabled
     let providerBoxesHtml = "";
-    if (this.aiSnap.supported) {
+    if (this.aiSnap.supported && this.aiSnap.available && this.aiSnap.config.enabled) {
       const geminiProv = this.aiSnap.providers.find((p) => p.id === "antigravity" && p.installed);
       const claudeProv = this.aiSnap.providers.find((p) => p.id === "claude" && p.installed);
       if (geminiProv) {

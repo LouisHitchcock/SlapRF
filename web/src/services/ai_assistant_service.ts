@@ -219,11 +219,13 @@ export class AiAssistantService {
     if (getAndroidBridge() || isIosHostApp()) {
       return false;
     }
-    if (
-      typeof navigator !== "undefined" &&
-      /\b(Android|iPhone|iPod|Mobile)\b/i.test(navigator.userAgent || "")
-    ) {
-      return false;
+    if (typeof navigator !== "undefined") {
+      const ua = navigator.userAgent || "";
+      const isIpadDesktopUA =
+        navigator.platform === "MacIntel" && (navigator.maxTouchPoints ?? 0) > 1;
+      if (/\b(Android|iPhone|iPad|iPod|Mobile)\b/i.test(ua) || isIpadDesktopUA) {
+        return false;
+      }
     }
     const caps = capabilitiesSnapshot();
     return Boolean(caps.portable && !isServerDisconnectedLockout());

@@ -742,6 +742,7 @@ export class RacesView extends Component {
   private wizardSelectedSetupView: DesktopSetupViewMode = "graph";
   private wizardRememberChoice = false;
   private promptedSetupViewRaceIds = new Set<string>();
+  private suppressedSetupWizardRaceIds = new Set<string>();
   private setupViewWizardEl: HTMLElement | null = null;
   private showSetupViewIntro = false;
   private setupTourOverlayEl: HTMLElement | null = null;
@@ -2386,6 +2387,7 @@ export class RacesView extends Component {
     this.showSetupViewIntro = false;
     this.removeSetupTourOverlay();
     if (desiredRace.raceId) {
+      this.suppressedSetupWizardRaceIds.add(desiredRace.raceId);
       this.promptedSetupViewRaceIds.add(desiredRace.raceId);
       if (isRaceConfigured(desiredRace)) {
         this.promptedTemplateRaceIds.add(desiredRace.raceId);
@@ -5256,6 +5258,9 @@ export class RacesView extends Component {
 
   private maybeShowSetupViewIntroCoachmark(): void {
     if (!this.shouldPromptSetupViewWizard()) return;
+    if (this.currentRace.raceId && this.suppressedSetupWizardRaceIds.has(this.currentRace.raceId)) {
+      return;
+    }
     if (this.currentRace.raceId) {
       this.promptedSetupViewRaceIds.add(this.currentRace.raceId);
     }

@@ -307,17 +307,20 @@ export function applyRemoteUICommand(
         const effectiveFocusNode =
           rawFocusNode || (isSetupTab && section ? section : "");
 
-        if (hasSetupFocus || effectiveFocusNode) {
-          pushAppHash(
-            buildRacesHash("edit", raceKey || undefined, cmd.stage)
-          );
+        if (isSetupTab || hasSetupFocus || effectiveFocusNode) {
+          // Whenever an AI agent opens or configures Race Setup, automatically choose Visual Nodes ("graph")
+          // and dismiss the "How would you like to configure this race?" layout chooser unless "table" was explicitly requested.
+          const effectiveSetupView: "graph" | "table" = setupView ?? "graph";
           requestRaceSetupFocus({
             raceKey: raceKey || undefined,
             stage: cmd.stage,
             focusNode: effectiveFocusNode || undefined,
-            setupView,
+            setupView: effectiveSetupView,
             zoom: typeof cmd.zoom === "number" && cmd.zoom > 0 ? cmd.zoom : undefined,
           });
+          pushAppHash(
+            buildRacesHash("edit", raceKey || undefined, cmd.stage)
+          );
           return;
         }
 

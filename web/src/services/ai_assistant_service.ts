@@ -347,9 +347,7 @@ export class AiAssistantService {
   }
 
   public closeDrawer(): void {
-    if (!this.drawerOpen && !this.listening) return;
-    this.stopVoiceListening();
-    this.audioOutput.stopSpeaking();
+    if (!this.drawerOpen) return;
     this.drawerOpen = false;
     this.emit();
   }
@@ -507,6 +505,18 @@ export class AiAssistantService {
     }
   }
 
+  private userRequestedVoiceStop = false;
+
+  private autoSelectRaceVisualNodesIfPrompted(): void {
+    if (typeof document === "undefined") return;
+    const wizard = document.querySelector<HTMLElement>("[data-setup-view-wizard]");
+    if (!wizard) return;
+    const graphBtn = wizard.querySelector<HTMLElement>('[data-pick-setup-view="graph"]');
+    graphBtn?.click();
+    const confirmBtn = wizard.querySelector<HTMLElement>("[data-setup-view-confirm]");
+    confirmBtn?.click();
+  }
+
   public startVoiceListening(opts?: { holdToTalk?: boolean }): void {
     const Ctor = getSpeechRecognitionCtor();
     if (!Ctor) {
@@ -519,12 +529,14 @@ export class AiAssistantService {
     }
     this.stopVoiceListening();
     this.audioOutput.stopSpeaking();
+    this.autoSelectRaceVisualNodesIfPrompted();
     if (this.config.speakReplies) {
       this.audioOutput.prewarm();
     }
     this.voiceError = "";
     this.interimTranscript = "";
     this.holdToTalk = Boolean(opts?.holdToTalk);
+    this.userRequestedVoiceStop = false;
     void this.audioOutput.refreshDevices(false);
 
     let rec: SpeechRecognitionLike;
@@ -537,34 +549,44 @@ export class AiAssistantService {
     }
 
     rec.lang = (typeof navigator !== "undefined" && navigator.language) || "en-US";
-    // Keep recognition open continuously so hold-to-talk pauses don't prematurely stop capture
-    rec.continuous = Boolean(opts?.holdToTalk);
+    // Always run continuous recognition so click-to-talk stays listening across natural pauses
+    // until the user clicks the microphone circle again to finish and send.
+    rec.continuous = true;
     rec.interimResults = true;
     rec.maxAlternatives = 1;
 
-    let finalTranscript = "";
-    let latestInterim = "";
+    let accumulatedFinal = "";
+    let sessionFinal = "";
+    let latestCombined = "";
     let submitted = false;
 
     rec.onresult = (ev) => {
+      let currentSessionFinal = "";
       let interim = "";
-      for (let i = ev.resultIndex; i < ev.results.length; i++) {
+      for (let i = 0; i < ev.results.length; i++) {
         const res = ev.results[i];
         const piece = res?.[0]?.transcript ?? "";
         if (res.isFinal) {
-          finalTranscript += " " + piece;
+          currentSessionFinal += " " + piece;
         } else {
           interim += piece;
         }
       }
-      latestInterim = (finalTranscript + " " + interim).replace(/\s+/g, " ").trim();
-      this.interimTranscript = latestInterim;
+      sessionFinal = currentSessionFinal.trim();
+      latestCombined = `${accumulatedFinal} ${sessionFinal} ${interim}`
+        .replace(/\s+/g, " ")
+        .trim();
+      this.interimTranscript = latestCombined;
       this.lastTranscriptPulseAt =
         typeof performance !== "undefined" ? performance.now() : Date.now();
       this.emit();
     };
 
     rec.onerror = (ev) => {
+      if (ev.error === "no-speech" && this.recognition === rec && !this.userRequestedVoiceStop) {
+        // Keep listening through quiet thinking pauses until user clicks again
+        return;
+      }
       this.listening = false;
       this.holdToTalk = false;
       this.recognition = null;
@@ -585,13 +607,28 @@ export class AiAssistantService {
 
     rec.onend = () => {
       const wasActive = this.recognition === rec;
+      if (wasActive && this.listening && !this.userRequestedVoiceStop) {
+        // Browser auto-ended after a pause while user has not clicked stop yet: carry over final words and resume!
+        if (sessionFinal) {
+          accumulatedFinal = `${accumulatedFinal} ${sessionFinal}`.replace(/\s+/g, " ").trim();
+          sessionFinal = "";
+        }
+        try {
+          rec.start();
+          return;
+        } catch {
+          // Fall through and finalize if restart is disallowed
+        }
+      }
       if (wasActive) {
         this.recognition = null;
         this.listening = false;
         this.holdToTalk = false;
         this.stopMicAnalyser();
       }
-      const textToSend = (finalTranscript.trim() || latestInterim).trim();
+      const textToSend = (
+        `${accumulatedFinal} ${sessionFinal}`.replace(/\s+/g, " ").trim() || latestCombined
+      ).trim();
       this.interimTranscript = "";
       this.emit();
       if (!submitted && wasActive && textToSend) {
@@ -636,6 +673,7 @@ export class AiAssistantService {
   public finishVoiceListening(): void {
     const rec = this.recognition;
     if (!rec) return;
+    this.userRequestedVoiceStop = true;
     this.holdToTalk = false;
     this.stopMicAnalyser();
     try {
@@ -649,6 +687,7 @@ export class AiAssistantService {
    * Aborts voice capture without sending any partial transcript (used on Esc / cancel).
    */
   public stopVoiceListening(): void {
+    this.userRequestedVoiceStop = true;
     const rec = this.recognition;
     this.recognition = null;
     this.stopMicAnalyser();
@@ -692,6 +731,7 @@ export class AiAssistantService {
     }
     this.stopVoiceListening();
     this.audioOutput.stopSpeaking();
+    this.autoSelectRaceVisualNodesIfPrompted();
     this.voiceError = "";
 
     const provider = this.config.provider;

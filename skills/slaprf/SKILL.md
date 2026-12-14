@@ -102,7 +102,7 @@ Choose Streamable HTTP (`/mcp`) or `slaprf mcp` (`stdio`). When `slaprf` is runn
 | `pilot` | (optional, pass `slotIndex`) | `overview`, `lap-comparison`, `section-splits`, `recommendations` |
 | `pilots`, `tutorials`, `about` | (optional, pass `videoId` for `tutorials`) | On `about`: `version`, `author`, `youtube`, `github`, `donations`, `licenses` |
 
-- To focus, pan, and zoom onto a specific node in **Race Setup** (or horizontally scroll to that column in Table mode), call `ui_control(action="focus_node", focusNode="semifinals"|"finals"|"pilot roster"|"winners round 1"|"all", setupView="graph"|"table", zoom=...)`.
+- When opening or configuring **Race Setup**, always default to **Visual Nodes** (`setupView="graph"`, chosen automatically unless the user explicitly asks for Table format). To focus, pan, and zoom onto a specific node in Race Setup (or horizontally scroll to that column in Table mode), call `ui_control(action="focus_node", focusNode="semifinals"|"finals"|"pilot roster"|"winners round 1"|"all", setupView="graph"|"table", zoom=...)`.
 - **Fine-Grained Live Panel & Widget Controls (`inspect`, `click`, `toggle`, `set_checked`, `open_dropdown`, `select_option`, `set_value`, `scroll_to`)**:
   - Call `ui_control(action="inspect", query=...)` to snapshot every visible button, checkbox, switch, dropdown (with full option lists), input, lap table row, topology node, and active modal on the user's open screen with `ref` IDs (`e1`, `e2`, ...).
   - Operate any UI control directly by `ref` or `target` label:

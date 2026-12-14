@@ -156,7 +156,7 @@ function findActiveModalRoot(): HTMLElement | null {
   if (typeof document === "undefined") return null;
   const candidates = Array.from(
     document.querySelectorAll<HTMLElement>(
-      ".confirm-modal-backdrop:not(.is-closing), .slaprf-modal-backdrop:not(.is-closing), [role='dialog']:not(.is-closing)"
+      ".confirm-modal-backdrop:not(.is-closing), .slaprf-modal-backdrop:not(.is-closing), .rc-setup-view-wizard-overlay:not(.is-closing), [role='dialog']:not(.is-closing)"
     )
   ).filter((el) => isElementVisible(el));
   if (candidates.length === 0) return null;
@@ -375,6 +375,20 @@ function collectSemanticDataAliases(el: HTMLElement): string[] {
   const axisAct = el.getAttribute("data-axis-act");
   if (axisAct === "auto-x") push("Auto X");
   if (axisAct === "auto-y") push("Auto Y");
+
+  const pickSetupView = el.getAttribute("data-pick-setup-view");
+  if (pickSetupView === "graph") {
+    push("Visual Nodes");
+    push("Graph");
+    push("DAG");
+  } else if (pickSetupView === "table") {
+    push("Table Format");
+    push("Table");
+  }
+  if (el.hasAttribute("data-setup-view-confirm")) {
+    push("Continue with Visual Nodes");
+    push("Continue");
+  }
 
   // Also add humanized words from `data-action` / `data-race-act` if non-empty
   if (act) {

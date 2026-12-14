@@ -9,11 +9,10 @@ import {
   AiAssistantService,
   sharedAiAssistantService,
 } from "../services/ai_assistant_service";
-import { AiOrbRenderer, AiOrbVisualMode } from "./AiOrbRenderer";
+import { AiOrbFrameState, AiOrbRenderer } from "./AiOrbRenderer";
 
-const WAVEFORM_BARS = 24;
-const HOLD_THRESHOLD_MS = 260;
-const CAPTION_AUTO_HIDE_MS = 10000;
+const INNER_WAVE_SAMPLE_BARS = 16;
+const DRAG_THRESHOLD_PX = 6;
 
 function formatAssistantMarkdown(raw: string): string {
   const safe = esc(raw);
@@ -23,156 +22,107 @@ function formatAssistantMarkdown(raw: string): string {
     .replace(/\n/g, "<br/>");
 }
 
-function humanizeToolName(raw: string): string {
-  switch (raw) {
-    case "pilot_analytics":
-      return "Analyzing pilot laps";
-    case "practice_manage_laps":
-      return "Updating practice laps";
-    case "race_marshal_pilot":
-      return "Updating race laps";
-    case "race_manage_session":
-      return "Configuring race";
-    case "race_manage_heats":
-      return "Updating heats";
-    case "race_manage_rounds":
-      return "Updating rounds";
-    case "race_manage_stages":
-      return "Updating stages";
-    case "race_manage_roster":
-      return "Updating pilot roster";
-    case "race_control_heat":
-      return "Controlling heat";
-    case "race_get_standings":
-      return "Checking standings";
-    case "practice_manage_session":
-    case "practice_control_session":
-      return "Managing practice";
-    case "pilots_list":
-    case "pilots_upsert":
-      return "Checking pilots";
-    case "track_get":
-    case "track_manage_gates":
-    case "track_configure_rules":
-      return "Updating track";
-    case "ui_control":
-      return "Controlling UI";
-    case "system_get_overview":
-      return "Checking system state";
-    default:
-      return raw.replace(/_/g, " ");
-  }
-}
-
 function clamp(val: number, min: number, max: number): number {
   if (max < min) return min;
   return Math.min(Math.max(val, min), max);
 }
 
 /**
- * Siri-style always-floating voice-first AI Assistant Orb for SlapRF Portable.
+ * Subtle Microphone Circle + Full Chat Window for the built-in AI Assistant (SlapRF Portable).
  *
- * - Floats bottom-center whenever a local AI provider (`agy` or `claude`) is signed in & enabled.
- * - Renders a 60 FPS WebGL volumetric iridescent plasma sphere reacting to live microphone & speech energy.
- * - Supports both Click-to-Talk (tap once to speak, tap again to finish) and Push-to-Talk (press & hold, release to send).
- * - Displays a live 24-bar audio waveform + real-time transcription pill while speaking, and a sleek latest-message caption pill above the orb.
- * - Tucks History and Type-a-Command behind subtle edge satellite buttons on the rim of the orb; audio output routing lives in Settings.
+ * - **Orb Mode (default)**:
+ *   - Anchors underneath the left sidebar's Theme switcher by default, and can be dragged freely
+ *     anywhere on screen simply by dragging the circle itself (no separate drag handle).
+ *   - Stationary solid interior circle with a crisp Microphone icon and a quiet thin outer ring.
+ *   - **Click once** to start listening (mic transforms into an in-circle live waveform, with a
+ *     fixed-width scrolling live transcript strip directly underneath); **click again** to stop
+ *     listening and send.
+ *   - Shows interlocking rotating gears inside the circle while working, and an organic morphing
+ *     voice ring while speaking — with no distracting rainbow swirls, no "Thinking" bubble, and
+ *     no spoken-reply text bubble cluttering the screen.
+ * - **Chat Mode (expanded)**:
+ *   - Expanding to Chat hides the orb completely and opens a wider, draggable Chat Assistant window
+ *     with distinct non-neon user vs assistant message surfaces.
  */
 export class AiAssistantDrawer extends Component {
   private readonly svc: AiAssistantService;
   private orbRenderer: AiOrbRenderer | null = null;
-  private orbCanvasEl!: HTMLCanvasElement;
+
+  // Orb Mode elements
+  private orbViewEl!: HTMLElement;
   private orbBtnEl!: HTMLButtonElement;
-  private dragGripEl!: HTMLElement;
-  private historyBtnEl!: HTMLButtonElement;
-  private typeBtnEl!: HTMLButtonElement;
+  private orbCanvasEl!: HTMLCanvasElement;
+  private orbMicIconEl!: HTMLElement;
+  private openChatBtnEl!: HTMLButtonElement;
+  private liveTranscriptWrapEl!: HTMLElement;
+  private liveTranscriptTextEl!: HTMLElement;
+  private errorPillEl!: HTMLElement;
+  private errorTextEl!: HTMLElement;
 
-  private livePillEl!: HTMLElement;
-  private waveCanvasEl!: HTMLCanvasElement;
-  private liveTranscriptEl!: HTMLElement;
-  private liveHintEl!: HTMLElement;
-
-  private captionPillEl!: HTMLElement;
-  private captionToolEl!: HTMLElement;
-  private captionTextEl!: HTMLElement;
-
-  private typePopoverEl!: HTMLElement;
-  private typeInputEl!: HTMLInputElement;
-  private typeSubmitBtn!: HTMLButtonElement;
-
-  private historyPopoverEl!: HTMLElement;
-  private historyFeedEl!: HTMLElement;
+  // Chat Window Mode elements (replaces the orb completely when open)
+  private chatWinEl!: HTMLElement;
+  private chatHeadEl!: HTMLElement;
   private providersEl!: HTMLElement;
+  private chatFeedEl!: HTMLElement;
+  private chatInputEl!: HTMLInputElement;
+  private chatMicBtnEl!: HTMLButtonElement;
+  private chatSendBtnEl!: HTMLButtonElement;
+  private chatLiveStripEl!: HTMLElement;
+  private chatLiveTextEl!: HTMLElement;
 
-  private historyOpen = false;
-  private typeOpen = false;
-  private dismissedMessageId = "";
-  private captionHideTimer: number | null = null;
-  private lastCaptionMsgKey = "";
-  private lastHistorySig = "";
+  private readonly waveSampleBuf = new Float32Array(INNER_WAVE_SAMPLE_BARS);
+  private dismissedErrorKey = "";
+  private lastFeedSig = "";
   private lastProvidersSig = "";
 
-  // Push-to-talk / tap-to-talk pointer state
-  private pttPointerId: number | null = null;
-  private pttWasListeningOnDown = false;
-  private pttIsHoldGesture = false;
-  private pttHoldTimer: number | null = null;
+  // Drag / click gesture state (shared for dragging the orb itself OR dragging the chat window header)
+  private customOrbPos: { left: number; top: number } | null = null;
+  private customChatPos: { left: number; top: number } | null = null;
+  private activePointerId: number | null = null;
+  private pointerTargetKind: "orb" | "chat-head" | null = null;
+  private pointerStartX = 0;
+  private pointerStartY = 0;
+  private pointerOriginLeft = 0;
+  private pointerOriginTop = 0;
+  private pointerDragged = false;
 
-  // Optional drag-to-reposition via rim grip
-  private customPos: { left: number; top: number } | null = null;
-  private dragPointerId: number | null = null;
-  private dragStartX = 0;
-  private dragStartY = 0;
-  private dragOriginLeft = 0;
-  private dragOriginTop = 0;
-
-  // 60 FPS live waveform loop while listening
-  private waveRafId = 0;
-  private readonly waveBars = new Float32Array(WAVEFORM_BARS);
-  private readonly smoothWaveBars = new Float32Array(WAVEFORM_BARS);
+  private sidebarResizeObserver: ResizeObserver | null = null;
+  private sidebarMutationObserver: MutationObserver | null = null;
 
   constructor(el: HTMLElement, svc: AiAssistantService = sharedAiAssistantService) {
     super(el);
     this.svc = svc;
 
     this.buildFrame();
-
     this.orbRenderer = new AiOrbRenderer(this.orbCanvasEl, () => this.sampleOrbState());
 
     this.listen(el, "click", this.handleClick);
     this.listen(el, "submit", this.handleSubmit);
 
     this.orbBtnEl.addEventListener("pointerdown", this.handleOrbPointerDown);
-    window.addEventListener("pointerup", this.handleOrbPointerUp);
-    window.addEventListener("pointercancel", this.handleOrbPointerUp);
-
-    this.dragGripEl.addEventListener("pointerdown", this.handleDragPointerDown);
-    this.dragGripEl.addEventListener("pointermove", this.handleDragPointerMove);
-    this.dragGripEl.addEventListener("pointerup", this.handleDragPointerUp);
-    this.dragGripEl.addEventListener("pointercancel", this.handleDragPointerUp);
-    this.dragGripEl.addEventListener("dblclick", this.handleResetPosition);
-
+    this.chatHeadEl.addEventListener("pointerdown", this.handleChatHeadPointerDown);
+    window.addEventListener("pointermove", this.handleGlobalPointerMove);
+    window.addEventListener("pointerup", this.handleGlobalPointerUp);
+    window.addEventListener("pointercancel", this.handleGlobalPointerUp);
     window.addEventListener("resize", this.handleWindowResize);
     document.addEventListener("keydown", this.handleGlobalKeyDown);
-    document.addEventListener("pointerdown", this.handleOutsidePointerDown);
+
+    this.observeSidebarThemeAnchor();
 
     this.onDispose(() => {
-      this.clearCaptionTimer();
-      this.clearPttHoldTimer();
-      this.stopWaveformLoop();
       this.orbRenderer?.destroy();
       this.orbRenderer = null;
+      this.sidebarResizeObserver?.disconnect();
+      this.sidebarResizeObserver = null;
+      this.sidebarMutationObserver?.disconnect();
+      this.sidebarMutationObserver = null;
       this.orbBtnEl.removeEventListener("pointerdown", this.handleOrbPointerDown);
-      window.removeEventListener("pointerup", this.handleOrbPointerUp);
-      window.removeEventListener("pointercancel", this.handleOrbPointerUp);
-      this.dragGripEl.removeEventListener("pointerdown", this.handleDragPointerDown);
-      this.dragGripEl.removeEventListener("pointermove", this.handleDragPointerMove);
-      this.dragGripEl.removeEventListener("pointerup", this.handleDragPointerUp);
-      this.dragGripEl.removeEventListener("pointercancel", this.handleDragPointerUp);
-      this.dragGripEl.removeEventListener("dblclick", this.handleResetPosition);
+      this.chatHeadEl.removeEventListener("pointerdown", this.handleChatHeadPointerDown);
+      window.removeEventListener("pointermove", this.handleGlobalPointerMove);
+      window.removeEventListener("pointerup", this.handleGlobalPointerUp);
+      window.removeEventListener("pointercancel", this.handleGlobalPointerUp);
       window.removeEventListener("resize", this.handleWindowResize);
       document.removeEventListener("keydown", this.handleGlobalKeyDown);
-      document.removeEventListener("pointerdown", this.handleOutsidePointerDown);
     });
 
     this.onDispose(
@@ -191,65 +141,129 @@ export class AiAssistantDrawer extends Component {
     this.el.setAttribute("data-testid", "ai-assistant-orb-dock");
 
     this.el.innerHTML = `
-      <div class="ai-orb-stack">
-        <div class="ai-history-popover" data-ai-history-popover data-testid="ai-history-popover" hidden>
-          <div class="ai-history-head">
-            <span class="ai-history-title">AI Assistant</span>
+      <div class="ai-orb-view" data-ai-orb-view data-testid="ai-orb-view">
+        <div class="ai-error-pill" data-ai-error-pill data-testid="ai-error-pill" hidden>
+          <span class="ai-error-text" data-ai-error-text></span>
+          <button
+            type="button"
+            class="ai-error-dismiss"
+            data-ai-action="dismiss-error"
+            title="Dismiss"
+            aria-label="Dismiss error"
+          >
+            ${icons.close(12)}
+          </button>
+        </div>
+
+        <div class="ai-orb-cluster">
+          <button
+            type="button"
+            class="ai-orb-core-btn"
+            data-ai-orb-btn
+            data-testid="ai-orb-btn"
+            title="Click to talk to AI Assistant (drag to move)"
+            aria-label="Talk to AI Assistant"
+          >
+            <canvas class="ai-orb-canvas" data-ai-orb-canvas width="136" height="136" aria-hidden="true"></canvas>
+            <span class="ai-orb-mic-icon" data-ai-mic-icon aria-hidden="true">${icons.mic(18)}</span>
+          </button>
+
+          <button
+            type="button"
+            class="ai-orb-sat-btn"
+            data-ai-action="open-chat"
+            data-testid="ai-orb-chat-btn"
+            title="Open chat window"
+            aria-label="Open AI Assistant chat window"
+          >
+            ${icons.chat(12)}
+          </button>
+        </div>
+
+        <div
+          class="ai-live-transcript-strip"
+          data-ai-live-strip
+          data-testid="ai-live-transcript-pill"
+          hidden
+        >
+          <div class="ai-live-transcript-scroll" data-ai-live-transcript></div>
+        </div>
+      </div>
+
+      <div class="ai-chat-window" data-ai-chat-window data-testid="ai-chat-window" hidden>
+        <div class="ai-chat-head" data-ai-chat-head>
+          <div class="ai-chat-head-left">
+            <span class="ai-chat-title">AI Assistant</span>
             <div class="ai-drawer-providers" data-ai-providers role="group" aria-label="AI provider" hidden></div>
-            <div class="ai-history-actions">
-              <button
-                type="button"
-                class="ai-orb-head-btn"
-                data-ai-action="reset"
-                data-testid="ai-history-reset-btn"
-                title="Start new conversation"
-                aria-label="Start new conversation"
-              >
-                ${icons.reset(14)}
-              </button>
-              <button
-                type="button"
-                class="ai-orb-head-btn"
-                data-ai-action="settings"
-                data-testid="ai-history-settings-btn"
-                title="AI Assistant &amp; audio settings"
-                aria-label="AI Assistant settings"
-              >
-                ${icons.sliders(14)}
-              </button>
-              <button
-                type="button"
-                class="ai-orb-head-btn"
-                data-ai-action="close-history"
-                title="Close conversation history"
-                aria-label="Close conversation history"
-              >
-                ${icons.close(15)}
-              </button>
-            </div>
           </div>
-          <div class="ai-history-feed" data-ai-feed></div>
+          <div class="ai-chat-actions">
+            <button
+              type="button"
+              class="ai-orb-head-btn"
+              data-ai-action="reset"
+              data-testid="ai-history-reset-btn"
+              title="Start new conversation"
+              aria-label="Start new conversation"
+            >
+              ${icons.reset(14)}
+            </button>
+            <button
+              type="button"
+              class="ai-orb-head-btn"
+              data-ai-action="settings"
+              data-testid="ai-history-settings-btn"
+              title="AI Assistant &amp; audio settings"
+              aria-label="AI Assistant settings"
+            >
+              ${icons.sliders(14)}
+            </button>
+            <button
+              type="button"
+              class="ai-orb-head-btn"
+              data-ai-action="close-chat"
+              data-testid="ai-chat-close-btn"
+              title="Collapse back to microphone button"
+              aria-label="Collapse chat to microphone button"
+            >
+              ${icons.chevronDown(16)}
+            </button>
+          </div>
+        </div>
+
+        <div class="ai-chat-feed" data-ai-feed></div>
+
+        <div class="ai-chat-live-bar" data-ai-chat-live-bar hidden>
+          <span class="ai-chat-live-dot" aria-hidden="true"></span>
+          <div class="ai-chat-live-scroll" data-ai-chat-live-text></div>
         </div>
 
         <form
-          class="ai-type-popover"
-          data-ai-type-popover
-          data-testid="ai-type-popover"
+          class="ai-chat-composer"
+          data-ai-composer
           data-non-credential-form
           autocomplete="off"
-          hidden
         >
           <input
             type="text"
-            class="ai-type-input"
+            class="ai-chat-input"
             data-ai-input
             data-testid="ai-drawer-input"
-            placeholder="Ask AI Assistant..."
-            aria-label="Type a message to AI Assistant"
+            placeholder="Message AI Assistant..."
+            aria-label="Message AI Assistant"
           />
           <button
+            type="button"
+            class="ai-chat-mic-btn"
+            data-ai-action="toggle-voice"
+            data-testid="ai-chat-mic-btn"
+            title="Click to talk"
+            aria-label="Toggle voice input"
+          >
+            ${icons.mic(15)}
+          </button>
+          <button
             type="submit"
-            class="ai-type-send-btn"
+            class="ai-chat-send-btn"
             data-ai-submit
             data-testid="ai-drawer-send-btn"
             title="Send"
@@ -258,113 +272,83 @@ export class AiAssistantDrawer extends Component {
             ${icons.send(14)}
           </button>
         </form>
-
-        <div class="ai-live-pill" data-ai-live-pill data-testid="ai-live-transcript-pill" hidden>
-          <canvas class="ai-waveform-canvas" data-ai-waveform width="108" height="26" aria-hidden="true"></canvas>
-          <div class="ai-live-copy">
-            <div class="ai-live-transcript" data-ai-live-transcript></div>
-            <div class="ai-live-hint" data-ai-live-hint></div>
-          </div>
-        </div>
-
-        <div class="ai-caption-pill" data-ai-caption-pill data-testid="ai-latest-message-pill" hidden>
-          <div class="ai-caption-tool" data-ai-caption-tool hidden></div>
-          <div class="ai-caption-body">
-            <div class="ai-caption-text" data-ai-caption-text></div>
-            <button
-              type="button"
-              class="ai-caption-dismiss"
-              data-ai-action="dismiss-caption"
-              data-testid="ai-caption-dismiss-btn"
-              title="Dismiss message"
-              aria-label="Dismiss message"
-            >
-              ${icons.close(13)}
-            </button>
-          </div>
-        </div>
-
-        <div class="ai-orb-cluster">
-          <button
-            type="button"
-            class="ai-orb-sat-btn is-left"
-            data-ai-action="toggle-type"
-            data-testid="ai-orb-type-btn"
-            title="Type a command"
-            aria-label="Type a command"
-            aria-expanded="false"
-          >
-            ${icons.keyboard(13)}
-          </button>
-
-          <button
-            type="button"
-            class="ai-orb-core-btn"
-            data-ai-orb-btn
-            data-testid="ai-orb-btn"
-            title="Click or hold to talk to AI Assistant (Ctrl+K)"
-            aria-label="Talk to AI Assistant"
-          >
-            <canvas class="ai-orb-canvas" data-ai-orb-canvas width="152" height="152" aria-hidden="true"></canvas>
-          </button>
-
-          <button
-            type="button"
-            class="ai-orb-sat-btn is-right"
-            data-ai-action="toggle-history"
-            data-testid="ai-orb-history-btn"
-            title="Conversation history"
-            aria-label="Conversation history"
-            aria-expanded="false"
-          >
-            ${icons.history(13)}
-          </button>
-
-          <div
-            class="ai-orb-drag-grip"
-            data-ai-drag-handle
-            title="Drag to reposition (double-click to re-center)"
-            aria-hidden="true"
-          ></div>
-        </div>
       </div>`;
 
-    this.orbCanvasEl = this.el.querySelector<HTMLCanvasElement>("[data-ai-orb-canvas]")!;
+    this.orbViewEl = this.el.querySelector<HTMLElement>("[data-ai-orb-view]")!;
     this.orbBtnEl = this.el.querySelector<HTMLButtonElement>("[data-ai-orb-btn]")!;
-    this.dragGripEl = this.el.querySelector<HTMLElement>("[data-ai-drag-handle]")!;
-    this.historyBtnEl = this.el.querySelector<HTMLButtonElement>('[data-ai-action="toggle-history"]')!;
-    this.typeBtnEl = this.el.querySelector<HTMLButtonElement>('[data-ai-action="toggle-type"]')!;
+    this.orbCanvasEl = this.el.querySelector<HTMLCanvasElement>("[data-ai-orb-canvas]")!;
+    this.orbMicIconEl = this.el.querySelector<HTMLElement>("[data-ai-mic-icon]")!;
+    this.openChatBtnEl = this.el.querySelector<HTMLButtonElement>('[data-ai-action="open-chat"]')!;
+    this.liveTranscriptWrapEl = this.el.querySelector<HTMLElement>("[data-ai-live-strip]")!;
+    this.liveTranscriptTextEl = this.el.querySelector<HTMLElement>("[data-ai-live-transcript]")!;
+    this.errorPillEl = this.el.querySelector<HTMLElement>("[data-ai-error-pill]")!;
+    this.errorTextEl = this.el.querySelector<HTMLElement>("[data-ai-error-text]")!;
 
-    this.livePillEl = this.el.querySelector<HTMLElement>("[data-ai-live-pill]")!;
-    this.waveCanvasEl = this.el.querySelector<HTMLCanvasElement>("[data-ai-waveform]")!;
-    this.liveTranscriptEl = this.el.querySelector<HTMLElement>("[data-ai-live-transcript]")!;
-    this.liveHintEl = this.el.querySelector<HTMLElement>("[data-ai-live-hint]")!;
-
-    this.captionPillEl = this.el.querySelector<HTMLElement>("[data-ai-caption-pill]")!;
-    this.captionToolEl = this.el.querySelector<HTMLElement>("[data-ai-caption-tool]")!;
-    this.captionTextEl = this.el.querySelector<HTMLElement>("[data-ai-caption-text]")!;
-
-    this.typePopoverEl = this.el.querySelector<HTMLElement>("[data-ai-type-popover]")!;
-    this.typeInputEl = this.el.querySelector<HTMLInputElement>("[data-ai-input]")!;
-    this.typeSubmitBtn = this.el.querySelector<HTMLButtonElement>("[data-ai-submit]")!;
-
-    this.historyPopoverEl = this.el.querySelector<HTMLElement>("[data-ai-history-popover]")!;
-    this.historyFeedEl = this.el.querySelector<HTMLElement>("[data-ai-feed]")!;
+    this.chatWinEl = this.el.querySelector<HTMLElement>("[data-ai-chat-window]")!;
+    this.chatHeadEl = this.el.querySelector<HTMLElement>("[data-ai-chat-head]")!;
     this.providersEl = this.el.querySelector<HTMLElement>("[data-ai-providers]")!;
+    this.chatFeedEl = this.el.querySelector<HTMLElement>("[data-ai-feed]")!;
+    this.chatInputEl = this.el.querySelector<HTMLInputElement>("[data-ai-input]")!;
+    this.chatMicBtnEl = this.el.querySelector<HTMLButtonElement>('[data-ai-action="toggle-voice"]')!;
+    this.chatSendBtnEl = this.el.querySelector<HTMLButtonElement>("[data-ai-submit]")!;
+    this.chatLiveStripEl = this.el.querySelector<HTMLElement>("[data-ai-chat-live-bar]")!;
+    this.chatLiveTextEl = this.el.querySelector<HTMLElement>("[data-ai-chat-live-text]")!;
   }
 
-  private sampleOrbState(): { mode: AiOrbVisualMode; level: number } {
+  private observeSidebarThemeAnchor(): void {
+    if (typeof document === "undefined") return;
+    const sidebar = document.querySelector<HTMLElement>(".sidebar");
+    if (!sidebar) return;
+
+    if (typeof ResizeObserver === "function") {
+      this.sidebarResizeObserver = new ResizeObserver(() => {
+        if (!this.customOrbPos && !this.el.hidden && !this.svc.snapshot.drawerOpen) {
+          this.applyPosition(false);
+        }
+      });
+      this.sidebarResizeObserver.observe(sidebar);
+    }
+
+    if (typeof MutationObserver === "function") {
+      this.sidebarMutationObserver = new MutationObserver(() => {
+        if (!this.customOrbPos && !this.el.hidden && !this.svc.snapshot.drawerOpen) {
+          this.applyPosition(false);
+        }
+      });
+      this.sidebarMutationObserver.observe(sidebar, {
+        attributes: true,
+        subtree: true,
+        attributeFilter: ["hidden", "class", "style"],
+      });
+    }
+  }
+
+  private sampleOrbState(): AiOrbFrameState {
     const snap = this.svc.snapshot;
     if (snap.listening) {
-      return { mode: "listening", level: this.svc.getMicLevel() };
+      this.svc.sampleMicWaveformBars(this.waveSampleBuf);
+      return {
+        mode: "listening",
+        level: this.svc.getMicLevel(),
+        bars: this.waveSampleBuf,
+      };
     }
     if (snap.audioOutput.speaking) {
-      return { mode: "speaking", level: this.svc.audioOutput.getOutputLevel() };
+      return {
+        mode: "speaking",
+        level: this.svc.audioOutput.getOutputLevel(),
+      };
     }
     if (snap.busy) {
-      return { mode: "thinking", level: 0.55 };
+      return {
+        mode: "thinking",
+        level: 0.45,
+      };
     }
-    return { mode: "idle", level: 0.06 };
+    return {
+      mode: "idle",
+      level: 0,
+    };
   }
 
   private handleOrbPointerDown = (e: PointerEvent): void => {
@@ -373,155 +357,183 @@ export class AiAssistantDrawer extends Component {
     const snap = this.svc.snapshot;
     if (!snap.available || !snap.config.enabled) return;
 
-    // Close open popovers when pressing the orb to speak
-    if (this.typeOpen) {
-      this.typeOpen = false;
+    const rect = this.el.getBoundingClientRect();
+    this.activePointerId = e.pointerId;
+    this.pointerTargetKind = "orb";
+    this.pointerStartX = e.clientX;
+    this.pointerStartY = e.clientY;
+    this.pointerOriginLeft = rect.left;
+    this.pointerOriginTop = rect.top;
+    this.pointerDragged = false;
+  };
+
+  private handleChatHeadPointerDown = (e: PointerEvent): void => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest("button")) return;
+    e.preventDefault();
+
+    const rect = this.el.getBoundingClientRect();
+    this.activePointerId = e.pointerId;
+    this.pointerTargetKind = "chat-head";
+    this.pointerStartX = e.clientX;
+    this.pointerStartY = e.clientY;
+    this.pointerOriginLeft = rect.left;
+    this.pointerOriginTop = rect.top;
+    this.pointerDragged = false;
+  };
+
+  private handleGlobalPointerMove = (e: PointerEvent): void => {
+    if (this.activePointerId === null || e.pointerId !== this.activePointerId) return;
+    const dx = e.clientX - this.pointerStartX;
+    const dy = e.clientY - this.pointerStartY;
+    if (!this.pointerDragged && Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) {
+      return;
     }
+    this.pointerDragged = true;
+    this.el.classList.add("is-dragging");
+
+    const rect = this.el.getBoundingClientRect();
+    const w = rect.width || (this.pointerTargetKind === "chat-head" ? 480 : 68);
+    const h = rect.height || (this.pointerTargetKind === "chat-head" ? 540 : 68);
+    const vw = typeof window !== "undefined" && window.innerWidth > 0 ? window.innerWidth : 1280;
+    const vh = typeof window !== "undefined" && window.innerHeight > 0 ? window.innerHeight : 800;
+
+    const nextPos = {
+      left: Math.round(clamp(this.pointerOriginLeft + dx, 8, vw - w - 8)),
+      top: Math.round(clamp(this.pointerOriginTop + dy, 8, vh - h - 8)),
+    };
+    if (this.pointerTargetKind === "chat-head") {
+      this.customChatPos = nextPos;
+      this.applyPosition(true);
+    } else {
+      this.customOrbPos = nextPos;
+      this.applyPosition(false);
+    }
+  };
+
+  private handleGlobalPointerUp = (e: PointerEvent): void => {
+    if (this.activePointerId === null || e.pointerId !== this.activePointerId) return;
+    const kind = this.pointerTargetKind;
+    const wasDragged = this.pointerDragged;
+    this.activePointerId = null;
+    this.pointerTargetKind = null;
+    this.pointerDragged = false;
+    this.el.classList.remove("is-dragging");
+
+    if (kind === "orb" && !wasDragged && e.type !== "pointercancel") {
+      this.activateOrbClick();
+    }
+  };
+
+  private activateOrbClick(): void {
+    const snap = this.svc.snapshot;
+    if (!snap.available || !snap.config.enabled) return;
 
     if (snap.busy) {
       this.svc.cancelActive();
       return;
     }
-
-    if (!snap.voiceSupported) {
-      this.typeOpen = true;
-      this.sync(this.svc.snapshot);
-      window.setTimeout(() => this.typeInputEl.focus(), 16);
+    if (snap.audioOutput.speaking) {
+      this.svc.audioOutput.stopSpeaking();
+      if (snap.voiceSupported) {
+        this.svc.startVoiceListening();
+      }
       return;
     }
-
-    this.pttPointerId = e.pointerId;
-    this.pttWasListeningOnDown = snap.listening;
-    this.pttIsHoldGesture = false;
-    this.clearPttHoldTimer();
-
-    if (!snap.listening) {
-      this.svc.startVoiceListening({ holdToTalk: true });
-      this.pttHoldTimer = window.setTimeout(() => {
-        this.pttHoldTimer = null;
-        if (this.pttPointerId !== null) {
-          this.pttIsHoldGesture = true;
-          this.svc.setHoldToTalkActive(true);
-        }
-      }, HOLD_THRESHOLD_MS);
+    if (!snap.voiceSupported) {
+      this.svc.openDrawer();
+      window.setTimeout(() => this.chatInputEl.focus(), 16);
+      return;
     }
-  };
-
-  private handleOrbPointerUp = (e: PointerEvent): void => {
-    if (this.pttPointerId === null || e.pointerId !== this.pttPointerId) return;
-    this.pttPointerId = null;
-    this.clearPttHoldTimer();
-
-    if (this.pttWasListeningOnDown || this.pttIsHoldGesture) {
-      // Second tap OR release of a Push-to-Talk hold -> immediately finalize and send!
-      this.svc.finishVoiceListening();
-    } else {
-      // Quick tap (< 260ms) -> keep listening in Click-to-Talk mode until user taps again or pauses
-      this.svc.setHoldToTalkActive(false);
-    }
-    this.pttWasListeningOnDown = false;
-    this.pttIsHoldGesture = false;
-  };
-
-  private clearPttHoldTimer(): void {
-    if (this.pttHoldTimer !== null) {
-      window.clearTimeout(this.pttHoldTimer);
-      this.pttHoldTimer = null;
-    }
+    // Antigravity-style toggle: click once to start listening (waveform), click again to stop and send
+    this.svc.toggleVoiceListening();
   }
-
-  private handleDragPointerDown = (e: PointerEvent): void => {
-    if (e.button !== 0 && e.pointerType === "mouse") return;
-    e.preventDefault();
-    e.stopPropagation();
-    const rect = this.el.getBoundingClientRect();
-    this.dragPointerId = e.pointerId;
-    this.dragStartX = e.clientX;
-    this.dragStartY = e.clientY;
-    this.dragOriginLeft = rect.left;
-    this.dragOriginTop = rect.top;
-    this.el.classList.add("is-dragging");
-    try {
-      this.dragGripEl.setPointerCapture(e.pointerId);
-    } catch {
-      // Ignore synthetic events
-    }
-  };
-
-  private handleDragPointerMove = (e: PointerEvent): void => {
-    if (this.dragPointerId === null || e.pointerId !== this.dragPointerId) return;
-    const dx = e.clientX - this.dragStartX;
-    const dy = e.clientY - this.dragStartY;
-    const rect = this.el.getBoundingClientRect();
-    const w = rect.width || 96;
-    const h = rect.height || 96;
-    const vw = typeof window !== "undefined" && window.innerWidth > 0 ? window.innerWidth : 1280;
-    const vh = typeof window !== "undefined" && window.innerHeight > 0 ? window.innerHeight : 800;
-    this.customPos = {
-      left: Math.round(clamp(this.dragOriginLeft + dx, 8, vw - w - 8)),
-      top: Math.round(clamp(this.dragOriginTop + dy, 8, vh - h - 8)),
-    };
-    this.applyPosition();
-  };
-
-  private handleDragPointerUp = (e: PointerEvent): void => {
-    if (this.dragPointerId === null || e.pointerId !== this.dragPointerId) return;
-    try {
-      if (this.dragGripEl.hasPointerCapture?.(e.pointerId)) {
-        this.dragGripEl.releasePointerCapture(e.pointerId);
-      }
-    } catch {
-      // Ignore
-    }
-    this.dragPointerId = null;
-    this.el.classList.remove("is-dragging");
-  };
-
-  private handleResetPosition = (): void => {
-    this.customPos = null;
-    this.applyPosition();
-  };
 
   private handleWindowResize = (): void => {
-    if (!this.customPos || this.el.hidden) return;
-    const rect = this.el.getBoundingClientRect();
-    const w = rect.width || 96;
-    const h = rect.height || 96;
-    const vw = window.innerWidth || 1280;
-    const vh = window.innerHeight || 800;
-    this.customPos = {
-      left: Math.round(clamp(this.customPos.left, 8, vw - w - 8)),
-      top: Math.round(clamp(this.customPos.top, 8, vh - h - 8)),
-    };
-    this.applyPosition();
+    if (this.el.hidden) return;
+    this.applyPosition(this.svc.snapshot.drawerOpen);
   };
 
-  private applyPosition(): void {
-    if (!this.customPos) {
-      this.el.classList.remove("has-custom-pos");
-      this.el.style.left = "";
-      this.el.style.top = "";
-      this.el.style.right = "";
-      this.el.style.bottom = "";
-      this.el.style.transform = "";
-      return;
-    }
-    this.el.classList.add("has-custom-pos");
-    this.el.style.left = `${this.customPos.left}px`;
-    this.el.style.top = `${this.customPos.top}px`;
-    this.el.style.right = "auto";
-    this.el.style.bottom = "auto";
-    this.el.style.transform = "none";
+  private computeDefaultThemeUnderneathPos(): { left: number; top: number } | null {
+    if (typeof document === "undefined" || typeof window === "undefined") return null;
+    const themeRow = document.querySelector<HTMLElement>("[data-theme-toggler-row]");
+    if (!themeRow) return null;
+    const r = themeRow.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return null;
+
+    const vh = window.innerHeight || 800;
+    const vw = window.innerWidth || 1280;
+    const orbBoxW = 68;
+    const orbBoxH = 68;
+    const centeredLeft = Math.round(r.left + r.width * 0.5 - orbBoxW * 0.5);
+    const belowTop = Math.round(r.bottom + 12);
+    return {
+      left: clamp(centeredLeft, 8, vw - orbBoxW - 8),
+      top: clamp(belowTop, 8, vh - orbBoxH - 12),
+    };
   }
 
-  private handleOutsidePointerDown = (e: PointerEvent): void => {
-    if (!this.historyOpen && !this.typeOpen) return;
-    const target = e.target as Node | null;
-    if (target && this.el.contains(target)) return;
-    this.historyOpen = false;
-    this.typeOpen = false;
-    this.sync(this.svc.snapshot);
-  };
+  private applyPosition(chatMode: boolean): void {
+    const vw = typeof window !== "undefined" && window.innerWidth > 0 ? window.innerWidth : 1280;
+    const vh = typeof window !== "undefined" && window.innerHeight > 0 ? window.innerHeight : 800;
+
+    if (chatMode) {
+      if (this.customChatPos) {
+        const rect = this.chatWinEl.getBoundingClientRect();
+        const w = rect.width || Math.min(480, vw - 24);
+        const h = rect.height || Math.min(560, vh - 32);
+        const clampedLeft = Math.round(clamp(this.customChatPos.left, 10, vw - w - 10));
+        const clampedTop = Math.round(clamp(this.customChatPos.top, 10, vh - h - 10));
+        this.el.classList.add("has-custom-pos");
+        this.el.style.left = `${clampedLeft}px`;
+        this.el.style.top = `${clampedTop}px`;
+        this.el.style.right = "auto";
+        this.el.style.bottom = "auto";
+        this.el.style.transform = "none";
+        return;
+      }
+      // Default chat window anchor: bottom-left (right over the sidebar/theme corner, cleanly inside viewport)
+      this.el.classList.remove("has-custom-pos");
+      this.el.style.left = "14px";
+      this.el.style.bottom = "16px";
+      this.el.style.top = "auto";
+      this.el.style.right = "auto";
+      this.el.style.transform = "none";
+      return;
+    }
+
+    if (this.customOrbPos) {
+      const clampedLeft = Math.round(clamp(this.customOrbPos.left, 8, vw - 76));
+      const clampedTop = Math.round(clamp(this.customOrbPos.top, 8, vh - 76));
+      this.el.classList.add("has-custom-pos");
+      this.el.style.left = `${clampedLeft}px`;
+      this.el.style.top = `${clampedTop}px`;
+      this.el.style.right = "auto";
+      this.el.style.bottom = "auto";
+      this.el.style.transform = "none";
+      return;
+    }
+
+    const belowTheme = this.computeDefaultThemeUnderneathPos();
+    if (belowTheme) {
+      this.el.classList.remove("has-custom-pos");
+      this.el.style.left = `${belowTheme.left}px`;
+      this.el.style.top = `${belowTheme.top}px`;
+      this.el.style.right = "auto";
+      this.el.style.bottom = "auto";
+      this.el.style.transform = "none";
+      return;
+    }
+
+    // Mobile / fallback when desktop sidebar theme row is hidden
+    this.el.classList.remove("has-custom-pos");
+    this.el.style.left = "";
+    this.el.style.top = "";
+    this.el.style.right = "";
+    this.el.style.bottom = "";
+    this.el.style.transform = "";
+  }
 
   private handleGlobalKeyDown = (e: KeyboardEvent): void => {
     const snap = this.svc.snapshot;
@@ -530,11 +542,11 @@ export class AiAssistantDrawer extends Component {
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "k") {
       e.preventDefault();
       if (e.shiftKey || !snap.voiceSupported) {
-        this.typeOpen = !this.typeOpen;
-        if (this.typeOpen) this.historyOpen = false;
-        this.sync(this.svc.snapshot);
-        if (this.typeOpen) {
-          window.setTimeout(() => this.typeInputEl.focus(), 16);
+        if (snap.drawerOpen) {
+          this.svc.closeDrawer();
+        } else {
+          this.svc.openDrawer();
+          window.setTimeout(() => this.chatInputEl.focus(), 16);
         }
       } else {
         this.svc.toggleVoiceListening();
@@ -548,11 +560,9 @@ export class AiAssistantDrawer extends Component {
         this.svc.stopVoiceListening();
         return;
       }
-      if (this.typeOpen || this.historyOpen) {
+      if (snap.drawerOpen) {
         e.preventDefault();
-        this.typeOpen = false;
-        this.historyOpen = false;
-        this.sync(this.svc.snapshot);
+        this.svc.closeDrawer();
       }
     }
   };
@@ -561,20 +571,11 @@ export class AiAssistantDrawer extends Component {
     const target = e.target as HTMLElement | null;
     if (!target) return;
 
-    // Keyboard activation (Enter / Space) on the orb button when pttPointerId wasn't triggered
+    // Keyboard activation (Enter / Space) on the orb button when pointerdown wasn't triggered
     const orbCore = target.closest<HTMLButtonElement>("[data-ai-orb-btn]");
     if (orbCore && (e as MouseEvent).detail === 0) {
       e.preventDefault();
-      const snap = this.svc.snapshot;
-      if (snap.busy) {
-        this.svc.cancelActive();
-      } else if (snap.voiceSupported) {
-        this.svc.toggleVoiceListening();
-      } else {
-        this.typeOpen = !this.typeOpen;
-        this.sync(snap);
-        if (this.typeOpen) window.setTimeout(() => this.typeInputEl.focus(), 16);
-      }
+      this.activateOrbClick();
       return;
     }
 
@@ -582,34 +583,26 @@ export class AiAssistantDrawer extends Component {
     if (actBtn) {
       e.preventDefault();
       const act = actBtn.dataset.aiAction;
-      if (act === "toggle-history") {
-        this.historyOpen = !this.historyOpen;
-        if (this.historyOpen) this.typeOpen = false;
-        this.sync(this.svc.snapshot);
-      } else if (act === "close-history") {
-        this.historyOpen = false;
-        this.sync(this.svc.snapshot);
-      } else if (act === "toggle-type") {
-        this.typeOpen = !this.typeOpen;
-        if (this.typeOpen) this.historyOpen = false;
-        this.sync(this.svc.snapshot);
-        if (this.typeOpen) {
-          window.setTimeout(() => this.typeInputEl.focus(), 16);
+      if (act === "open-chat") {
+        this.svc.openDrawer();
+        window.setTimeout(() => this.chatInputEl.focus(), 16);
+      } else if (act === "close-chat") {
+        this.svc.closeDrawer();
+      } else if (act === "toggle-voice") {
+        const snap = this.svc.snapshot;
+        if (snap.busy) {
+          this.svc.cancelActive();
+        } else {
+          this.svc.toggleVoiceListening();
         }
-      } else if (act === "dismiss-caption") {
-        const lastMsg = this.latestAssistantMessage(this.svc.snapshot.messages);
-        if (lastMsg) {
-          this.dismissedMessageId = lastMsg.id;
-        }
-        this.svc.audioOutput.stopSpeaking();
+      } else if (act === "dismiss-error") {
+        this.dismissedErrorKey = this.currentErrorKey(this.svc.snapshot);
         this.sync(this.svc.snapshot);
       } else if (act === "reset") {
-        this.dismissedMessageId = "";
+        this.dismissedErrorKey = "";
         void this.svc.resetChat();
       } else if (act === "settings") {
-        this.historyOpen = false;
-        this.typeOpen = false;
-        this.sync(this.svc.snapshot);
+        this.svc.closeDrawer();
         navigateToRouteSection("setup", "ai-mcp");
       }
       return;
@@ -632,11 +625,10 @@ export class AiAssistantDrawer extends Component {
       this.svc.cancelActive();
       return;
     }
-    const text = this.typeInputEl.value.trim();
+    const text = this.chatInputEl.value.trim();
     if (!text) return;
-    this.typeInputEl.value = "";
-    this.typeOpen = false;
-    this.dismissedMessageId = "";
+    this.chatInputEl.value = "";
+    this.dismissedErrorKey = "";
     void this.svc.sendPrompt(text, { viaVoice: false });
   };
 
@@ -649,219 +641,112 @@ export class AiAssistantDrawer extends Component {
     return null;
   }
 
-  private startWaveformLoop(): void {
-    if (this.waveRafId) return;
-    const draw = (): void => {
-      if (!this.svc.snapshot.listening) {
-        this.waveRafId = 0;
-        return;
-      }
-      this.svc.sampleMicWaveformBars(this.waveBars);
-      const ctx = this.waveCanvasEl.getContext("2d");
-      if (ctx) {
-        const dpr = Math.min(2, (typeof window !== "undefined" && window.devicePixelRatio) || 1);
-        const cssW = 108;
-        const cssH = 26;
-        const pw = Math.round(cssW * dpr);
-        const ph = Math.round(cssH * dpr);
-        if (this.waveCanvasEl.width !== pw || this.waveCanvasEl.height !== ph) {
-          this.waveCanvasEl.width = pw;
-          this.waveCanvasEl.height = ph;
-        }
-        ctx.clearRect(0, 0, pw, ph);
-
-        const gap = 2 * dpr;
-        const barW = Math.max(2 * dpr, (pw - gap * (WAVEFORM_BARS - 1)) / WAVEFORM_BARS);
-        const grad = ctx.createLinearGradient(0, ph, pw, 0);
-        grad.addColorStop(0, "#38bdf8");
-        grad.addColorStop(0.5, "#a855f7");
-        grad.addColorStop(1, "#ec4899");
-        ctx.fillStyle = grad;
-
-        for (let i = 0; i < WAVEFORM_BARS; i++) {
-          const target = this.waveBars[i];
-          const cur = this.smoothWaveBars[i];
-          const next = cur + (target - cur) * (target > cur ? 0.42 : 0.18);
-          this.smoothWaveBars[i] = next;
-
-          const h = Math.max(3 * dpr, Math.min(ph, next * ph * 0.94));
-          const x = i * (barW + gap);
-          const y = (ph - h) * 0.5;
-          const rad = Math.min(barW * 0.5, h * 0.5);
-          ctx.beginPath();
-          if (typeof ctx.roundRect === "function") {
-            ctx.roundRect(x, y, barW, h, rad);
-          } else {
-            ctx.rect(x, y, barW, h);
-          }
-          ctx.fill();
-        }
-      }
-      this.waveRafId = window.requestAnimationFrame(draw);
-    };
-    this.waveRafId = window.requestAnimationFrame(draw);
-  }
-
-  private stopWaveformLoop(): void {
-    if (this.waveRafId) {
-      window.cancelAnimationFrame(this.waveRafId);
-      this.waveRafId = 0;
-    }
-  }
-
-  private clearCaptionTimer(): void {
-    if (this.captionHideTimer !== null) {
-      window.clearTimeout(this.captionHideTimer);
-      this.captionHideTimer = null;
-    }
-  }
-
-  private scheduleCaptionAutoHide(msgId: string): void {
-    this.clearCaptionTimer();
-    this.captionHideTimer = window.setTimeout(() => {
-      this.captionHideTimer = null;
-      if (this.captionPillEl.matches?.(":hover")) {
-        this.scheduleCaptionAutoHide(msgId);
-        return;
-      }
-      if (!this.svc.snapshot.busy && !this.svc.snapshot.audioOutput.speaking) {
-        this.dismissedMessageId = msgId;
-        this.sync(this.svc.snapshot);
-      }
-    }, CAPTION_AUTO_HIDE_MS);
+  private currentErrorKey(snap: AIAssistantSnapshot): string {
+    if (snap.voiceError) return `voice:${snap.voiceError}`;
+    const last = this.latestAssistantMessage(snap.messages);
+    if (last?.error) return `msg:${last.id}:${last.error}`;
+    return "";
   }
 
   private sync(snap: AIAssistantSnapshot): void {
     const visible = Boolean(snap.available && snap.config.enabled);
     this.el.hidden = !visible;
-    this.orbRenderer?.setRunning(visible);
 
     if (!visible) {
-      this.historyOpen = false;
-      this.typeOpen = false;
-      this.stopWaveformLoop();
-      this.clearCaptionTimer();
+      this.orbRenderer?.setRunning(false);
       return;
     }
 
+    const chatMode = Boolean(snap.drawerOpen);
     const speaking = snap.audioOutput.speaking;
+
+    // Mutually exclusive: when expanded into Chat Mode, the orb goes away completely!
+    this.orbViewEl.hidden = chatMode;
+    this.chatWinEl.hidden = !chatMode;
+    this.el.classList.toggle("is-chat-open", chatMode);
     this.el.classList.toggle("is-listening", snap.listening);
     this.el.classList.toggle("is-busy", snap.busy);
     this.el.classList.toggle("is-speaking", speaking);
 
-    if (snap.listening) {
-      this.orbBtnEl.title = snap.holdToTalk
-        ? "Release to send command"
-        : "Listening — click again when done";
-      this.orbBtnEl.setAttribute("aria-label", "Finish speaking and send");
-    } else if (snap.busy) {
-      this.orbBtnEl.title = "Working — click to cancel";
-      this.orbBtnEl.setAttribute("aria-label", "Cancel active AI request");
-    } else if (speaking) {
-      this.orbBtnEl.title = "Speaking — click or hold to interrupt and talk";
-      this.orbBtnEl.setAttribute("aria-label", "Interrupt speech and talk to AI Assistant");
-    } else {
-      this.orbBtnEl.title = "Click or hold to talk to AI Assistant (Ctrl+K)";
-      this.orbBtnEl.setAttribute("aria-label", "Talk to AI Assistant");
+    this.applyPosition(chatMode);
+    this.orbRenderer?.setRunning(!chatMode);
+    if (!chatMode) {
+      this.orbRenderer?.kick();
     }
 
-    // 1. Live Waveform + Streaming Transcription Bubble
-    if (snap.listening) {
-      this.livePillEl.hidden = false;
-      const transcript = snap.interimTranscript.trim();
-      this.liveTranscriptEl.textContent = transcript || "Listening...";
-      this.liveTranscriptEl.classList.toggle("is-placeholder", !transcript);
-      this.liveHintEl.textContent = snap.holdToTalk
-        ? "Release orb to send"
-        : "Tap orb to send · Esc to cancel";
-      this.startWaveformLoop();
-    } else {
-      this.livePillEl.hidden = true;
-      this.stopWaveformLoop();
-    }
+    if (!chatMode) {
+      // Center microphone SVG is visible ONLY when idle; active states draw waveform / gears / voice bars inside the circle
+      const isIdle = !snap.listening && !snap.busy && !speaking;
+      this.orbMicIconEl.hidden = !isIdle;
 
-    // 2. Satellite Rim Buttons & Popovers
-    this.historyBtnEl.classList.toggle("is-active", this.historyOpen);
-    this.historyBtnEl.setAttribute("aria-expanded", this.historyOpen ? "true" : "false");
-    this.typeBtnEl.classList.toggle("is-active", this.typeOpen);
-    this.typeBtnEl.setAttribute("aria-expanded", this.typeOpen ? "true" : "false");
-
-    this.historyPopoverEl.hidden = !this.historyOpen;
-    this.typePopoverEl.hidden = !this.typeOpen;
-    this.typeSubmitBtn.disabled = snap.busy;
-
-    if (this.historyOpen) {
-      this.renderProviders(snap);
-      this.renderHistoryFeed(snap);
-    }
-
-    // 3. Minimal Latest-Message Caption Pill (hidden when listening or viewing full history)
-    const lastAssistant = this.latestAssistantMessage(snap.messages);
-    const showVoiceError = Boolean(snap.voiceError && !snap.listening && !this.historyOpen);
-
-    if (snap.listening || this.historyOpen) {
-      this.captionPillEl.hidden = true;
-      this.clearCaptionTimer();
-      return;
-    }
-
-    if (showVoiceError) {
-      this.captionPillEl.hidden = false;
-      this.captionPillEl.classList.add("is-error");
-      this.captionToolEl.hidden = true;
-      this.captionTextEl.textContent = snap.voiceError;
-      this.clearCaptionTimer();
-      return;
-    }
-
-    this.captionPillEl.classList.remove("is-error");
-
-    if (!lastAssistant || lastAssistant.id === this.dismissedMessageId) {
-      this.captionPillEl.hidden = true;
-      this.clearCaptionTimer();
-      return;
-    }
-
-    const activeTool =
-      [...lastAssistant.tools].reverse().find((t) => !t.done) ??
-      (lastAssistant.streaming && lastAssistant.tools.length > 0
-        ? lastAssistant.tools[lastAssistant.tools.length - 1]
-        : null);
-
-    const hasText = Boolean(lastAssistant.text.trim() || lastAssistant.error);
-    if (!activeTool && !hasText && !lastAssistant.streaming) {
-      this.captionPillEl.hidden = true;
-      return;
-    }
-
-    this.captionPillEl.hidden = false;
-    if (activeTool && lastAssistant.streaming) {
-      this.captionToolEl.hidden = false;
-      this.captionToolEl.innerHTML = `<span class="ai-tool-spinner" aria-hidden="true"></span><span>${esc(humanizeToolName(activeTool.tool))}…</span>`;
-    } else if (lastAssistant.streaming && !hasText) {
-      this.captionToolEl.hidden = false;
-      this.captionToolEl.innerHTML = `<span class="ai-tool-spinner" aria-hidden="true"></span><span>Thinking…</span>`;
-    } else {
-      this.captionToolEl.hidden = true;
-    }
-
-    if (lastAssistant.error) {
-      this.captionPillEl.classList.add("is-error");
-      this.captionTextEl.textContent = lastAssistant.error;
-    } else if (lastAssistant.text.trim()) {
-      this.captionTextEl.innerHTML = formatAssistantMarkdown(lastAssistant.text.trim());
-    } else {
-      this.captionTextEl.innerHTML = "";
-    }
-
-    const msgStateKey = `${lastAssistant.id}:${lastAssistant.streaming ? "1" : "0"}:${speaking ? "1" : "0"}:${lastAssistant.text.length}:${lastAssistant.error || ""}`;
-    if (msgStateKey !== this.lastCaptionMsgKey) {
-      this.lastCaptionMsgKey = msgStateKey;
-      if (!lastAssistant.streaming && !speaking) {
-        this.scheduleCaptionAutoHide(lastAssistant.id);
+      if (snap.listening) {
+        this.orbBtnEl.title = "Listening — click again to stop and send";
+        this.orbBtnEl.setAttribute("aria-label", "Stop listening and send");
+      } else if (snap.busy) {
+        this.orbBtnEl.title = "Working — click to cancel";
+        this.orbBtnEl.setAttribute("aria-label", "Cancel active AI request");
+      } else if (speaking) {
+        this.orbBtnEl.title = "Speaking — click to interrupt and talk";
+        this.orbBtnEl.setAttribute("aria-label", "Interrupt speech and talk to AI Assistant");
       } else {
-        this.clearCaptionTimer();
+        this.orbBtnEl.title = "Click to talk to AI Assistant (drag to move)";
+        this.orbBtnEl.setAttribute("aria-label", "Talk to AI Assistant");
       }
+
+      // Fixed-width scrolling live transcription underneath the waveform circle (only while words are streaming in)
+      const transcript = snap.interimTranscript.trim();
+      if (snap.listening && transcript) {
+        this.liveTranscriptWrapEl.hidden = false;
+        this.liveTranscriptTextEl.textContent = transcript;
+        this.liveTranscriptTextEl.scrollLeft = this.liveTranscriptTextEl.scrollWidth;
+      } else {
+        this.liveTranscriptWrapEl.hidden = true;
+        this.liveTranscriptTextEl.textContent = "";
+      }
+
+      // No "Thinking" bubble and no spoken reply text bubble in orb mode — only surface actual errors
+      const errKey = this.currentErrorKey(snap);
+      const lastAssistant = this.latestAssistantMessage(snap.messages);
+      const errMsg = snap.voiceError || lastAssistant?.error || "";
+      if (errMsg && errKey !== this.dismissedErrorKey && !snap.listening) {
+        this.errorPillEl.hidden = false;
+        this.errorTextEl.textContent = errMsg;
+      } else {
+        this.errorPillEl.hidden = true;
+      }
+      return;
+    }
+
+    // Chat Window Mode sync
+    this.renderProviders(snap);
+    this.renderChatFeed(snap);
+
+    this.chatMicBtnEl.hidden = !snap.voiceSupported;
+    this.chatMicBtnEl.classList.toggle("is-listening", snap.listening);
+    this.chatMicBtnEl.title = snap.listening
+      ? "Listening — click to stop and send"
+      : "Click to talk";
+
+    const chatTranscript = snap.interimTranscript.trim();
+    if (snap.listening) {
+      this.chatLiveStripEl.hidden = false;
+      this.chatLiveTextEl.textContent = chatTranscript || "Listening…";
+      this.chatLiveTextEl.scrollLeft = this.chatLiveTextEl.scrollWidth;
+    } else {
+      this.chatLiveStripEl.hidden = true;
+      this.chatLiveTextEl.textContent = "";
+    }
+
+    if (snap.busy) {
+      this.chatSendBtnEl.innerHTML = icons.stop(12);
+      this.chatSendBtnEl.title = "Stop generating";
+      this.chatSendBtnEl.setAttribute("aria-label", "Stop generating");
+      this.chatSendBtnEl.classList.add("is-stop");
+    } else {
+      this.chatSendBtnEl.innerHTML = icons.send(14);
+      this.chatSendBtnEl.title = "Send";
+      this.chatSendBtnEl.setAttribute("aria-label", "Send");
+      this.chatSendBtnEl.classList.remove("is-stop");
     }
   }
 
@@ -901,7 +786,7 @@ export class AiAssistantDrawer extends Component {
       .join("");
   }
 
-  private renderHistoryFeed(snap: AIAssistantSnapshot): void {
+  private renderChatFeed(snap: AIAssistantSnapshot): void {
     const sig = JSON.stringify({
       m: snap.messages.map((m) => ({
         id: m.id,
@@ -911,21 +796,21 @@ export class AiAssistantDrawer extends Component {
         tc: m.tools.map((x) => `${x.id}:${x.done}:${x.durationMs ?? ""}`),
       })),
     });
-    if (sig === this.lastHistorySig) return;
-    this.lastHistorySig = sig;
+    if (sig === this.lastFeedSig) return;
+    this.lastFeedSig = sig;
 
     if (snap.messages.length === 0) {
-      this.historyFeedEl.innerHTML = `
+      this.chatFeedEl.innerHTML = `
         <div class="ai-history-empty">
-          No messages in this conversation yet. Click or hold the orb to talk.
+          Ask AI Assistant to configure races, start practice, manage laps, or control any screen.
         </div>`;
       return;
     }
 
-    this.historyFeedEl.innerHTML = snap.messages
+    this.chatFeedEl.innerHTML = snap.messages
       .map((msg) => this.renderMessageBubble(msg))
       .join("");
-    this.historyFeedEl.scrollTop = this.historyFeedEl.scrollHeight;
+    this.chatFeedEl.scrollTop = this.chatFeedEl.scrollHeight;
   }
 
   private renderMessageBubble(msg: AIChatMessage): string {
@@ -933,7 +818,7 @@ export class AiAssistantDrawer extends Component {
       return `
         <div class="ai-msg ai-msg-user">
           <div class="ai-msg-bubble">
-            ${msg.viaVoice ? `<span class="ai-msg-voice-tag" title="Spoken via microphone">${icons.mic(11)}</span>` : ""}
+            ${msg.viaVoice ? `<span class="ai-msg-voice-tag" title="Spoken via microphone">${icons.mic(12)}</span>` : ""}
             <span>${esc(msg.text)}</span>
           </div>
         </div>`;
@@ -957,7 +842,7 @@ export class AiAssistantDrawer extends Component {
     const bodyHtml = msg.text
       ? `<div class="ai-msg-text">${formatAssistantMarkdown(msg.text)}</div>`
       : msg.streaming && msg.tools.length === 0 && !msg.error
-        ? `<div class="ai-msg-thinking"><span class="ai-tool-spinner"></span><span>Thinking...</span></div>`
+        ? `<div class="ai-msg-thinking"><span class="ai-tool-spinner"></span><span>Working…</span></div>`
         : "";
 
     const errHtml = msg.error ? `<div class="ai-msg-error">${esc(msg.error)}</div>` : "";

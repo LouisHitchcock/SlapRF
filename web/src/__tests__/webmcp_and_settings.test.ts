@@ -442,7 +442,7 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       expect(drawerEl.hidden).toBe(true);
       expect(portableSettingsEl.querySelector('[data-testid="inapp-ai-settings-section"]')).toBe(null);
 
-      // 3. Sign into Antigravity -> floating WebGL Siri-style AI Assistant orb appears automatically!
+      // 3. Sign into Antigravity -> subtle Microphone Circle appears automatically underneath Sidebar Theme!
       agyLoggedIn = true;
       await aiSvc.refreshNow(true);
       expect(aiSvc.snapshot.available).toBe(true);
@@ -451,43 +451,47 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       expect(drawerEl.textContent?.includes("SlapRF AI")).toBe(false);
       expect(portableSettingsEl.querySelector('[data-testid="inapp-ai-settings-section"]') !== null).toBe(true);
 
-      // By default, type input & history popovers are hidden (voice-first orb UX, no audio selector inside orb)
-      const typePopover = drawerEl.querySelector<HTMLElement>('[data-testid="ai-type-popover"]')!;
-      const historyPopover = drawerEl.querySelector<HTMLElement>('[data-testid="ai-history-popover"]')!;
-      expect(typePopover.hidden).toBe(true);
-      expect(historyPopover.hidden).toBe(true);
+      // No bottom drag handle; orb view is visible by default with centered mic icon, while chat window is hidden
+      expect(drawerEl.querySelector("[data-ai-drag-handle]")).toBe(null);
+      const orbView = drawerEl.querySelector<HTMLElement>('[data-testid="ai-orb-view"]')!;
+      const chatWindow = drawerEl.querySelector<HTMLElement>('[data-testid="ai-chat-window"]')!;
+      const orbBtn = drawerEl.querySelector<HTMLButtonElement>('[data-testid="ai-orb-btn"]')!;
+      expect(orbView.hidden).toBe(false);
+      expect(chatWindow.hidden).toBe(true);
       expect(drawerEl.querySelector('[data-testid="ai-drawer-audio-bar"]')).toBe(null);
 
-      // Drag the orb grip across the screen
-      const headEl = drawerEl.querySelector<HTMLElement>("[data-ai-drag-handle]")!;
-      headEl.dispatchEvent(
-        new PointerEvent("pointerdown", { pointerId: 1, button: 0, clientX: 40, clientY: 500, bubbles: true })
+      // Drag the orb directly by clicking & moving the orb button itself (> 6px drag does NOT trigger voice toggle)
+      orbBtn.dispatchEvent(
+        new PointerEvent("pointerdown", { pointerId: 1, button: 0, clientX: 60, clientY: 500, bubbles: true })
       );
-      headEl.dispatchEvent(
-        new PointerEvent("pointermove", { pointerId: 1, clientX: 220, clientY: 260, bubbles: true })
+      window.dispatchEvent(
+        new PointerEvent("pointermove", { pointerId: 1, clientX: 240, clientY: 280, bubbles: true })
       );
-      headEl.dispatchEvent(
-        new PointerEvent("pointerup", { pointerId: 1, clientX: 220, clientY: 260, bubbles: true })
+      window.dispatchEvent(
+        new PointerEvent("pointerup", { pointerId: 1, clientX: 240, clientY: 280, bubbles: true })
       );
       expect(drawerEl.style.left !== "").toBe(true);
       expect(drawerEl.style.top !== "").toBe(true);
 
-      // Stream SSE tool calls & reply -> latest message appears in floating caption pill above orb
+      // Stream SSE tool calls & reply -> in Orb mode, NO "Thinking" or spoken-reply text bubble is shown on screen!
       await aiSvc.sendPrompt("Create a 6-pilot Double Elimination race");
       expect(aiSvc.snapshot.activeConversationId).toBe("conv-7");
-      const captionPill = drawerEl.querySelector<HTMLElement>('[data-testid="ai-latest-message-pill"]')!;
-      expect(captionPill.hidden).toBe(false);
-      expect(captionPill.textContent?.includes("Created your 6-pilot Double Elimination race.")).toBe(true);
+      expect(drawerEl.querySelector('[data-testid="ai-latest-message-pill"]')).toBe(null);
+      expect(orbView.hidden).toBe(false);
+      expect(chatWindow.hidden).toBe(true);
 
-      // Edge satellite History button toggles conversation history popover (with tool execution chips)
-      drawerEl.querySelector<HTMLButtonElement>('[data-testid="ai-orb-history-btn"]')!.click();
-      expect(historyPopover.hidden).toBe(false);
-      expect(historyPopover.textContent?.includes("race_manage_session")).toBe(true);
+      // Expanding to Chat mode hides the orb completely and reveals the wider non-neon Chat Window with history & input
+      drawerEl.querySelector<HTMLButtonElement>('[data-testid="ai-orb-chat-btn"]')!.click();
+      expect(orbView.hidden).toBe(true);
+      expect(chatWindow.hidden).toBe(false);
+      expect(chatWindow.textContent?.includes("race_manage_session")).toBe(true);
+      expect(chatWindow.textContent?.includes("Created your 6-pilot Double Elimination race.")).toBe(true);
+      expect(chatWindow.querySelector('[data-testid="ai-drawer-input"]') !== null).toBe(true);
 
-      // Edge satellite Type button toggles compact prompt input pill on demand
-      drawerEl.querySelector<HTMLButtonElement>('[data-testid="ai-orb-type-btn"]')!.click();
-      expect(typePopover.hidden).toBe(false);
-      expect(historyPopover.hidden).toBe(true);
+      // Collapsing Chat mode hides the Chat Window and brings back the Microphone Circle
+      drawerEl.querySelector<HTMLButtonElement>('[data-testid="ai-chat-close-btn"]')!.click();
+      expect(chatWindow.hidden).toBe(true);
+      expect(orbView.hidden).toBe(false);
 
       drawer.destroy();
       portableCard.destroy();
@@ -989,6 +993,18 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
     const waitMs = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms));
 
     try {
+      // 0. Plain AI navigation to Race Setup automatically chooses Visual Nodes ("graph") and suppresses the layout chooser dialog!
+      window.localStorage.setItem("slaprf.rc.forceSetupViewIntro", "1");
+      window.localStorage.removeItem("slaprf.rc.setupViewRemembered.v1");
+      applyRemoteUICommand(
+        { action: "navigate", view: "races", tab: "setup" },
+        { store, announcer: fakeAnnouncer }
+      );
+      await waitMs(80);
+      expect(document.querySelector("[data-setup-view-wizard]")).toBe(null);
+      expect(viewEl.querySelector("[data-rc-viewport]") !== null).toBe(true);
+      window.localStorage.removeItem("slaprf.rc.forceSetupViewIntro");
+
       // 1. "Show me the semifinals" in DAG mode -> switches from Run to Setup, zooms in, and centers Semifinals!
       applyRemoteUICommand(
         { action: "focus_node", focusNode: "semifinals", setupView: "graph" },

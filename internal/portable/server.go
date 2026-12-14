@@ -1004,8 +1004,8 @@ func (s *Server) Handler() http.Handler {
 		if cleanPath == "" {
 			cleanPath = "index.html"
 		}
-		// Native Go Server Mode never serves WASM or legacy unversioned /api paths to the browser.
-		if cleanPath == "wasm" || strings.HasPrefix(cleanPath, "wasm/") || cleanPath == "api" || strings.HasPrefix(cleanPath, "api/") {
+		// Native Go Server Mode never serves WASM, legacy unversioned /api paths, or /.well-known/* probes as SPA HTML.
+		if cleanPath == "wasm" || strings.HasPrefix(cleanPath, "wasm/") || cleanPath == "api" || strings.HasPrefix(cleanPath, "api/") || cleanPath == ".well-known" || strings.HasPrefix(cleanPath, ".well-known/") {
 			http.NotFound(w, r)
 			return
 		}

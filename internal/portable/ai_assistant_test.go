@@ -666,3 +666,99 @@ func TestAIAssistantProviderLogoutEndpoint(t *testing.T) {
 		t.Fatalf("unexpected codex logout args: %v", calls[1])
 	}
 }
+
+func TestAIAssistantPersistentWarmWorkersAndPartialStreaming(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell worker mock")
+	}
+	tmp := t.TempDir()
+	spawnCountFile := filepath.Join(tmp, "spawns.log")
+	fakeClaudeScript := filepath.Join(tmp, "fake-warm-claude")
+	script := `#!/bin/sh
+echo "$$" >> "` + spawnCountFile + `"
+turn=0
+while IFS= read -r line; do
+  case "$line" in
+    *"\"type\":\"user\""*)
+      turn=$((turn + 1))
+      printf '{"type":"stream_event","session_id":"warm-sess-1","event":{"type":"message_start"}}\n'
+      printf '{"type":"stream_event","session_id":"warm-sess-1","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Turn "}}}\n'
+      printf '{"type":"stream_event","session_id":"warm-sess-1","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"%d ready."}}}\n' "$turn"
+      printf '{"type":"assistant","session_id":"warm-sess-1","message":{"content":[{"type":"text","text":"Turn %d ready."}]}}\n' "$turn"
+      printf '{"type":"result","subtype":"success","session_id":"warm-sess-1","is_error":false,"result":"Turn %d ready."}\n' "$turn"
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(fakeClaudeScript, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake-warm-claude: %v", err)
+	}
+
+	srv := NewServer(Config{
+		DBPath:   filepath.Join(tmp, "warm-ai.db"),
+		StaticFS: fstest.MapFS{"index.html": {Data: []byte("<html></html>")}},
+	})
+	defer srv.Close()
+
+	srv.aiMgr.mu.Lock()
+	srv.aiMgr.providers = []AIProviderInfo{
+		{
+			ID:         AIProviderClaude,
+			Name:       "Claude",
+			BinaryName: "claude",
+			Installed:  true,
+			LoggedIn:   true,
+			Account:    "pilot@claude.ai",
+			BinaryPath: fakeClaudeScript,
+		},
+	}
+	srv.aiMgr.cfg.Enabled = true
+	srv.aiMgr.cfg.Provider = AIProviderClaude
+	srv.aiMgr.cfg.SpeakReplies = false
+	srv.aiMgr.lastLoginProbeAt = time.Now()
+	srv.aiMgr.mu.Unlock()
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Pre-warm endpoint boots the worker before Turn 1 even arrives
+	pwResp, err := http.Post(ts.URL+"/v1/ai/prewarm", "application/json", nil)
+	if err != nil {
+		t.Fatalf("POST /v1/ai/prewarm: %v", err)
+	}
+	_ = pwResp.Body.Close()
+	time.Sleep(80 * time.Millisecond)
+
+	// Turn 1 + Turn 2 MUST reuse the exact same warm worker process without respawning, and must not duplicate partial + assistant text!
+	for turnIdx, expected := range []string{"Turn 1 ready.", "Turn 2 ready."} {
+		resp, cErr := http.Post(ts.URL+"/v1/ai/chat", "application/json", bytes.NewBufferString(`{"prompt":"Ping"}`))
+		if cErr != nil {
+			t.Fatalf("POST /v1/ai/chat turn %d: %v", turnIdx+1, cErr)
+		}
+		evs := collectSSEEvents(t, resp.Body)
+		_ = resp.Body.Close()
+
+		var deltas strings.Builder
+		var doneText string
+		for _, ev := range evs {
+			if ev.Type == "delta" {
+				deltas.WriteString(ev.Text)
+			}
+			if ev.Type == "done" {
+				doneText = ev.Text
+			}
+		}
+		if deltas.String() != expected || doneText != expected {
+			t.Fatalf("turn %d expected %q (no duplicate partial+assistant text), got deltas=%q done=%q", turnIdx+1, expected, deltas.String(), doneText)
+		}
+	}
+
+	rawSpawns, err := os.ReadFile(spawnCountFile)
+	if err != nil {
+		t.Fatalf("read spawns.log: %v", err)
+	}
+	pids := strings.Fields(string(rawSpawns))
+	if len(pids) != 1 {
+		t.Fatalf("expected exactly 1 warm worker process spawn across prewarm + 2 turns, got %d (%v)", len(pids), pids)
+	}
+}

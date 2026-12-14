@@ -917,6 +917,7 @@ func (s *Server) RegisterAPIRoutes(mux *http.ServeMux) {
 		http.NotFound(w, r)
 	})
 	mux.HandleFunc("POST /v1/ai/chat", s.handleAIChatStream)
+	mux.HandleFunc("POST /v1/ai/prewarm", s.handleAIPrewarm)
 	mux.HandleFunc("POST /v1/ai/tts", s.handleAITTS)
 	mux.HandleFunc("POST /v1/ai/tts/prewarm", s.handleAITTSPrewarm)
 	mux.HandleFunc("POST /v1/ai:reset", s.handleAIReset)

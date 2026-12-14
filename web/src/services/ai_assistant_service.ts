@@ -245,6 +245,7 @@ export class AiAssistantService {
   private syncedOnce = false;
   private focusListenersBound = false;
   private lastFocusRefreshAt = 0;
+  private lastWorkerPrewarmAt = 0;
   private activeAbort: AbortController | null = null;
   private recognition: SpeechRecognitionLike | null = null;
   private replySpeaker: ((phrase: string) => void) | null = null;
@@ -431,12 +432,21 @@ export class AiAssistantService {
     await this.syncFromServer(rescanBinaries);
   }
 
+  public prewarmWorker(): void {
+    if (!this.isRuntimeEligible()) return;
+    const now = Date.now();
+    if (now - this.lastWorkerPrewarmAt < 4000) return;
+    this.lastWorkerPrewarmAt = now;
+    void fetch(resolveBackendUrl("/v1/ai/prewarm"), { method: "POST" }).catch(() => undefined);
+  }
+
   public openDrawer(opts?: { startVoice?: boolean }): void {
     const snap = this.snapshot;
     if (!snap.available || !snap.config.enabled) return;
     this.drawerOpen = true;
     this.voiceError = "";
     this.emit();
+    this.prewarmWorker();
     void this.audioOutput.refreshDevices(false);
     if (opts?.startVoice) {
       this.startVoiceListening();
@@ -771,6 +781,7 @@ export class AiAssistantService {
     this.autoSelectRaceVisualNodesIfPrompted();
     const autoSendDefault = opts?.autoSend ?? true;
     const viaVoiceDefault = opts?.viaVoice ?? autoSendDefault;
+    this.prewarmWorker();
     if (viaVoiceDefault && this.config.speakReplies) {
       this.audioOutput.prewarm();
     }
@@ -980,7 +991,7 @@ export class AiAssistantService {
     if (finalizer && typeof window !== "undefined") {
       this.voiceStopSafetyTimer = window.setTimeout(() => {
         finalizer();
-      }, 240);
+      }, 120);
     }
     try {
       rec.stop();

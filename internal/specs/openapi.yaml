@@ -9793,6 +9793,20 @@ paths:
         "422":
           description: Selected AI CLI binary is not installed on the host machine
 
+  /v1/ai/prewarm:
+    post:
+      tags: [AI & MCP]
+      summary: Pre-warm the active local AI provider worker process and TTS socket while the user begins speaking
+      operationId: prewarmAiAssistant
+      responses:
+        "200":
+          description: Pre-warm started in background
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+
   /v1/ai/tts:
     post:
       tags: [AI & MCP]

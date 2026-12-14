@@ -179,6 +179,11 @@ type aiAssistantManager struct {
 	workDir              string
 	activeCancel         context.CancelFunc
 	busy                 bool
+
+	useWarmWorkers bool
+	warmMu         sync.Mutex
+	warmStreams    map[AIProviderID]*warmStreamWorker
+	warmCodex      *warmCodexServer
 }
 
 func newAIAssistantManager(store *storage.BoltStore, appLog *applog.Logger) *aiAssistantManager {
@@ -188,6 +193,8 @@ func newAIAssistantManager(store *storage.BoltStore, appLog *applog.Logger) *aiA
 		cmdBuilder:       defaultAICommandBuilder,
 		convByProvider:   make(map[AIProviderID]string),
 		lastLoginProbeAt: time.Now(),
+		useWarmWorkers:   true,
+		warmStreams:      make(map[AIProviderID]*warmStreamWorker),
 	}
 	m.providers = discoverHostAIProviders()
 	m.loadConfig()
@@ -204,6 +211,7 @@ func (m *aiAssistantManager) close() {
 	if cancel != nil {
 		cancel()
 	}
+	m.closeAllWarmWorkers()
 	if wd != "" {
 		_ = os.RemoveAll(wd)
 	}
@@ -1206,6 +1214,7 @@ func (m *aiAssistantManager) resetConversation() {
 	if cancel != nil {
 		cancel()
 	}
+	m.closeAllWarmWorkers()
 }
 
 func (m *aiAssistantManager) cancelActive() bool {
@@ -1296,7 +1305,13 @@ func (s *Server) handleAIStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	refresh := r.URL.Query().Get("refresh") == "1"
-	writeJSONNoStore(w, http.StatusOK, s.aiMgr.snapshot(refresh))
+	snap := s.aiMgr.snapshot(refresh)
+	if snap.Available && snap.Config.Enabled {
+		mcpURL := resolveLocalLoopbackMCPURL(r)
+		authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
+		go s.aiMgr.prewarmActiveProvider(mcpURL, authHeader)
+	}
+	writeJSONNoStore(w, http.StatusOK, snap)
 }
 
 func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
@@ -1312,6 +1327,13 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 	snap := s.aiMgr.updateConfig(patch)
 	s.appLog.Infof("[AI] Updated in-app AI config: enabled=%v provider=%s model=%q effort=%s speakReplies=%v",
 		snap.Config.Enabled, snap.Config.Provider, snap.Config.Model, snap.Config.Effort, snap.Config.SpeakReplies)
+	if snap.Config.Enabled {
+		mcpURL := resolveLocalLoopbackMCPURL(r)
+		authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
+		go s.aiMgr.prewarmActiveProvider(mcpURL, authHeader)
+	} else {
+		go s.aiMgr.closeAllWarmWorkers()
+	}
 	writeJSONNoStore(w, http.StatusOK, snap)
 }
 
@@ -1469,6 +1491,7 @@ func (s *Server) handleAIProviderLogout(w http.ResponseWriter, r *http.Request) 
 	_ = proc.Wait()
 
 	s.aiMgr.clearConversationID(providerID)
+	s.aiMgr.closeWarmWorkerForProvider(providerID)
 	s.aiMgr.mu.Lock()
 	s.aiMgr.cfg.ExplicitSave = true
 	savedCfg := cloneAIConfig(s.aiMgr.cfg)
@@ -1558,7 +1581,8 @@ func (s *Server) handleAIChatStream(w http.ResponseWriter, r *http.Request) {
 		providerID = normalizeAIProvider(AIProviderID(req.Provider))
 	}
 	provInfo, ok := s.aiMgr.providerInfoLocked(providerID)
-	if ok && provInfo.Installed && provInfo.BinaryPath != "" {
+	// Only probe CLI login synchronously when not yet marked loggedIn (avoids adding 400-1200ms blocking CLI startup latency onto every turn).
+	if ok && provInfo.Installed && !provInfo.LoggedIn && provInfo.BinaryPath != "" {
 		if _, stErr := os.Stat(provInfo.BinaryPath); stErr == nil {
 			s.aiMgr.mu.Unlock()
 			refreshed := refreshInstalledProviderLogins([]AIProviderInfo{provInfo})
@@ -1751,6 +1775,10 @@ func (m *aiAssistantManager) runAntigravityStream(
 	t0 time.Time,
 	emit func(aiChatSSEEvent),
 ) {
+	if m.canUseRealWarmWorker(agyBin) {
+		m.runWarmAntigravityStream(ctx, agyBin, workDir, mcpURL, authHeader, effort, model, prevConvID, prompt, t0, emit)
+		return
+	}
 	// Skip running `agy mcp add` when a mock cmdBuilder is injected in unit tests
 	if filepath.Base(agyBin) == "agy" || strings.Contains(agyBin, "agy") {
 		if _, err := os.Stat(agyBin); err == nil {
@@ -1963,29 +1991,25 @@ func (m *aiAssistantManager) runClaudeStream(
 	t0 time.Time,
 	emit func(aiChatSSEEvent),
 ) {
-	srvCfg := map[string]any{
-		"type": "http",
-		"url":  mcpURL,
+	if m.canUseRealWarmWorker(claudeBin) {
+		m.runWarmClaudeStream(ctx, claudeBin, workDir, mcpURL, authHeader, effort, model, fallbackModel, prevConvID, prompt, t0, emit)
+		return
 	}
-	if authHeader != "" {
-		srvCfg["headers"] = map[string]string{
-			"Authorization": authHeader,
-		}
-	}
-	mcpJSONBytes, _ := json.Marshal(map[string]any{
-		"mcpServers": map[string]any{
-			"slaprf": srvCfg,
-		},
-	})
-	mcpCfgPath := filepath.Join(workDir, "slaprf-claude-mcp.json")
-	_ = os.WriteFile(mcpCfgPath, mcpJSONBytes, 0o600)
+
+	mcpCfgPath := writeClaudeMCPConfigFile(workDir, mcpURL, authHeader)
 
 	args := []string{
 		"-p",
 		"--verbose",
 		"--output-format", "stream-json",
+		"--include-partial-messages",
+		"--strict-mcp-config",
 		"--mcp-config", mcpCfgPath,
 		"--allowedTools", "mcp__slaprf__*",
+		"--tools", "",
+		"--disable-slash-commands",
+		"--no-chrome",
+		"--setting-sources", "",
 		"--effort", effort,
 	}
 	if model != "" {
@@ -2031,6 +2055,7 @@ func (m *aiAssistantManager) runClaudeStream(
 	activeSessionID := prevConvID
 	gotResult := false
 	needClaudeToolBreak := false
+	streamedTextInBlock := false
 
 	sc := newLargeLineScanner(stdout)
 	for sc.Scan() {
@@ -2042,120 +2067,20 @@ func (m *aiAssistantManager) runClaudeStream(
 			nonJSONLines = append(nonJSONLines, line)
 			continue
 		}
-		var raw struct {
-			Type      string `json:"type"`
-			Subtype   string `json:"subtype"`
-			SessionID string `json:"session_id"`
-			IsError   bool   `json:"is_error"`
-			Result    string `json:"result"`
-			Message   *struct {
-				Content []struct {
-					Type      string `json:"type"`
-					ID        string `json:"id"`
-					ToolUseID string `json:"tool_use_id"`
-					Name      string `json:"name"`
-					Text      string `json:"text"`
-					Input     any    `json:"input"`
-				} `json:"content"`
-			} `json:"message"`
-		}
-		if json.Unmarshal([]byte(line), &raw) != nil {
-			nonJSONLines = append(nonJSONLines, line)
-			continue
-		}
-		if raw.SessionID != "" {
-			activeSessionID = raw.SessionID
-			m.saveConversationID(AIProviderClaude, activeSessionID)
-		}
-
-		switch raw.Type {
-		case "assistant":
-			if raw.Message == nil {
-				continue
-			}
-			for _, block := range raw.Message.Content {
-				switch block.Type {
-				case "tool_use":
-					if finalText.Len() > 0 {
-						needClaudeToolBreak = true
-					}
-					cleanName := strings.TrimPrefix(block.Name, "mcp__slaprf__")
-					if block.ID != "" {
-						toolByUseID[block.ID] = cleanName
-					}
-					emit(aiChatSSEEvent{
-						Type:     "tool_start",
-						Provider: string(AIProviderClaude),
-						Tool:     cleanName,
-						Args:     block.Input,
-					})
-				case "text":
-					if block.Text != "" {
-						if needClaudeToolBreak {
-							needClaudeToolBreak = false
-							prev := finalText.String()
-							if len(prev) > 0 && !strings.HasSuffix(prev, "\n") && !strings.HasPrefix(block.Text, "\n") {
-								finalText.WriteString("\n\n")
-								emit(aiChatSSEEvent{
-									Type:     "delta",
-									Provider: string(AIProviderClaude),
-									Text:     "\n\n",
-								})
-							}
-						}
-						finalText.WriteString(block.Text)
-						emit(aiChatSSEEvent{
-							Type:     "delta",
-							Provider: string(AIProviderClaude),
-							Text:     block.Text,
-						})
-					}
-				}
-			}
-
-		case "user":
-			if raw.Message == nil {
-				continue
-			}
-			for _, block := range raw.Message.Content {
-				if block.Type == "tool_result" {
-					cleanName := toolByUseID[block.ToolUseID]
-					if cleanName == "" {
-						cleanName = "tool"
-					}
-					emit(aiChatSSEEvent{
-						Type:     "tool_done",
-						Provider: string(AIProviderClaude),
-						Tool:     cleanName,
-					})
-				}
-			}
-
-		case "result":
+		done := m.consumeClaudeStreamLine(
+			line,
+			&activeSessionID,
+			&finalText,
+			&nonJSONLines,
+			toolByUseID,
+			&needClaudeToolBreak,
+			&streamedTextInBlock,
+			func() string { return stderrBuf.String() },
+			t0,
+			emit,
+		)
+		if done {
 			gotResult = true
-			if raw.IsError || strings.HasPrefix(raw.Subtype, "error") {
-				errMsg := strings.TrimSpace(raw.Result)
-				if errMsg == "" {
-					errMsg = strings.TrimSpace(stderrBuf.String())
-				}
-				if errMsg == "" {
-					errMsg = "Claude Code returned an error (verify `claude` is signed in with a Claude Pro/Max subscription)."
-				}
-				emit(aiChatSSEEvent{Type: "error", Provider: string(AIProviderClaude), Error: errMsg})
-				return
-			}
-			streamedText := strings.TrimSpace(finalText.String())
-			respText := strings.TrimSpace(raw.Result)
-			if len(streamedText) > len(respText) {
-				respText = streamedText
-			}
-			emit(aiChatSSEEvent{
-				Type:           "done",
-				Provider:       string(AIProviderClaude),
-				ConversationID: activeSessionID,
-				Text:           respText,
-				DurationMs:     time.Since(t0).Milliseconds(),
-			})
 		}
 	}
 
@@ -2198,29 +2123,59 @@ func (m *aiAssistantManager) runCodexStream(
 	emit func(aiChatSSEEvent),
 ) {
 	var args []string
-	if prevConvID != "" {
-		args = append(args, "exec", "resume")
-	} else {
-		args = append(args, "exec", "-C", workDir)
+	var usingWarmServer bool
+	if m.canUseRealWarmWorker(codexBin) {
+		if srv, err := m.getOrStartWarmCodexServer(codexBin, workDir, mcpURL, authHeader); err == nil && srv != nil {
+			usingWarmServer = true
+			if prevConvID != "" {
+				args = append(args, "exec", "resume")
+			} else {
+				args = append(args, "exec")
+			}
+			args = append(args,
+				"--remote", srv.wsAddr,
+				"--json",
+				"-c", fmt.Sprintf("model_reasoning_effort=%q", effort),
+			)
+			if model != "" {
+				args = append(args, "--model", model)
+			}
+			turnPrompt := prompt
+			if prevConvID == "" {
+				turnPrompt = slaprfEmbeddedAgentGuide + "\n\n" + prompt
+			}
+			if prevConvID != "" {
+				args = append(args, prevConvID, turnPrompt)
+			} else {
+				args = append(args, turnPrompt)
+			}
+		}
 	}
-	args = append(args,
-		"--json",
-		"--skip-git-repo-check",
-		"--ignore-user-config",
-		"--dangerously-bypass-approvals-and-sandbox",
-		"-c", fmt.Sprintf("mcp_servers.slaprf.url=%q", mcpURL),
-		"-c", fmt.Sprintf("model_reasoning_effort=%q", effort),
-	)
-	if authHeader != "" {
-		args = append(args, "-c", fmt.Sprintf("mcp_servers.slaprf.http_headers={Authorization=%q}", authHeader))
-	}
-	if model != "" {
-		args = append(args, "--model", model)
-	}
-	if prevConvID != "" {
-		args = append(args, prevConvID, prompt)
-	} else {
-		args = append(args, prompt)
+	if !usingWarmServer {
+		if prevConvID != "" {
+			args = append(args, "exec", "resume")
+		} else {
+			args = append(args, "exec", "-C", workDir)
+		}
+		args = append(args,
+			"--json",
+			"--skip-git-repo-check",
+			"--ignore-user-config",
+			"--dangerously-bypass-approvals-and-sandbox",
+			"-c", fmt.Sprintf("mcp_servers.slaprf.url=%q", mcpURL),
+			"-c", fmt.Sprintf("model_reasoning_effort=%q", effort),
+		)
+		if authHeader != "" {
+			args = append(args, "-c", fmt.Sprintf("mcp_servers.slaprf.http_headers={Authorization=%q}", authHeader))
+		}
+		if model != "" {
+			args = append(args, "--model", model)
+		}
+		if prevConvID != "" {
+			args = append(args, prevConvID, prompt)
+		} else {
+			args = append(args, prompt)
+		}
 	}
 
 	proc := m.cmdBuilder(ctx, codexBin, args, workDir)
@@ -2400,6 +2355,9 @@ func (m *aiAssistantManager) runCodexStream(
 		m.clearConversationID(AIProviderCodex)
 	}
 	if errDetail != "" {
+		if usingWarmServer {
+			m.closeWarmWorkerForProvider(AIProviderCodex)
+		}
 		emit(aiChatSSEEvent{Type: "error", Provider: string(AIProviderCodex), Error: errDetail})
 		return
 	}

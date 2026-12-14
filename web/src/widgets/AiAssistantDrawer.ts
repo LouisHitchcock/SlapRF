@@ -339,7 +339,7 @@ export class AiAssistantDrawer extends Component {
         level: this.svc.audioOutput.getOutputLevel(),
       };
     }
-    if (snap.busy) {
+    if (snap.busy || snap.audioOutput.synthesizing) {
       return {
         mode: "thinking",
         level: 0.45,
@@ -394,8 +394,8 @@ export class AiAssistantDrawer extends Component {
     this.el.classList.add("is-dragging");
 
     const rect = this.el.getBoundingClientRect();
-    const w = rect.width || (this.pointerTargetKind === "chat-head" ? 480 : 68);
-    const h = rect.height || (this.pointerTargetKind === "chat-head" ? 540 : 68);
+    const w = this.pointerTargetKind === "chat-head" ? rect.width || 480 : 68;
+    const h = this.pointerTargetKind === "chat-head" ? rect.height || 540 : 68;
     const vw = typeof window !== "undefined" && window.innerWidth > 0 ? window.innerWidth : 1280;
     const vh = typeof window !== "undefined" && window.innerHeight > 0 ? window.innerHeight : 800;
 
@@ -434,7 +434,7 @@ export class AiAssistantDrawer extends Component {
       this.svc.cancelActive();
       return;
     }
-    if (snap.audioOutput.speaking) {
+    if (snap.audioOutput.speaking || snap.audioOutput.synthesizing) {
       this.svc.audioOutput.stopSpeaking();
       if (snap.voiceSupported) {
         this.svc.startVoiceListening();
@@ -512,6 +512,7 @@ export class AiAssistantDrawer extends Component {
       this.el.style.right = "auto";
       this.el.style.bottom = "auto";
       this.el.style.transform = "none";
+      this.syncOrbOverlayEdgeClamps(clampedLeft, vw);
       return;
     }
 
@@ -523,6 +524,7 @@ export class AiAssistantDrawer extends Component {
       this.el.style.right = "auto";
       this.el.style.bottom = "auto";
       this.el.style.transform = "none";
+      this.syncOrbOverlayEdgeClamps(belowTheme.left, vw);
       return;
     }
 
@@ -533,6 +535,33 @@ export class AiAssistantDrawer extends Component {
     this.el.style.right = "";
     this.el.style.bottom = "";
     this.el.style.transform = "";
+    const fallbackRect = this.el.getBoundingClientRect();
+    this.syncOrbOverlayEdgeClamps(fallbackRect.width > 0 ? fallbackRect.left : 14, vw);
+  }
+
+  /**
+   * Keeps out-of-flow floating overlays (live transcript underneath, error pill above) centered on
+   * the stationary 68x68 orb while clamping them inside the viewport if the orb is near a screen edge.
+   */
+  private syncOrbOverlayEdgeClamps(orbLeft: number, vw: number): void {
+    const orbCenterX = orbLeft + 34;
+    const stripHalfW = 98; // 196px / 2
+    let stripShift = 0;
+    if (orbCenterX - stripHalfW < 8) {
+      stripShift = 8 - (orbCenterX - stripHalfW);
+    } else if (orbCenterX + stripHalfW > vw - 8) {
+      stripShift = vw - 8 - (orbCenterX + stripHalfW);
+    }
+    this.liveTranscriptWrapEl.style.setProperty("--ai-strip-shift-x", `${Math.round(stripShift)}px`);
+
+    const errHalfW = 120; // 240px max-width / 2
+    let errShift = 0;
+    if (orbCenterX - errHalfW < 8) {
+      errShift = 8 - (orbCenterX - errHalfW);
+    } else if (orbCenterX + errHalfW > vw - 8) {
+      errShift = vw - 8 - (orbCenterX + errHalfW);
+    }
+    this.errorPillEl.style.setProperty("--ai-error-shift-x", `${Math.round(errShift)}px`);
   }
 
   private handleGlobalKeyDown = (e: KeyboardEvent): void => {
@@ -659,13 +688,14 @@ export class AiAssistantDrawer extends Component {
 
     const chatMode = Boolean(snap.drawerOpen);
     const speaking = snap.audioOutput.speaking;
+    const thinking = snap.busy || snap.audioOutput.synthesizing;
 
     // Mutually exclusive: when expanded into Chat Mode, the orb goes away completely!
     this.orbViewEl.hidden = chatMode;
     this.chatWinEl.hidden = !chatMode;
     this.el.classList.toggle("is-chat-open", chatMode);
     this.el.classList.toggle("is-listening", snap.listening);
-    this.el.classList.toggle("is-busy", snap.busy);
+    this.el.classList.toggle("is-busy", thinking);
     this.el.classList.toggle("is-speaking", speaking);
 
     this.applyPosition(chatMode);
@@ -675,14 +705,14 @@ export class AiAssistantDrawer extends Component {
     }
 
     if (!chatMode) {
-      // Center microphone SVG is visible ONLY when idle; active states draw waveform / gears / voice bars inside the circle
-      const isIdle = !snap.listening && !snap.busy && !speaking;
+      // Center microphone SVG is visible ONLY when idle; active states draw waveform / spinner / voice bars inside the circle
+      const isIdle = !snap.listening && !thinking && !speaking;
       this.orbMicIconEl.hidden = !isIdle;
 
       if (snap.listening) {
         this.orbBtnEl.title = "Listening — click again to stop and send";
         this.orbBtnEl.setAttribute("aria-label", "Stop listening and send");
-      } else if (snap.busy) {
+      } else if (thinking) {
         this.orbBtnEl.title = "Working — click to cancel";
         this.orbBtnEl.setAttribute("aria-label", "Cancel active AI request");
       } else if (speaking) {

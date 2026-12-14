@@ -12,6 +12,7 @@ export interface AIAudioOutputSnapshot {
   selectedSinkId: string;
   labelsUnlocked: boolean;
   speaking: boolean;
+  synthesizing: boolean;
 }
 
 const AI_SINK_STORAGE_KEY = "slaprf.ai.audio_sink.v1";
@@ -152,6 +153,7 @@ export class AiAudioOutputService {
   private selectedSinkId = readStoredSinkId();
   private labelsUnlocked = false;
   private speaking = false;
+  private synthesizing = false;
 
   private audioEl: SetSinkIdAudioElement | null = null;
   private activeBlobUrl = "";
@@ -179,6 +181,7 @@ export class AiAudioOutputService {
       selectedSinkId: this.selectedSinkId,
       labelsUnlocked: this.labelsUnlocked,
       speaking: this.speaking,
+      synthesizing: this.synthesizing,
     };
   }
 
@@ -353,8 +356,18 @@ export class AiAudioOutputService {
       }
       this.activeBlobUrl = "";
     }
-    if (this.speaking) {
-      this.speaking = false;
+    const wasActive = this.speaking || this.synthesizing;
+    this.speaking = false;
+    this.synthesizing = false;
+    if (wasActive) {
+      this.emit();
+    }
+  }
+
+  private markSpeechPlaybackStarted(): void {
+    if (!this.speaking || this.synthesizing) {
+      this.synthesizing = false;
+      this.speaking = true;
       this.emit();
     }
   }
@@ -401,6 +414,7 @@ export class AiAudioOutputService {
 
   private enqueueSpeechSentences(sentences: string[], signal: AbortSignal): void {
     if (sentences.length === 0 || signal.aborted) return;
+    let pushed = 0;
     for (const s of sentences) {
       if (!s || this.streamSpokenCharsTotal >= 340) break;
       const budget = 360 - this.streamSpokenCharsTotal;
@@ -408,8 +422,13 @@ export class AiAudioOutputService {
       this.streamSpokenCharsTotal += clipped.length;
       // Launch TTS HTTP fetch immediately in parallel so sentence N+1 prefetches while sentence N plays!
       this.streamQueue.push(this.fetchTTSChunk(clipped, signal));
+      pushed++;
     }
-    if (!this.streamDraining) {
+    if (pushed > 0 && !this.speaking && !this.synthesizing) {
+      this.synthesizing = true;
+      this.emit();
+    }
+    if (!this.streamDraining && this.streamQueue.length > 0) {
       void this.drainSpeechStreamQueue(signal);
     }
   }
@@ -453,14 +472,13 @@ export class AiAudioOutputService {
     this.streamDraining = true;
     try {
       while (this.streamQueue.length > 0 && !signal.aborted) {
+        if (!this.speaking && !this.synthesizing) {
+          this.synthesizing = true;
+          this.emit();
+        }
         const nextPromise = this.streamQueue.shift()!;
         const chunk = await nextPromise;
         if (signal.aborted) break;
-
-        if (!this.speaking) {
-          this.speaking = true;
-          this.emit();
-        }
 
         if (chunk.buf && chunk.buf.byteLength > 0) {
           await this.playAudioBytes(chunk.buf, chunk.mimeType, signal);
@@ -472,7 +490,8 @@ export class AiAudioOutputService {
       this.streamDraining = false;
       if (!signal.aborted && this.streamQueue.length === 0 && !this.streamActive) {
         this.activeEnvelope = null;
-        if (this.speaking) {
+        if (this.speaking || this.synthesizing) {
+          this.synthesizing = false;
           this.speaking = false;
           this.emit();
         }
@@ -487,7 +506,8 @@ export class AiAudioOutputService {
     this.stopSpeaking();
     const abortCtrl = new AbortController();
     this.activeAbort = abortCtrl;
-    this.speaking = true;
+    this.synthesizing = true;
+    this.speaking = false;
     this.emit();
 
     try {
@@ -508,6 +528,7 @@ export class AiAudioOutputService {
       if (this.activeAbort === abortCtrl) {
         this.activeAbort = null;
         this.activeEnvelope = null;
+        this.synthesizing = false;
         this.speaking = false;
         this.emit();
       }
@@ -562,7 +583,10 @@ export class AiAudioOutputService {
   }
 
   private async playAudioBytes(buf: ArrayBuffer, mimeType: string, signal: AbortSignal): Promise<void> {
-    if (typeof Audio === "undefined") return;
+    if (typeof Audio === "undefined") {
+      this.markSpeechPlaybackStarted();
+      return;
+    }
     if (!this.audioEl) {
       this.audioEl = new Audio() as SetSinkIdAudioElement;
       this.audioEl.preload = "auto";
@@ -579,18 +603,34 @@ export class AiAudioOutputService {
     el.src = url;
 
     await new Promise<void>((resolve) => {
+      let settled = false;
+      let started = false;
+      const onStarted = () => {
+        if (settled || started) return;
+        started = true;
+        el.removeEventListener("playing", onStarted);
+        if (!signal.aborted) {
+          this.markSpeechPlaybackStarted();
+        }
+      };
       const finish = () => {
+        if (settled) return;
+        settled = true;
+        el.removeEventListener("playing", onStarted);
         el.removeEventListener("ended", finish);
         el.removeEventListener("error", finish);
         signal.removeEventListener("abort", finish);
         resolve();
       };
+      el.addEventListener("playing", onStarted, { once: true });
       el.addEventListener("ended", finish, { once: true });
       el.addEventListener("error", finish, { once: true });
       signal.addEventListener("abort", finish, { once: true });
       const playPromise = el.play();
-      if (playPromise && typeof playPromise.catch === "function") {
-        playPromise.catch(finish);
+      if (playPromise && typeof playPromise.then === "function") {
+        playPromise.then(onStarted, finish);
+      } else {
+        onStarted();
       }
     });
 
@@ -627,7 +667,10 @@ export class AiAudioOutputService {
     const AudioCtx =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
+    if (!AudioCtx) {
+      this.markSpeechPlaybackStarted();
+      return;
+    }
 
     if (!this.offlineCtx) {
       this.offlineCtx = new AudioCtx() as SetSinkIdAudioContext;
@@ -641,6 +684,7 @@ export class AiAudioOutputService {
     }
     const distinctVoiceUri = this.resolveDistinctOfflineVoiceUri();
     if (!signal.aborted) {
+      this.markSpeechPlaybackStarted();
       await this.offlinePiper.speak(text, distinctVoiceUri, 1.04, 0.95, this.offlineCtx);
     }
   }

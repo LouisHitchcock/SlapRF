@@ -3364,12 +3364,11 @@ html[data-theme="light"] .bar-time {
   cursor: grabbing !important;
 }
 
-/* Orb View (hidden completely when Chat Window is open) */
+/* Orb View (fixed 68x68 anchor box so showing/hiding live transcript or errors never shifts the orb!) */
 .ai-orb-view {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 5px;
+  position: relative;
+  width: 68px;
+  height: 68px;
   pointer-events: none;
 }
 .ai-orb-view[hidden] {
@@ -3469,19 +3468,24 @@ html[data-theme="light"] .ai-orb-core-btn {
   }
 }
 
-/* Fixed-Width Scrolling Live Transcription Underneath the Waveform Circle */
+/* Out-of-Flow Fixed-Width Scrolling Live Transcription Underneath the Stationary Waveform Circle */
 .ai-live-transcript-strip {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(calc(-50% + var(--ai-strip-shift-x, 0px)));
   pointer-events: none;
-  width: 172px;
-  max-width: 172px;
-  padding: 4px 9px;
+  width: 196px;
+  max-width: calc(100vw - 16px);
+  padding: 5px 11px;
   border-radius: 999px;
   border: 1px solid var(--border);
-  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.24);
   overflow: hidden;
+  z-index: 3;
 }
 .ai-live-transcript-strip[hidden] {
   display: none !important;
@@ -3490,23 +3494,30 @@ html[data-theme="light"] .ai-orb-core-btn {
   width: 100%;
   overflow: hidden;
   white-space: nowrap;
-  font-size: 11.5px;
-  line-height: 1.35;
-  color: var(--text-2);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.38;
+  color: var(--text);
 }
 
-/* Compact Error-Only Pill in Orb Mode */
+/* Compact Out-of-Flow Error-Only Pill Above the Stationary Orb */
 .ai-error-pill {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(calc(-50% + var(--ai-error-shift-x, 0px)));
   pointer-events: auto;
   display: inline-flex;
   align-items: center;
   gap: 7px;
+  width: max-content;
   max-width: 240px;
   padding: 6px 10px;
   border-radius: 10px;
   border: 1px solid color-mix(in srgb, var(--bad) 45%, var(--border));
   background: color-mix(in srgb, var(--surface) 94%, transparent);
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28);
+  z-index: 3;
 }
 .ai-error-pill[hidden] {
   display: none !important;
@@ -3808,8 +3819,9 @@ html[data-theme="light"] .ai-msg-card {
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
-  font-size: 12px;
-  color: var(--text-2);
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--text);
 }
 
 /* Chat Window Footer Composer */

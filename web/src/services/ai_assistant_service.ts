@@ -630,11 +630,12 @@ export class AiAssistantService {
         `${accumulatedFinal} ${sessionFinal}`.replace(/\s+/g, " ").trim() || latestCombined
       ).trim();
       this.interimTranscript = "";
-      this.emit();
       if (!submitted && wasActive && textToSend) {
         submitted = true;
         void this.sendPrompt(textToSend, { viaVoice: true });
+        return;
       }
+      this.emit();
     };
 
     this.recognition = rec;
@@ -941,6 +942,9 @@ export class AiAssistantService {
         assistantMsg.streaming = false;
         for (const t of assistantMsg.tools) {
           t.done = true;
+        }
+        if (streamTTS && !assistantMsg.error && assistantMsg.text.trim()) {
+          this.audioOutput.finishSpeechStream(assistantMsg.text);
         }
         this.emit();
         break;

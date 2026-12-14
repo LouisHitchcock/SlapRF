@@ -1506,4 +1506,152 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       location.hash = prevHash;
     }
   });
+
+  it("keeps the orb in thinking state across the LLM->TTS synthesis gap until audio playback begins", async () => {
+    const prevSaved = window.localStorage.getItem("slaprf.backend.url");
+    let resolveTTSFetch: ((res: Response) => void) | null = null;
+    let triggerAudioEnded: (() => void) | null = null;
+
+    const origPlay = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function (this: HTMLMediaElement) {
+      const audioEl = this;
+      triggerAudioEnded = () => {
+        audioEl.dispatchEvent(new Event("ended"));
+      };
+      audioEl.dispatchEvent(new Event("playing"));
+      return Promise.resolve();
+    };
+
+    const fetchSpy = spyOn(window, "fetch");
+    fetchSpy.mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method || "GET").toUpperCase();
+
+      if (url.endsWith("/v1/capabilities")) {
+        return new Response(JSON.stringify({ portable: true, usbSerial: true, version: "test" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/v1/ai/status")) {
+        return new Response(
+          JSON.stringify({
+            supported: true,
+            available: true,
+            config: { enabled: true, provider: "antigravity", effort: "low", speakReplies: true },
+            providers: [
+              {
+                id: "antigravity",
+                name: "Antigravity",
+                binaryName: "agy",
+                installed: true,
+                loggedIn: true,
+                detail: "Ready",
+              },
+            ],
+            busy: false,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.endsWith("/v1/ai/chat") && method === "POST") {
+        const sse = [
+          `data: ${JSON.stringify({ type: "start", provider: "antigravity", conversationId: "conv-gap" })}`,
+          `data: ${JSON.stringify({ type: "delta", text: "Switched to the Track tab." })}`,
+          `data: ${JSON.stringify({ type: "done", text: "Switched to the Track tab.", durationMs: 420 })}`,
+          "",
+        ].join("\n");
+        return new Response(sse, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+      }
+      if (url.endsWith("/v1/ai/tts") && method === "POST") {
+        return await new Promise<Response>((resolve) => {
+          resolveTTSFetch = resolve;
+        });
+      }
+      return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+    }) as typeof window.fetch);
+
+    try {
+      window.localStorage.removeItem("slaprf.backend.url");
+      await probeCapabilities();
+
+      const audioOut = new AiAudioOutputService();
+      const aiSvc = new AiAssistantService(audioOut);
+      await aiSvc.refreshNow(true);
+
+      const host = mountHtml(`<div data-drawer></div>`);
+      const drawerEl = host.querySelector<HTMLElement>("[data-drawer]")!;
+      const drawer = new AiAssistantDrawer(drawerEl, aiSvc);
+      const micIcon = drawerEl.querySelector<HTMLElement>("[data-ai-mic-icon]")!;
+
+      // Send voice prompt: `/v1/ai/chat` completes immediately, while `/v1/ai/tts` is still synthesizing!
+      await aiSvc.sendPrompt("Go to track", { viaVoice: true });
+
+      // Crucial regression check: chat stream is done (`busy === false`), TTS is still synthesizing (`synthesizing === true`),
+      // so the orb MUST stay in thinking state (`is-busy`, mic icon hidden) and NOT drop back to idle!
+      expect(aiSvc.snapshot.busy).toBe(false);
+      expect(aiSvc.snapshot.audioOutput.synthesizing).toBe(true);
+      expect(aiSvc.snapshot.audioOutput.speaking).toBe(false);
+      expect(drawerEl.classList.contains("is-busy")).toBe(true);
+      expect(drawerEl.classList.contains("is-speaking")).toBe(false);
+      expect(micIcon.hidden).toBe(true);
+
+      // Now finish TTS synthesis with a valid PCM WAV header -> playback starts -> transitions directly from thinking to speaking!
+      const pcmSamples = 1600;
+      const wavBuf = new ArrayBuffer(44 + pcmSamples * 2);
+      const dv = new DataView(wavBuf);
+      const writeAscii = (off: number, s: string) => {
+        for (let i = 0; i < s.length; i++) dv.setUint8(off + i, s.charCodeAt(i));
+      };
+      writeAscii(0, "RIFF");
+      dv.setUint32(4, 36 + pcmSamples * 2, true);
+      writeAscii(8, "WAVEfmt ");
+      dv.setUint32(16, 16, true);
+      dv.setUint16(20, 1, true);
+      dv.setUint16(22, 1, true);
+      dv.setUint32(24, 8000, true);
+      dv.setUint32(28, 16000, true);
+      dv.setUint16(32, 2, true);
+      dv.setUint16(34, 16, true);
+      writeAscii(36, "data");
+      dv.setUint32(40, pcmSamples * 2, true);
+
+      expect(resolveTTSFetch !== null).toBe(true);
+      resolveTTSFetch!(
+        new Response(new Uint8Array(wavBuf), {
+          status: 200,
+          headers: { "Content-Type": "audio/wav" },
+        })
+      );
+      await new Promise<void>((r) => window.setTimeout(r, 25));
+
+      expect(aiSvc.snapshot.audioOutput.synthesizing).toBe(false);
+      expect(aiSvc.snapshot.audioOutput.speaking).toBe(true);
+      expect(drawerEl.classList.contains("is-busy")).toBe(false);
+      expect(drawerEl.classList.contains("is-speaking")).toBe(true);
+      expect(micIcon.hidden).toBe(true);
+
+      // Finish audio playback -> cleanly returns to idle mic icon
+      expect(triggerAudioEnded !== null).toBe(true);
+      triggerAudioEnded!();
+      await new Promise<void>((r) => window.setTimeout(r, 15));
+
+      expect(aiSvc.snapshot.audioOutput.speaking).toBe(false);
+      expect(aiSvc.snapshot.audioOutput.synthesizing).toBe(false);
+      expect(drawerEl.classList.contains("is-speaking")).toBe(false);
+      expect(drawerEl.classList.contains("is-busy")).toBe(false);
+      expect(micIcon.hidden).toBe(false);
+
+      drawer.destroy();
+    } finally {
+      HTMLMediaElement.prototype.play = origPlay;
+      fetchSpy.restore();
+      if (prevSaved === null) {
+        window.localStorage.removeItem("slaprf.backend.url");
+      } else {
+        window.localStorage.setItem("slaprf.backend.url", prevSaved);
+      }
+      await probeCapabilities();
+    }
+  });
 });

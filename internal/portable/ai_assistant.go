@@ -61,6 +61,7 @@ type AIProviderID string
 const (
 	AIProviderAntigravity AIProviderID = "antigravity"
 	AIProviderClaude      AIProviderID = "claude"
+	AIProviderCodex       AIProviderID = "codex"
 )
 
 // AIModelOption describes a selectable LLM model for a detected provider.
@@ -407,6 +408,71 @@ func lookupClaudeBinary() string {
 	return lookupClaudeDesktopBundledBinary()
 }
 
+func codexDesktopCandidates() []string {
+	home, _ := os.UserHomeDir()
+	var cands []string
+	switch runtime.GOOS {
+	case "darwin":
+		cands = append(cands,
+			"/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+			"/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
+			"/Applications/Codex.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+			"/Applications/Codex.app/Contents/Resources/codex",
+			"/Applications/Codex.app/Contents/MacOS/codex",
+		)
+		if home != "" {
+			cands = append(cands,
+				filepath.Join(home, "Applications", "ChatGPT.app", "Contents", "Resources", "codex-cli", "CodexCLI.app", "Contents", "MacOS", "codex"),
+				filepath.Join(home, "Applications", "Codex.app", "Contents", "Resources", "codex"),
+			)
+		}
+	case "windows":
+		if localApp := os.Getenv("LOCALAPPDATA"); localApp != "" {
+			cands = append(cands,
+				filepath.Join(localApp, "Programs", "Codex", "resources", "codex-cli", "codex.exe"),
+				filepath.Join(localApp, "Programs", "ChatGPT", "resources", "codex-cli", "codex.exe"),
+				filepath.Join(localApp, "Programs", "Codex", "codex.exe"),
+				filepath.Join(localApp, "Codex", "codex.exe"),
+			)
+		}
+		if appData := os.Getenv("APPDATA"); appData != "" {
+			cands = append(cands, filepath.Join(appData, "npm", "codex.cmd"))
+		}
+	default:
+		if home != "" {
+			cands = append(cands,
+				filepath.Join(home, ".codex", "bin", "codex"),
+				"/opt/Codex/resources/codex-cli/codex",
+			)
+		}
+	}
+	return cands
+}
+
+func lookupCodexBinary(extraCandidates ...string) string {
+	if len(extraCandidates) > 0 {
+		for _, cand := range extraCandidates {
+			if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+				if runtime.GOOS == "windows" || st.Mode()&0o111 != 0 {
+					return cand
+				}
+			}
+		}
+		return ""
+	}
+	if p := lookupCLIBinary("codex"); p != "" {
+		return p
+	}
+	for _, cand := range codexDesktopCandidates() {
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+			if runtime.GOOS == "windows" || st.Mode()&0o111 != 0 {
+				return cand
+			}
+		}
+	}
+	return ""
+}
+
 func probeCLIVersion(binPath string) string {
 	if binPath == "" {
 		return ""
@@ -473,6 +539,96 @@ func probeClaudeLogin(binPath string) (bool, string) {
 		return parsed.LoggedIn, strings.TrimSpace(parsed.Email)
 	}
 	return false, ""
+}
+
+func probeCodexLogin(binPath string) (bool, string) {
+	if binPath == "" {
+		return false, ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binPath, "login", "status")
+	configureAIBackgroundCmd(cmd)
+	out, err := cmd.CombinedOutput()
+	if err != nil && len(out) == 0 {
+		return false, ""
+	}
+	line := strings.TrimSpace(strings.Split(string(out), "\n")[0])
+	lower := strings.ToLower(line)
+	if strings.Contains(lower, "not logged in") || strings.Contains(lower, "logged out") || !strings.Contains(lower, "logged in") {
+		return false, ""
+	}
+	if strings.HasPrefix(lower, "logged in using ") {
+		return true, strings.TrimSpace(line[len("logged in using "):])
+	}
+	return true, "ChatGPT"
+}
+
+func defaultCodexModels() []AIModelOption {
+	return []AIModelOption{
+		{ID: "", Label: "Automatic (Default)", Description: "Uses the default OpenAI model configured in Codex."},
+	}
+}
+
+func probeCodexModels(cachePath ...string) []AIModelOption {
+	base := defaultCodexModels()
+	p := ""
+	if len(cachePath) > 0 && cachePath[0] != "" {
+		p = cachePath[0]
+	} else if codexHome := os.Getenv("CODEX_HOME"); codexHome != "" {
+		p = filepath.Join(codexHome, "models_cache.json")
+	} else if home, err := os.UserHomeDir(); err == nil && home != "" {
+		p = filepath.Join(home, ".codex", "models_cache.json")
+	}
+	if p == "" {
+		return base
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil || len(raw) == 0 {
+		return base
+	}
+	var parsed struct {
+		Models []struct {
+			Slug        string `json:"slug"`
+			ID          string `json:"id"`
+			DisplayName string `json:"display_name"`
+			Name        string `json:"name"`
+			Description string `json:"description"`
+			Visibility  string `json:"visibility"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return base
+	}
+	seen := map[string]bool{"": true}
+	out := make([]AIModelOption, 0, len(base)+len(parsed.Models))
+	out = append(out, base...)
+	for _, m := range parsed.Models {
+		if strings.EqualFold(m.Visibility, "hide") {
+			continue
+		}
+		id := strings.TrimSpace(m.Slug)
+		if id == "" {
+			id = strings.TrimSpace(m.ID)
+		}
+		if id == "" || seen[id] {
+			continue
+		}
+		label := strings.TrimSpace(m.DisplayName)
+		if label == "" {
+			label = strings.TrimSpace(m.Name)
+		}
+		if label == "" {
+			label = id
+		}
+		seen[id] = true
+		out = append(out, AIModelOption{
+			ID:          id,
+			Label:       label,
+			Description: strings.TrimSpace(m.Description),
+		})
+	}
+	return out
 }
 
 func defaultGeminiModels() []AIModelOption {
@@ -661,7 +817,35 @@ func discoverHostAIProviders() []AIProviderInfo {
 		claudeInfo.Detail = fmt.Sprintf("Signed in as %s.", claudeAccount)
 	}
 
-	return []AIProviderInfo{agyInfo, claudeInfo}
+	codexPath := lookupCodexBinary()
+	codexVer := probeCLIVersion(codexPath)
+	codexLoggedIn, codexAccount := probeCodexLogin(codexPath)
+	codexModels := defaultCodexModels()
+	if codexPath != "" {
+		codexModels = probeCodexModels()
+	}
+	codexInfo := AIProviderInfo{
+		ID:         AIProviderCodex,
+		Name:       "Codex",
+		BinaryName: "codex",
+		Installed:  codexPath != "",
+		LoggedIn:   codexLoggedIn,
+		Account:    codexAccount,
+		BinaryPath: codexPath,
+		Version:    codexVer,
+		Detail:     "Signed in via local OpenAI Codex CLI.",
+		Models:     codexModels,
+		Efforts:    []string{"low", "medium", "high", "xhigh", "max"},
+	}
+	if codexPath == "" {
+		codexInfo.Detail = "OpenAI Codex / ChatGPT Desktop is not installed."
+	} else if !codexLoggedIn {
+		codexInfo.Detail = "Detected on this machine — sign in once to link Codex."
+	} else if codexAccount != "" {
+		codexInfo.Detail = fmt.Sprintf("Signed in via %s.", codexAccount)
+	}
+
+	return []AIProviderInfo{agyInfo, claudeInfo, codexInfo}
 }
 
 func (m *aiAssistantManager) defaultProviderLocked() AIProviderID {
@@ -700,6 +884,8 @@ func normalizeAIProvider(raw AIProviderID) AIProviderID {
 	switch strings.ToLower(strings.TrimSpace(string(raw))) {
 	case "claude", "claude-code", "claude_code":
 		return AIProviderClaude
+	case "codex", "codex-cli", "chatgpt", "openai":
+		return AIProviderCodex
 	default:
 		return AIProviderAntigravity
 	}
@@ -714,7 +900,7 @@ func normalizeAIEffortForProvider(provider AIProviderID, raw string) string {
 	case "xhigh":
 		return "xhigh"
 	case "max":
-		if provider == AIProviderClaude {
+		if provider == AIProviderClaude || provider == AIProviderCodex {
 			return "max"
 		}
 		return "xhigh"
@@ -731,7 +917,7 @@ func ensureProviderSettingsMap(cfg *AIAssistantConfig) {
 	if cfg.ProviderSettings == nil {
 		cfg.ProviderSettings = make(map[AIProviderID]AIProviderSettings)
 	}
-	for _, pid := range []AIProviderID{AIProviderAntigravity, AIProviderClaude} {
+	for _, pid := range []AIProviderID{AIProviderAntigravity, AIProviderClaude, AIProviderCodex} {
 		ps, ok := cfg.ProviderSettings[pid]
 		if !ok {
 			if pid == cfg.Provider && (cfg.Model != "" || cfg.Effort != "") {
@@ -840,11 +1026,15 @@ func (m *aiAssistantManager) snapshot(refreshBinaries bool) AIAssistantStatus {
 	for i, p := range m.providers {
 		cp := p
 		if len(cp.Models) == 0 {
-			if cp.ID == AIProviderClaude {
+			switch cp.ID {
+			case AIProviderClaude:
 				cp.Models = defaultClaudeModels()
 				cp.Efforts = []string{"low", "medium", "high", "xhigh", "max"}
 				cp.FallbackModels = defaultClaudeFallbackModels()
-			} else {
+			case AIProviderCodex:
+				cp.Models = defaultCodexModels()
+				cp.Efforts = []string{"low", "medium", "high", "xhigh", "max"}
+			default:
 				cp.Models = defaultGeminiModels()
 				cp.Efforts = []string{"low", "medium", "high", "xhigh"}
 			}
@@ -1285,6 +1475,8 @@ func (s *Server) handleAIChatStream(w http.ResponseWriter, r *http.Request) {
 		s.aiMgr.runAntigravityStream(runCtx, provInfo.BinaryPath, workDir, mcpURL, authHeader, effort, model, prevConvID, effectivePrompt, t0, emitSSE)
 	case AIProviderClaude:
 		s.aiMgr.runClaudeStream(runCtx, provInfo.BinaryPath, workDir, mcpURL, authHeader, effort, model, fallbackModel, prevConvID, effectivePrompt, t0, emitSSE)
+	case AIProviderCodex:
+		s.aiMgr.runCodexStream(runCtx, provInfo.BinaryPath, workDir, mcpURL, authHeader, effort, model, prevConvID, effectivePrompt, t0, emitSSE)
 	}
 }
 
@@ -1810,6 +2002,227 @@ func (m *aiAssistantManager) runClaudeStream(
 		Type:           "done",
 		Provider:       string(AIProviderClaude),
 		ConversationID: activeSessionID,
+		Text:           strings.TrimSpace(finalText.String()),
+		DurationMs:     time.Since(t0).Milliseconds(),
+	})
+}
+
+func (m *aiAssistantManager) runCodexStream(
+	ctx context.Context,
+	codexBin, workDir, mcpURL, authHeader, effort, model, prevConvID, prompt string,
+	t0 time.Time,
+	emit func(aiChatSSEEvent),
+) {
+	var args []string
+	if prevConvID != "" {
+		args = append(args, "exec", "resume")
+	} else {
+		args = append(args, "exec", "-C", workDir)
+	}
+	args = append(args,
+		"--json",
+		"--skip-git-repo-check",
+		"--ignore-user-config",
+		"--dangerously-bypass-approvals-and-sandbox",
+		"-c", fmt.Sprintf("mcp_servers.slaprf.url=%q", mcpURL),
+		"-c", fmt.Sprintf("model_reasoning_effort=%q", effort),
+	)
+	if authHeader != "" {
+		args = append(args, "-c", fmt.Sprintf("mcp_servers.slaprf.http_headers={Authorization=%q}", authHeader))
+	}
+	if model != "" {
+		args = append(args, "--model", model)
+	}
+	if prevConvID != "" {
+		args = append(args, prevConvID, prompt)
+	} else {
+		args = append(args, prompt)
+	}
+
+	proc := m.cmdBuilder(ctx, codexBin, args, workDir)
+	stdout, err := proc.StdoutPipe()
+	if err != nil {
+		emit(aiChatSSEEvent{Type: "error", Provider: string(AIProviderCodex), Error: err.Error()})
+		return
+	}
+	stderr, err := proc.StderrPipe()
+	if err != nil {
+		emit(aiChatSSEEvent{Type: "error", Provider: string(AIProviderCodex), Error: err.Error()})
+		return
+	}
+	if err := proc.Start(); err != nil {
+		emit(aiChatSSEEvent{Type: "error", Provider: string(AIProviderCodex), Error: err.Error()})
+		return
+	}
+
+	var stderrBuf bytes.Buffer
+	var stderrWG sync.WaitGroup
+	stderrWG.Add(1)
+	go func() {
+		defer stderrWG.Done()
+		_, _ = io.Copy(&stderrBuf, io.LimitReader(stderr, 64<<10))
+	}()
+
+	emit(aiChatSSEEvent{Type: "start", Provider: string(AIProviderCodex), ConversationID: prevConvID})
+
+	var finalText strings.Builder
+	var nonJSONLines []string
+	activeThreadID := prevConvID
+	gotTurnCompleted := false
+	sawError := false
+	needCodexToolBreak := false
+
+	sc := newLargeLineScanner(stdout)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		if !strings.HasPrefix(line, "{") {
+			if !strings.HasPrefix(line, "Reading additional input from stdin") {
+				nonJSONLines = append(nonJSONLines, line)
+			}
+			continue
+		}
+		var raw struct {
+			Type     string `json:"type"`
+			ThreadID string `json:"thread_id"`
+			Message  string `json:"message"`
+			Error    *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+			Item *struct {
+				ID        string `json:"id"`
+				Type      string `json:"type"`
+				Server    string `json:"server"`
+				Tool      string `json:"tool"`
+				Arguments any    `json:"arguments"`
+				Text      string `json:"text"`
+				Status    string `json:"status"`
+			} `json:"item"`
+		}
+		if json.Unmarshal([]byte(line), &raw) != nil {
+			nonJSONLines = append(nonJSONLines, line)
+			continue
+		}
+		if raw.ThreadID != "" {
+			activeThreadID = raw.ThreadID
+			m.saveConversationID(AIProviderCodex, activeThreadID)
+		}
+
+		switch raw.Type {
+		case "item.started":
+			if raw.Item == nil {
+				continue
+			}
+			if raw.Item.Type == "mcp_tool_call" {
+				if finalText.Len() > 0 {
+					needCodexToolBreak = true
+				}
+				toolName := strings.TrimPrefix(raw.Item.Tool, "mcp__slaprf__")
+				if toolName == "" {
+					toolName = "tool"
+				}
+				emit(aiChatSSEEvent{
+					Type:     "tool_start",
+					Provider: string(AIProviderCodex),
+					Tool:     toolName,
+					Args:     raw.Item.Arguments,
+				})
+			}
+
+		case "item.completed":
+			if raw.Item == nil {
+				continue
+			}
+			switch raw.Item.Type {
+			case "mcp_tool_call":
+				toolName := strings.TrimPrefix(raw.Item.Tool, "mcp__slaprf__")
+				if toolName == "" {
+					toolName = "tool"
+				}
+				emit(aiChatSSEEvent{
+					Type:     "tool_done",
+					Provider: string(AIProviderCodex),
+					Tool:     toolName,
+				})
+			case "agent_message":
+				chunk := strings.TrimSpace(raw.Item.Text)
+				if chunk != "" {
+					if needCodexToolBreak || finalText.Len() > 0 {
+						needCodexToolBreak = false
+						prev := finalText.String()
+						if len(prev) > 0 && !strings.HasSuffix(prev, "\n") {
+							finalText.WriteString("\n\n")
+							emit(aiChatSSEEvent{
+								Type:     "delta",
+								Provider: string(AIProviderCodex),
+								Text:     "\n\n",
+							})
+						}
+					}
+					finalText.WriteString(chunk)
+					emit(aiChatSSEEvent{
+						Type:     "delta",
+						Provider: string(AIProviderCodex),
+						Text:     chunk,
+					})
+				}
+			}
+
+		case "turn.completed":
+			gotTurnCompleted = true
+			emit(aiChatSSEEvent{
+				Type:           "done",
+				Provider:       string(AIProviderCodex),
+				ConversationID: activeThreadID,
+				Text:           strings.TrimSpace(finalText.String()),
+				DurationMs:     time.Since(t0).Milliseconds(),
+			})
+
+		case "turn.failed", "error":
+			sawError = true
+			errMsg := strings.TrimSpace(raw.Message)
+			if errMsg == "" && raw.Error != nil {
+				errMsg = strings.TrimSpace(raw.Error.Message)
+			}
+			if errMsg == "" {
+				errMsg = strings.TrimSpace(stderrBuf.String())
+			}
+			if errMsg == "" {
+				errMsg = "Codex returned an error (verify `codex` is signed in with a ChatGPT subscription)."
+			}
+			emit(aiChatSSEEvent{Type: "error", Provider: string(AIProviderCodex), Error: errMsg})
+		}
+	}
+
+	stderrWG.Wait()
+	waitErr := proc.Wait()
+	if gotTurnCompleted || sawError {
+		return
+	}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		emit(aiChatSSEEvent{Type: "error", Provider: string(AIProviderCodex), Error: "Cancelled."})
+		return
+	}
+	errDetail := strings.TrimSpace(stderrBuf.String())
+	if errDetail == "" && len(nonJSONLines) > 0 {
+		errDetail = strings.Join(nonJSONLines, " ")
+	}
+	if errDetail == "" && waitErr != nil {
+		errDetail = waitErr.Error()
+	}
+	if prevConvID != "" && errDetail != "" {
+		m.clearConversationID(AIProviderCodex)
+	}
+	if errDetail != "" {
+		emit(aiChatSSEEvent{Type: "error", Provider: string(AIProviderCodex), Error: errDetail})
+		return
+	}
+	emit(aiChatSSEEvent{
+		Type:           "done",
+		Provider:       string(AIProviderCodex),
+		ConversationID: activeThreadID,
 		Text:           strings.TrimSpace(finalText.String()),
 		DurationMs:     time.Since(t0).Milliseconds(),
 	})

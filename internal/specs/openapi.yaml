@@ -9639,13 +9639,13 @@ paths:
   /v1/ai/status:
     get:
       tags: [AI & MCP]
-      summary: Get In-App AI Assistant support, active configuration, and detected local CLI providers (`agy`, `claude`)
+      summary: Get In-App AI Assistant support, active configuration, and detected local CLI providers (`agy`, `claude`, `codex`)
       operationId: getAiAssistantStatus
       parameters:
         - name: refresh
           in: query
           required: false
-          description: Pass `1` to re-scan the host `PATH` for `agy` and `claude` binaries.
+          description: Pass `1` to re-scan the host for `agy`, `claude`, and `codex` binaries.
           schema:
             type: string
             enum: ["0", "1"]
@@ -9674,7 +9674,7 @@ paths:
                   type: boolean
                 provider:
                   type: string
-                  enum: [antigravity, claude]
+                  enum: [antigravity, claude, codex]
                 model:
                   type: string
                 effort:
@@ -9710,7 +9710,7 @@ paths:
   /v1/ai/providers/{provider}:login:
     post:
       tags: [AI & MCP]
-      summary: Launch interactive browser OAuth sign-in for an installed local AI provider (`agy` or `claude`)
+      summary: Launch interactive browser OAuth sign-in for an installed local AI provider (`agy`, `claude`, or `codex`)
       operationId: loginAiAssistantProvider
       parameters:
         - name: provider
@@ -9718,7 +9718,7 @@ paths:
           required: true
           schema:
             type: string
-            enum: [antigravity, claude]
+            enum: [antigravity, claude, codex]
       responses:
         "200":
           description: Interactive sign-in launched or already signed in
@@ -9743,7 +9743,7 @@ paths:
   /v1/ai/chat:
     post:
       tags: [AI & MCP]
-      summary: Execute a natural-language SlapRF command via `agy` or `claude` and stream tool calls and reply deltas as SSE
+      summary: Execute a natural-language SlapRF command via `agy`, `claude`, or `codex` and stream tool calls and reply deltas as SSE
       operationId: postAiAssistantChat
       requestBody:
         required: true
@@ -9757,7 +9757,7 @@ paths:
                   type: string
                 provider:
                   type: string
-                  enum: [antigravity, claude]
+                  enum: [antigravity, claude, codex]
                 resetConversation:
                   type: boolean
       responses:

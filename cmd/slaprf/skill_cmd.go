@@ -27,7 +27,7 @@ func runSkillSubcommand(args []string, stdout, stderr io.Writer) int {
 	case "install":
 		fs := flag.NewFlagSet("slaprf skill install", flag.ContinueOnError)
 		fs.SetOutput(stderr)
-		targetFlag := fs.String("target", "all", "Target agent skill directory: all, antigravity, claude, or custom (with -dir)")
+		targetFlag := fs.String("target", "all", "Target agent skill directory: all, antigravity, claude, codex, or custom (with -dir)")
 		dirFlag := fs.String("dir", "", "Optional explicit skill folder path where SKILL.md will be written")
 		if err := fs.Parse(rest); err != nil {
 			return 2
@@ -47,13 +47,16 @@ func runSkillSubcommand(args []string, stdout, stderr io.Writer) int {
 				targets = append(targets,
 					filepath.Join(home, ".gemini", "antigravity", "skills", "slaprf"),
 					filepath.Join(home, ".claude", "skills", "slaprf"),
+					filepath.Join(home, ".codex", "skills", "slaprf"),
 				)
 			case "antigravity", "agy":
 				targets = append(targets, filepath.Join(home, ".gemini", "antigravity", "skills", "slaprf"))
 			case "claude", "claude-code":
 				targets = append(targets, filepath.Join(home, ".claude", "skills", "slaprf"))
+			case "codex", "openai", "chatgpt":
+				targets = append(targets, filepath.Join(home, ".codex", "skills", "slaprf"))
 			default:
-				fmt.Fprintf(stderr, "slaprf skill install: unknown -target %q (use all, antigravity, claude, or -dir <path>)\n", *targetFlag)
+				fmt.Fprintf(stderr, "slaprf skill install: unknown -target %q (use all, antigravity, claude, codex, or -dir <path>)\n", *targetFlag)
 				return 2
 			}
 		}

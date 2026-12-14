@@ -750,7 +750,7 @@ export class AiAssistantDrawer extends Component {
     if (provBtn) {
       e.preventDefault();
       const next = provBtn.dataset.aiProvider as AIProviderID;
-      if (next === "antigravity" || next === "claude") {
+      if (next === "antigravity" || next === "claude" || next === "codex") {
         void this.svc.updateConfig({ provider: next });
       }
     }
@@ -947,7 +947,8 @@ export class AiAssistantDrawer extends Component {
     this.providersEl.innerHTML = loggedInProviders
       .map((p) => {
         const isActive = snap.config.provider === p.id;
-        const shortName = p.id === "antigravity" ? "Gemini" : "Claude";
+        const shortName =
+          p.id === "antigravity" ? "Gemini" : p.id === "codex" ? "Codex" : "Claude";
         return `
           <button
             type="button"

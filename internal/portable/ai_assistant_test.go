@@ -432,3 +432,135 @@ func TestPerProviderModelEffortSettingsAndClaudeDesktopDiscovery(t *testing.T) {
 		t.Fatalf("expected claude-opus-5-5 + max + fallback sonnet in claude args, got %q", claudeJoined)
 	}
 }
+
+func TestCodexModelsCacheAndExecJSONStreaming(t *testing.T) {
+	// 1. Verify probeCodexModels filters out `visibility: "hide"` entries and keeps visible slugs
+	cacheFile := filepath.Join(t.TempDir(), "models_cache.json")
+	if err := os.WriteFile(cacheFile, []byte(`{
+		"models": [
+			{"slug": "gpt-reserve", "display_name": "GPT-Reserve", "visibility": "hide"},
+			{"slug": "gpt-6-luna", "display_name": "GPT-6-Luna", "visibility": "list"},
+			{"slug": "gpt-5.6-luna", "display_name": "GPT-5.6-Luna", "visibility": "list"}
+		]
+	}`), 0o600); err != nil {
+		t.Fatalf("write models_cache.json: %v", err)
+	}
+	models := probeCodexModels(cacheFile)
+	if len(models) != 3 || models[1].ID != "gpt-6-luna" || models[2].ID != "gpt-5.6-luna" {
+		t.Fatalf("unexpected codex models from cache: %+v", models)
+	}
+
+	// 2. Verify Codex `exec --json` Turn 1 + `exec resume <THREAD_ID> --json` Turn 2 streaming
+	dbPath := filepath.Join(t.TempDir(), "ai-codex-test.db")
+	srv := NewServer(Config{
+		DBPath:   dbPath,
+		StaticFS: fstest.MapFS{"index.html": {Data: []byte("<html></html>")}},
+	})
+	defer srv.Close()
+
+	var mu sync.Mutex
+	var calls [][]string
+	srv.aiMgr.mu.Lock()
+	srv.aiMgr.providers = []AIProviderInfo{
+		{
+			ID:         AIProviderCodex,
+			Name:       "Codex",
+			BinaryName: "codex",
+			Installed:  true,
+			LoggedIn:   true,
+			Account:    "ChatGPT",
+			BinaryPath: "/mock/bin/mock-codex",
+			Models:     models,
+			Efforts:    []string{"low", "medium", "high", "xhigh", "max"},
+		},
+	}
+	srv.aiMgr.cfg.Enabled = true
+	srv.aiMgr.cfg.Provider = AIProviderCodex
+	ensureProviderSettingsMap(&srv.aiMgr.cfg)
+	srv.aiMgr.cfg.ProviderSettings[AIProviderCodex] = AIProviderSettings{
+		Model:  "gpt-6-luna",
+		Effort: "medium",
+	}
+	srv.aiMgr.cmdBuilder = func(_ context.Context, binary string, args []string, _ string) aiExecProcess {
+		mu.Lock()
+		calls = append(calls, append([]string{binary}, args...))
+		turn := len(calls)
+		mu.Unlock()
+		if turn == 1 {
+			return &fakeAIProcess{
+				stdoutLines: []string{
+					`Reading additional input from stdin...`,
+					`{"type":"thread.started","thread_id":"01a27400-1881-7303-99c7-37dd43c68f83"}`,
+					`{"type":"turn.started"}`,
+					`{"type":"item.started","item":{"id":"item_0","type":"mcp_tool_call","server":"slaprf","tool":"system_get_overview","arguments":{},"status":"in_progress"}}`,
+					`{"type":"item.completed","item":{"id":"item_0","type":"mcp_tool_call","server":"slaprf","tool":"system_get_overview","status":"completed"}}`,
+					`{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"2 timers are online."}}`,
+					`{"type":"turn.completed"}`,
+				},
+			}
+		}
+		return &fakeAIProcess{
+			stdoutLines: []string{
+				`{"type":"thread.started","thread_id":"01a27400-1881-7303-99c7-37dd43c68f83"}`,
+				`{"type":"turn.started"}`,
+				`{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"Operating mode is practice."}}`,
+				`{"type":"turn.completed"}`,
+			},
+		}
+	}
+	srv.aiMgr.mu.Unlock()
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Turn 1: `codex exec --json ... --model gpt-6-luna`
+	r1, err := http.Post(ts.URL+"/v1/ai/chat", "application/json", bytes.NewBufferString(`{"prompt":"How many timers are online?"}`))
+	if err != nil {
+		t.Fatalf("POST /v1/ai/chat codex turn 1: %v", err)
+	}
+	evs1 := collectSSEEvents(t, r1.Body)
+	_ = r1.Body.Close()
+
+	var sawToolStart, sawToolDone, sawDone bool
+	for _, ev := range evs1 {
+		switch ev.Type {
+		case "tool_start":
+			if ev.Tool == "system_get_overview" && ev.Provider == "codex" {
+				sawToolStart = true
+			}
+		case "tool_done":
+			if ev.Tool == "system_get_overview" && ev.Provider == "codex" {
+				sawToolDone = true
+			}
+		case "done":
+			if ev.ConversationID == "01a27400-1881-7303-99c7-37dd43c68f83" && ev.Text == "2 timers are online." {
+				sawDone = true
+			}
+		}
+	}
+	if !sawToolStart || !sawToolDone || !sawDone {
+		t.Fatalf("missing expected Codex SSE events: %+v", evs1)
+	}
+
+	// Turn 2: verifies `codex exec resume ... 01a27400-1881-7303-99c7-37dd43c68f83`
+	r2, err := http.Post(ts.URL+"/v1/ai/chat", "application/json", bytes.NewBufferString(`{"prompt":"What mode is active?"}`))
+	if err != nil {
+		t.Fatalf("POST /v1/ai/chat codex turn 2: %v", err)
+	}
+	_ = collectSSEEvents(t, r2.Body)
+	_ = r2.Body.Close()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(calls) != 2 {
+		t.Fatalf("expected 2 codex invocations, got %d", len(calls))
+	}
+	turn1Joined := strings.Join(calls[0], " ")
+	if !strings.Contains(turn1Joined, "exec -C") || !strings.Contains(turn1Joined, "--model gpt-6-luna") || !strings.Contains(turn1Joined, `model_reasoning_effort="medium"`) {
+		t.Fatalf("unexpected codex turn 1 args: %q", turn1Joined)
+	}
+	turn2Joined := strings.Join(calls[1], " ")
+	if !strings.Contains(turn2Joined, "exec resume") || !strings.Contains(turn2Joined, "01a27400-1881-7303-99c7-37dd43c68f83") {
+		t.Fatalf("unexpected codex turn 2 resume args: %q", turn2Joined)
+	}
+}

@@ -15,7 +15,7 @@ import { getLatestUIViewContext } from "./ui_context_tracker";
 
 export type { AIAudioOutputDevice, AIAudioOutputSnapshot };
 
-export type AIProviderID = "antigravity" | "claude";
+export type AIProviderID = "antigravity" | "claude" | "codex";
 export type AIEffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 
 export interface AIModelOption {
@@ -190,6 +190,7 @@ const DEFAULT_CONFIG: AIAssistantConfig = {
   providerSettings: {
     antigravity: { effort: "low" },
     claude: { effort: "low" },
+    codex: { effort: "low" },
   },
 };
 
@@ -1126,7 +1127,7 @@ export class AiAssistantService {
     if (ev.conversationId) {
       this.activeConversationId = ev.conversationId;
     }
-    if (ev.provider === "antigravity" || ev.provider === "claude") {
+    if (ev.provider === "antigravity" || ev.provider === "claude" || ev.provider === "codex") {
       assistantMsg.provider = ev.provider;
     }
 
@@ -1199,7 +1200,12 @@ export class AiAssistantService {
     this.loaded = true;
     this.serverSupported = Boolean(data.supported);
     if (data.config) {
-      const activeProv: AIProviderID = data.config.provider === "claude" ? "claude" : "antigravity";
+      const activeProv: AIProviderID =
+        data.config.provider === "claude"
+          ? "claude"
+          : data.config.provider === "codex"
+            ? "codex"
+            : "antigravity";
       const rawPS = data.config.providerSettings ?? {};
       const providerSettings: Partial<Record<AIProviderID, AIProviderSettings>> = {
         antigravity: {
@@ -1215,6 +1221,13 @@ export class AiAssistantService {
             rawPS.claude?.effort ?? (activeProv === "claude" ? data.config.effort : "low")
           ),
           fallbackModel: rawPS.claude?.fallbackModel ?? "",
+        },
+        codex: {
+          model: rawPS.codex?.model ?? (activeProv === "codex" ? data.config.model : ""),
+          effort: normalizeEffortLevel(
+            rawPS.codex?.effort ?? (activeProv === "codex" ? data.config.effort : "low")
+          ),
+          fallbackModel: rawPS.codex?.fallbackModel ?? "",
         },
       };
       this.config = {

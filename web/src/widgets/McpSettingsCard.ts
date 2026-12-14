@@ -79,6 +79,12 @@ const DEFAULT_CLAUDE_FALLBACKS: AIModelOption[] = [
   { id: "haiku", label: "Claude Haiku" },
 ];
 
+const DEFAULT_CODEX_MODELS: AIModelOption[] = [{ id: "", label: "Automatic (Default)" }];
+
+function isKnownProviderId(raw: unknown): raw is AIProviderID {
+  return raw === "antigravity" || raw === "claude" || raw === "codex";
+}
+
 function effortDisplayLabel(lvl: AIEffortLevel): string {
   switch (lvl) {
     case "low":
@@ -95,13 +101,25 @@ function effortDisplayLabel(lvl: AIEffortLevel): string {
 }
 
 function providerDisplayTitle(id: AIProviderID): string {
-  return id === "antigravity" ? "Gemini" : "Claude";
+  if (id === "antigravity") return "Gemini";
+  if (id === "codex") return "Codex";
+  return "Claude";
+}
+
+function providerBadgeTag(id: AIProviderID): string {
+  if (id === "antigravity") return "Antigravity";
+  if (id === "codex") return "OpenAI Codex";
+  return "Claude Code";
 }
 
 function providerSubtitle(id: AIProviderID): string {
-  return id === "antigravity"
-    ? "Local Gemini models via Antigravity (Hydrogen, Carbon, Neon, and Orchestrator)."
-    : "Local Claude models via Claude Desktop / Claude Code (Sonnet, Opus, Haiku, and Fable).";
+  if (id === "antigravity") {
+    return "Local Gemini models via Antigravity (Hydrogen, Carbon, Neon, and Orchestrator).";
+  }
+  if (id === "codex") {
+    return "Local OpenAI models via ChatGPT / Codex Desktop (exec --json & multi-turn session resume).";
+  }
+  return "Local Claude models via Claude Desktop / Claude Code (Sonnet, Opus, Haiku, and Fable).";
 }
 
 /**
@@ -134,8 +152,8 @@ export class McpSettingsCard extends Component {
 
       const modelSel = target.closest<HTMLSelectElement>("select[data-ai-provider-model]");
       if (modelSel) {
-        const prov = modelSel.dataset.aiProviderModel as AIProviderID;
-        if (prov === "antigravity" || prov === "claude") {
+        const prov = modelSel.dataset.aiProviderModel;
+        if (isKnownProviderId(prov)) {
           void this.aiSvc.updateProviderSettings(prov, { model: modelSel.value });
         }
         return;
@@ -143,8 +161,8 @@ export class McpSettingsCard extends Component {
 
       const fallbackSel = target.closest<HTMLSelectElement>("select[data-ai-provider-fallback]");
       if (fallbackSel) {
-        const prov = fallbackSel.dataset.aiProviderFallback as AIProviderID;
-        if (prov === "antigravity" || prov === "claude") {
+        const prov = fallbackSel.dataset.aiProviderFallback;
+        if (isKnownProviderId(prov)) {
           void this.aiSvc.updateProviderSettings(prov, { fallbackModel: fallbackSel.value });
         }
         return;
@@ -166,8 +184,8 @@ export class McpSettingsCard extends Component {
 
       const provBtn = target.closest<HTMLButtonElement>("button[data-ai-select-provider]");
       if (provBtn) {
-        const next = provBtn.dataset.aiSelectProvider as AIProviderID;
-        if (next === "antigravity" || next === "claude") {
+        const next = provBtn.dataset.aiSelectProvider;
+        if (isKnownProviderId(next)) {
           const info = this.aiSnap.providers.find((p) => p.id === next);
           if (info && info.installed && !info.loggedIn) {
             void this.aiSvc.startProviderLogin(next);
@@ -180,10 +198,10 @@ export class McpSettingsCard extends Component {
 
       const effortBtn = target.closest<HTMLButtonElement>("button[data-ai-provider-effort]");
       if (effortBtn) {
-        const prov = effortBtn.dataset.aiProviderEffort as AIProviderID;
+        const prov = effortBtn.dataset.aiProviderEffort;
         const effort = effortBtn.dataset.effortValue as AIEffortLevel;
         if (
-          (prov === "antigravity" || prov === "claude") &&
+          isKnownProviderId(prov) &&
           (effort === "low" ||
             effort === "medium" ||
             effort === "high" ||
@@ -197,8 +215,8 @@ export class McpSettingsCard extends Component {
 
       const loginBtn = target.closest<HTMLButtonElement>("button[data-ai-provider-login]");
       if (loginBtn) {
-        const prov = loginBtn.dataset.aiProviderLogin as AIProviderID;
-        if (prov === "antigravity" || prov === "claude") {
+        const prov = loginBtn.dataset.aiProviderLogin;
+        if (isKnownProviderId(prov)) {
           void this.aiSvc.startProviderLogin(prov);
         }
         return;
@@ -319,7 +337,7 @@ export class McpSettingsCard extends Component {
         <div class="option-row">
           <div>
             <div class="option-title">Active AI backend</div>
-            <div class="option-sub">Choose whether Gemini or Claude powers the floating AI Assistant.</div>
+            <div class="option-sub">Choose which detected local AI provider powers the floating AI Assistant.</div>
           </div>
           <div class="segmented" role="group" aria-label="Active AI provider">
             ${chooserProviders
@@ -402,7 +420,9 @@ export class McpSettingsCard extends Component {
         ? prov.models
         : prov.id === "claude"
           ? DEFAULT_CLAUDE_MODELS
-          : DEFAULT_GEMINI_MODELS;
+          : prov.id === "codex"
+            ? DEFAULT_CODEX_MODELS
+            : DEFAULT_GEMINI_MODELS;
 
     const selectedModel = ps.model ?? "";
     const modelListHasCurrent = models.some((m) => m.id === selectedModel);
@@ -413,7 +433,7 @@ export class McpSettingsCard extends Component {
     const efforts: AIEffortLevel[] =
       prov.efforts && prov.efforts.length > 0
         ? prov.efforts
-        : prov.id === "claude"
+        : prov.id === "claude" || prov.id === "codex"
           ? ["low", "medium", "high", "xhigh", "max"]
           : ["low", "medium", "high", "xhigh"];
     const selectedEffort: AIEffortLevel = efforts.includes(ps.effort ?? "low")
@@ -493,7 +513,7 @@ export class McpSettingsCard extends Component {
           <div class="mcp-status-meta">
             <div class="mcp-provider-box-heading">
               <span class="option-title">${esc(title)}</span>
-              <span class="mcp-ai-bin-tag mono">${esc(prov.id === "antigravity" ? "Antigravity" : "Claude Code")}</span>
+              <span class="mcp-ai-bin-tag mono">${esc(providerBadgeTag(prov.id))}</span>
             </div>
             <div class="note">${esc(providerSubtitle(prov.id))}</div>
             <div class="mcp-provider-account-line" data-testid="ai-provider-account-${esc(prov.id)}">${esc(statusMetaParts.join(" · "))}</div>
@@ -512,7 +532,9 @@ export class McpSettingsCard extends Component {
               <div class="option-sub">${
                 prov.id === "antigravity"
                   ? "Select Hydrogen for fastest voice control, Carbon for balanced tasks, or Neon / Orchestrator for deep planning."
-                  : "Select Sonnet for responsive everyday control, Opus for deep bracket planning, or Haiku for fastest replies."
+                  : prov.id === "codex"
+                    ? "Select which OpenAI model powers Codex commands, or leave Automatic to follow your Codex default."
+                    : "Select Sonnet for responsive everyday control, Opus for deep bracket planning, or Haiku for fastest replies."
               }</div>
             </div>
             <div class="option-actions">
@@ -608,16 +630,14 @@ export class McpSettingsCard extends Component {
 
     const aiAssistantCardHtml = this.aiSnap.available ? this.renderInAppAiCard() : "";
 
-    // Render dedicated boxes for Gemini first, then Claude right below it, only while AI Assistant is enabled
+    // Render dedicated boxes ONLY for providers detected (`p.installed === true`) on this machine, while AI Assistant is enabled
     let providerBoxesHtml = "";
     if (this.aiSnap.supported && this.aiSnap.available && this.aiSnap.config.enabled) {
-      const geminiProv = this.aiSnap.providers.find((p) => p.id === "antigravity" && p.installed);
-      const claudeProv = this.aiSnap.providers.find((p) => p.id === "claude" && p.installed);
-      if (geminiProv) {
-        providerBoxesHtml += this.renderProviderBox(geminiProv);
-      }
-      if (claudeProv) {
-        providerBoxesHtml += this.renderProviderBox(claudeProv);
+      for (const pid of ["antigravity", "claude", "codex"] as const) {
+        const prov = this.aiSnap.providers.find((p) => p.id === pid && p.installed);
+        if (prov) {
+          providerBoxesHtml += this.renderProviderBox(prov);
+        }
       }
     }
 
@@ -629,7 +649,7 @@ export class McpSettingsCard extends Component {
           <div class="mcp-status-row">
             <div class="mcp-status-meta">
               <div class="option-title">Native MCP Server &amp; Agent Skill</div>
-              <div class="note">Connect Antigravity, Claude Code, or Claude Desktop over Streamable HTTP or <code class="mono">stdio</code>, or install the standalone SlapRF skill.</div>
+              <div class="note">Connect Antigravity, Claude Code, Claude Desktop, or OpenAI Codex over Streamable HTTP or <code class="mono">stdio</code>, or install the standalone SlapRF skill.</div>
             </div>
             <div class="mcp-status-right">
               <span class="badge badge-good" data-testid="native-mcp-status-badge">Online (${toolCount} tools)</span>
@@ -641,7 +661,7 @@ export class McpSettingsCard extends Component {
           ${this.renderEndpointRow("stdio-cmd", "Local stdio command", stdioCmd)}
           <div class="mcp-snippet" data-testid="mcp-skill-snippet">
             <div class="mcp-snippet-head">
-              <span class="mcp-snippet-label">Install SlapRF skill (Antigravity &amp; Claude Code)</span>
+              <span class="mcp-snippet-label">Install SlapRF skill (Antigravity, Claude &amp; Codex)</span>
               <div class="option-actions">
                 <a
                   class="laprf-emulator-copy-pill"

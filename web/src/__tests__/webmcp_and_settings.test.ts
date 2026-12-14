@@ -2064,13 +2064,15 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
     const prevSaved = window.localStorage.getItem("slaprf.backend.url");
     let aiEnabled = true;
     let claudeLoggedIn = false;
-    let activeProvider: "antigravity" | "claude" = "antigravity";
+    let codexInstalled = false;
+    let activeProvider: "antigravity" | "claude" | "codex" = "antigravity";
     const providerSettings: Record<
-      "antigravity" | "claude",
+      "antigravity" | "claude" | "codex",
       { model?: string; effort?: string; fallbackModel?: string }
     > = {
       antigravity: { model: "gemini-4-hydrogen", effort: "low" },
       claude: { model: "sonnet", effort: "medium", fallbackModel: "" },
+      codex: { model: "gpt-6-luna", effort: "low" },
     };
     let loginTriggeredFor = "";
 
@@ -2122,6 +2124,21 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
             { id: "haiku", label: "Claude Haiku" },
           ],
         },
+        {
+          id: "codex",
+          name: "Codex",
+          binaryName: "codex",
+          installed: codexInstalled,
+          loggedIn: codexInstalled,
+          account: codexInstalled ? "ChatGPT" : "",
+          version: codexInstalled ? "codex-cli 0.177.4" : "",
+          detail: codexInstalled ? "Signed in via ChatGPT." : "Not installed.",
+          models: [
+            { id: "", label: "Automatic (Default)" },
+            { id: "gpt-6-luna", label: "GPT-6-Luna" },
+          ],
+          efforts: ["low", "medium", "high", "xhigh", "max"],
+        },
       ],
       busy: false,
     });
@@ -2152,9 +2169,9 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       if (url.endsWith("/v1/ai/config") && method === "PUT") {
         const body = JSON.parse(String(init?.body || "{}")) as {
           enabled?: boolean;
-          provider?: "antigravity" | "claude";
+          provider?: "antigravity" | "claude" | "codex";
           providerSettings?: Record<
-            "antigravity" | "claude",
+            "antigravity" | "claude" | "codex",
             { model?: string; effort?: string; fallbackModel?: string }
           >;
         };
@@ -2165,7 +2182,7 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
           activeProvider = body.provider;
         }
         if (body.providerSettings) {
-          for (const k of ["antigravity", "claude"] as const) {
+          for (const k of ["antigravity", "claude", "codex"] as const) {
             if (body.providerSettings[k]) {
               providerSettings[k] = { ...providerSettings[k], ...body.providerSettings[k] };
             }
@@ -2205,9 +2222,11 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       expect(cards[2].getAttribute("data-testid")).toBe("ai-provider-card-claude");
       expect(cards[3].getAttribute("data-testid")).toBe("mcp-settings-card");
 
-      // Active AI backend chooser shows both Gemini and Claude whenever both are detected on the machine
+      // Active AI backend chooser shows ONLY detected providers (Codex is NOT installed yet -> NO Codex box or option!)
       expect(host.querySelector('[data-testid="ai-provider-option-antigravity"]') !== null).toBe(true);
       expect(host.querySelector('[data-testid="ai-provider-option-claude"]') !== null).toBe(true);
+      expect(host.querySelector('[data-testid="ai-provider-option-codex"]')).toBe(null);
+      expect(host.querySelector('[data-testid="ai-provider-card-codex"]')).toBe(null);
 
       // Select Gemini 4 Neon + High effort inside the Gemini box
       const geminiModelSel = host.querySelector<HTMLSelectElement>(
@@ -2276,6 +2295,18 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       await new Promise<void>((r) => window.setTimeout(r, 10));
       expect(host.querySelector('[data-testid="ai-provider-card-antigravity"]') !== null).toBe(true);
       expect(host.querySelector('[data-testid="ai-provider-card-claude"]') !== null).toBe(true);
+
+      // Once Codex is detected locally, its dedicated Codex box and chooser option appear automatically
+      codexInstalled = true;
+      await aiSvc.refreshNow(true);
+      expect(host.querySelector('[data-testid="ai-provider-card-codex"]') !== null).toBe(true);
+      expect(host.querySelector('[data-testid="ai-provider-option-codex"]') !== null).toBe(true);
+      host.querySelector<HTMLButtonElement>('[data-testid="ai-provider-use-codex"]')!.click();
+      await new Promise<void>((r) => window.setTimeout(r, 10));
+      expect(aiSvc.snapshot.config.provider).toBe("codex");
+      expect(host.querySelector('[data-testid="ai-provider-badge-codex"]')?.textContent).toBe(
+        "Active"
+      );
 
       card.destroy();
     } finally {

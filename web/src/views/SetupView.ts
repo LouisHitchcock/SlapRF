@@ -2,6 +2,7 @@ import { Component } from "../core/component";
 import { Announcer } from "../services/announcer";
 import {
   AiAssistantService,
+  isDesktopMcpSupported,
   sharedAiAssistantService,
 } from "../services/ai_assistant_service";
 import { ApiClient } from "../services/api_client";
@@ -163,7 +164,7 @@ export class SetupView extends Component {
     }
     const mcpSec = this.el.querySelector<HTMLElement>('[data-slot="mcp-section"]');
     if (mcpSec) {
-      mcpSec.style.display = caps.portable ? "" : "none";
+      mcpSec.style.display = isDesktopMcpSupported() ? "" : "none";
     }
     const emuSec = this.el.querySelector<HTMLElement>('[data-slot="emulator-section"]');
     if (emuSec) {

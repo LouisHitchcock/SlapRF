@@ -2548,4 +2548,90 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       await probeCapabilities();
     }
   });
+
+  it("hides both AI Assistant and MCP server Settings sections on mobile hosts (Android / iOS)", async () => {
+    const prevSaved = window.localStorage.getItem("slaprf.backend.url");
+    const winAny = window as unknown as { SlapRFAndroid?: Record<string, unknown> };
+    const prevBridge = winAny.SlapRFAndroid;
+
+    let serverMcpEndpoint = false;
+    const fetchSpy = spyOn(window, "fetch");
+    fetchSpy.mockImplementation((async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/v1/capabilities")) {
+        return new Response(
+          JSON.stringify({
+            portable: true,
+            version: "v2.5.0",
+            hostname: "android-host",
+            storageBackend: "bbolt",
+            nativeEngine: true,
+            nativeUsb: true,
+            mcpEndpoint: serverMcpEndpoint,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+    }) as typeof window.fetch);
+
+    try {
+      // Case 1: Connecting to an Android/iOS server (`mcpEndpoint: false`) -> hides both sections even without JS bridge
+      window.localStorage.removeItem("slaprf.backend.url");
+      await probeCapabilities();
+
+      const aiSvc = new AiAssistantService();
+      await aiSvc.refreshNow(true);
+
+      const store = makeStore();
+      const api = makeMockApiClient() as unknown as ApiClient;
+      const announcer = new Announcer(store);
+      const host = mountHtml(`<div data-setup></div>`);
+      const setupView = new SetupView(
+        host.querySelector<HTMLElement>("[data-setup]")!,
+        store,
+        api,
+        announcer,
+        aiSvc
+      );
+
+      const aiSection = host.querySelector<HTMLElement>('[data-section-anchor="ai-assistant"]')!;
+      const mcpSection = host.querySelector<HTMLElement>('[data-section-anchor="mcp"]')!;
+      expect(aiSection.style.display).toBe("none");
+      expect(mcpSection.style.display).toBe("none");
+      expect(mcpSection.querySelector('[data-testid="mcp-settings-card"]')).toBe(null);
+
+      // Case 2: Mobile WebView (`SlapRFAndroid.isAndroidApp() === true`) connected to a server with `mcpEndpoint: true` -> still hidden!
+      serverMcpEndpoint = true;
+      winAny.SlapRFAndroid = {
+        isAndroidApp: () => true,
+        speak: () => undefined,
+        stopSpeech: () => undefined,
+        isSpeaking: () => false,
+        setKeepScreenOn: () => undefined,
+        setThemeMode: () => undefined,
+        getLanStatusJson: () => JSON.stringify({ enabled: false, port: 0, urls: [] }),
+        setLanEnabled: () => JSON.stringify({ enabled: false, port: 0, urls: [] }),
+        saveBase64File: () => undefined,
+      };
+      await probeCapabilities();
+      expect(aiSection.style.display).toBe("none");
+      expect(mcpSection.style.display).toBe("none");
+
+      setupView.destroy();
+    } finally {
+      if (prevBridge === undefined) {
+        delete winAny.SlapRFAndroid;
+      } else {
+        winAny.SlapRFAndroid = prevBridge;
+      }
+      fetchSpy.restore();
+      if (prevSaved === null) {
+        window.localStorage.removeItem("slaprf.backend.url");
+      } else {
+        window.localStorage.setItem("slaprf.backend.url", prevSaved);
+      }
+      await probeCapabilities();
+    }
+  });
 });

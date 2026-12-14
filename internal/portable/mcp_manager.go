@@ -51,6 +51,7 @@ type MCPClientInfo struct {
 // MCPServerStatus is returned by `GET /v1/mcp/status`, `PUT /v1/mcp/config`,
 // and `POST /v1/mcp/clients/{clientId}:connect` / `:disconnect`.
 type MCPServerStatus struct {
+	Supported bool            `json:"supported"`
 	Enabled   bool            `json:"enabled"`
 	Endpoint  string          `json:"endpoint"`
 	ToolCount int             `json:"toolCount"`
@@ -246,8 +247,9 @@ type mcpServerManager struct {
 }
 
 func newMCPServerManager(store *storage.BoltStore, appLog *applog.Logger, toolCount func() int, onStop func()) *mcpServerManager {
-	cfg := MCPServerConfig{Enabled: true}
-	if store != nil {
+	supported := isDesktopAIAssistantSupported()
+	cfg := MCPServerConfig{Enabled: supported}
+	if supported && store != nil {
 		var saved MCPServerConfig
 		if ok, err := store.GetJSON(storageKeyMCPServerConfig, &saved); err == nil && ok {
 			cfg = saved
@@ -264,6 +266,9 @@ func newMCPServerManager(store *storage.BoltStore, appLog *applog.Logger, toolCo
 }
 
 func (m *mcpServerManager) isEnabled() bool {
+	if !isDesktopAIAssistantSupported() {
+		return false
+	}
 	if m == nil {
 		return true
 	}
@@ -273,6 +278,9 @@ func (m *mcpServerManager) isEnabled() bool {
 }
 
 func (m *mcpServerManager) setEnabled(enabled bool, endpoint string) MCPServerStatus {
+	if !isDesktopAIAssistantSupported() {
+		return m.snapshot(endpoint)
+	}
 	m.mu.Lock()
 	m.cfg.Enabled = enabled
 	saved := m.cfg
@@ -288,6 +296,22 @@ func (m *mcpServerManager) setEnabled(enabled bool, endpoint string) MCPServerSt
 }
 
 func (m *mcpServerManager) snapshot(endpoint string) MCPServerStatus {
+	count := 41
+	if m != nil && m.toolCount != nil {
+		if n := m.toolCount(); n > 0 {
+			count = n
+		}
+	}
+	if !isDesktopAIAssistantSupported() {
+		return MCPServerStatus{
+			Supported: false,
+			Enabled:   false,
+			Endpoint:  "",
+			ToolCount: count,
+			Clients:   []MCPClientInfo{},
+		}
+	}
+
 	m.mu.RLock()
 	enabled := m.cfg.Enabled
 	paths := m.paths
@@ -295,12 +319,6 @@ func (m *mcpServerManager) snapshot(endpoint string) MCPServerStatus {
 
 	if strings.TrimSpace(endpoint) == "" {
 		endpoint = "http://127.0.0.1:8090/mcp"
-	}
-	count := 41
-	if m.toolCount != nil {
-		if n := m.toolCount(); n > 0 {
-			count = n
-		}
 	}
 
 	clients := []MCPClientInfo{
@@ -311,6 +329,7 @@ func (m *mcpServerManager) snapshot(endpoint string) MCPServerStatus {
 	}
 
 	return MCPServerStatus{
+		Supported: true,
 		Enabled:   enabled,
 		Endpoint:  endpoint,
 		ToolCount: count,

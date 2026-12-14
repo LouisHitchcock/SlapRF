@@ -1123,7 +1123,7 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 		MultigpProxy:        true,
 		AuthRequired:        s.isAuthEnabled(),
 		Authenticated:       s.isRequestAuthenticated(r),
-		McpEndpoint:         s.mcpSrv != nil,
+		McpEndpoint:         s.mcpSrv != nil && isDesktopAIAssistantSupported(),
 	}
 	writeJSONNoStore(w, http.StatusOK, resp)
 }

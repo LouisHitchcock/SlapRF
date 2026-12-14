@@ -437,6 +437,7 @@ function buildBackendCaps(
     multigpProxy: Boolean(data.multigpProxy ?? true),
     authRequired: Boolean(data.authRequired),
     authenticated: Boolean(data.authenticated ?? !data.authRequired),
+    mcpEndpoint: data.mcpEndpoint !== undefined ? Boolean(data.mcpEndpoint) : true,
     localDetectedUrl: null,
   };
 }

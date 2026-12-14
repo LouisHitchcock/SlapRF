@@ -9,6 +9,7 @@ import {
   AIProviderID,
   AIProviderInfo,
   AiAssistantService,
+  isDesktopMcpSupported,
   sharedAiAssistantService,
 } from "../services/ai_assistant_service";
 import {
@@ -612,6 +613,7 @@ export interface MCPClientInfo {
 }
 
 export interface MCPServerStatusResponse {
+  supported?: boolean;
   enabled: boolean;
   endpoint: string;
   toolCount: number;
@@ -723,8 +725,7 @@ export class McpSettingsCard extends Component {
   }
 
   public async refresh(): Promise<void> {
-    const caps = capabilitiesSnapshot();
-    if (!caps.portable) return;
+    if (!isDesktopMcpSupported()) return;
     try {
       const res = await fetch(resolveBackendUrl("/v1/mcp/status"));
       if (!res.ok) return;
@@ -736,6 +737,9 @@ export class McpSettingsCard extends Component {
   }
 
   private applyMcpStatus(data: Partial<MCPServerStatusResponse>): void {
+    if (typeof data.supported === "boolean") {
+      this.mcpStatus.supported = data.supported;
+    }
     if (typeof data.enabled === "boolean") {
       this.mcpStatus.enabled = data.enabled;
     }
@@ -877,8 +881,7 @@ export class McpSettingsCard extends Component {
   }
 
   private render(): void {
-    const caps = capabilitiesSnapshot();
-    if (!caps.portable) {
+    if (!isDesktopMcpSupported() || this.mcpStatus.supported === false) {
       this.el.innerHTML = "";
       return;
     }

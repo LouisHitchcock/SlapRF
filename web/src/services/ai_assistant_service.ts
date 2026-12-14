@@ -15,6 +15,29 @@ import { getLatestUIViewContext } from "./ui_context_tracker";
 
 export type { AIAudioOutputDevice, AIAudioOutputSnapshot };
 
+export function isMobileClientRuntime(): boolean {
+  if (getAndroidBridge() || isIosHostApp()) {
+    return true;
+  }
+  if (typeof navigator !== "undefined") {
+    const ua = navigator.userAgent || "";
+    const isIpadDesktopUA =
+      navigator.platform === "MacIntel" && (navigator.maxTouchPoints ?? 0) > 1;
+    if (/\b(Android|iPhone|iPad|iPod|Mobile)\b/i.test(ua) || isIpadDesktopUA) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function isDesktopMcpSupported(): boolean {
+  if (isMobileClientRuntime()) {
+    return false;
+  }
+  const caps = capabilitiesSnapshot();
+  return Boolean(caps.portable && caps.mcpEndpoint !== false);
+}
+
 export type AIProviderID = "antigravity" | "claude" | "codex";
 export type AIEffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 
@@ -254,16 +277,8 @@ export class AiAssistantService {
   }
 
   public isRuntimeEligible(): boolean {
-    if (getAndroidBridge() || isIosHostApp()) {
+    if (isMobileClientRuntime()) {
       return false;
-    }
-    if (typeof navigator !== "undefined") {
-      const ua = navigator.userAgent || "";
-      const isIpadDesktopUA =
-        navigator.platform === "MacIntel" && (navigator.maxTouchPoints ?? 0) > 1;
-      if (/\b(Android|iPhone|iPad|iPod|Mobile)\b/i.test(ua) || isIpadDesktopUA) {
-        return false;
-      }
     }
     const caps = capabilitiesSnapshot();
     return Boolean(caps.portable && !isServerDisconnectedLockout());

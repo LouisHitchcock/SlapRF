@@ -366,6 +366,80 @@ html[data-theme="light"] .sidebar-demo-disclaimer-title {
   outline: 2px solid var(--accent-line);
   outline-offset: 1px;
 }
+
+.sidebar-ai-row {
+  display: flex;
+  align-items: center;
+  margin-top: 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  overflow: hidden;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.sidebar-ai-row[hidden] {
+  display: none !important;
+}
+.sidebar-ai-row:hover {
+  border-color: var(--accent-line);
+}
+.sidebar-ai-row.is-busy {
+  border-color: var(--accent-line);
+}
+.sidebar-ai-open-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+.sidebar-ai-open-btn:hover,
+.sidebar-ai-mic-btn:hover {
+  background: var(--surface-2);
+}
+.sidebar-ai-open-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.sidebar-ai-open-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sidebar-ai-mic-btn {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-left: 1px solid var(--border);
+  background: transparent;
+  color: var(--icon-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.sidebar-ai-mic-btn[hidden] {
+  display: none !important;
+}
+.sidebar-ai-mic-btn:hover {
+  color: var(--icon-hover);
+}
 .settings-section.is-server-locked,
 .card.is-server-locked {
   opacity: 0.44;
@@ -1550,7 +1624,8 @@ html[data-theme="light"] .topbar-conn-led.is-gray .topbar-conn-led-bulb {
     color: var(--accent);
   }
   .sidebar .nav > .nav-item.is-mobile-secondary,
-  .sidebar .nav > .sidebar-theme-row {
+  .sidebar .nav > .sidebar-theme-row,
+  .sidebar .nav > .sidebar-ai-row {
     display: none !important;
   }
   .sidebar .nav > .mobile-more-tab-btn {

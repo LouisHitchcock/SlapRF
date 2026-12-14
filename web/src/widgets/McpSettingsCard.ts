@@ -9,6 +9,7 @@ import {
 } from "../services/ai_assistant_service";
 import {
   capabilitiesSnapshot,
+  resolveBackendUrl,
   subscribeCapabilities,
 } from "../services/capabilities";
 import {
@@ -65,6 +66,11 @@ export class McpSettingsCard extends Component {
 
     this.listen(el, "change", (e) => {
       const target = e.target as HTMLElement;
+      const sinkSel = target.closest<HTMLSelectElement>("select[data-ai-settings-sink]");
+      if (sinkSel) {
+        void this.aiSvc.setAudioSinkId(sinkSel.value);
+        return;
+      }
       const toggleIn = target.closest<HTMLInputElement>("input[data-ai-settings-toggle]");
       if (toggleIn) {
         const key = toggleIn.dataset.aiSettingsToggle;
@@ -97,6 +103,8 @@ export class McpSettingsCard extends Component {
           } else {
             this.aiSvc.openDrawer();
           }
+        } else if (act === "detect-audio") {
+          void this.aiSvc.detectAudioOutputs(true);
         }
         return;
       }
@@ -238,7 +246,7 @@ export class McpSettingsCard extends Component {
         <div class="option-row mcp-ai-voice-row">
           <div>
             <div class="option-title">Speak replies on voice commands</div>
-            <div class="option-sub">Read short AI confirmations aloud when you use the microphone.</div>
+            <div class="option-sub">Play natural conversational AI replies on a separate audio channel from the PA Race Announcer.</div>
           </div>
           <label class="switch">
             <input
@@ -250,8 +258,43 @@ export class McpSettingsCard extends Component {
             <span></span>
           </label>
         </div>
+        ${this.renderAiAudioSinkRow(snap)}
       </div>
       <div class="mcp-setup-divider"></div>`;
+  }
+
+  private renderAiAudioSinkRow(snap: AIAssistantSnapshot): string {
+    const out = snap.audioOutput;
+    if (!snap.config.speakReplies || !out.sinkSelectionSupported) {
+      return "";
+    }
+    const hasMultiple = out.devices.length > 1;
+    const effective = out.devices.some((d) => d.deviceId === out.selectedSinkId)
+      ? out.selectedSinkId
+      : "";
+    return `
+      <div class="option-row" data-testid="inapp-ai-sink-row">
+        <div>
+          <div class="option-title">AI audio output (Headset)</div>
+          <div class="option-sub">Route AI voice replies to your headset while the Race Announcer plays on the main speakers.</div>
+        </div>
+        <div class="option-actions">
+          ${
+            hasMultiple
+              ? `<select class="input input-sm" data-ai-settings-sink data-testid="inapp-ai-sink-select" aria-label="AI Assistant audio output">
+                  ${out.devices
+                    .map(
+                      (d) =>
+                        `<option value="${esc(d.deviceId)}" ${d.deviceId === effective ? "selected" : ""}>${esc(d.label)}</option>`
+                    )
+                    .join("")}
+                </select>`
+              : !out.labelsUnlocked
+                ? `<button type="button" class="btn btn-sm" data-ai-settings-action="detect-audio" data-testid="inapp-ai-detect-audio-btn">${icons.headphones(14)}<span>Detect Headsets</span></button>`
+                : `<span class="note">System Default Output</span>`
+          }
+        </div>
+      </div>`;
   }
 
   private render(): void {
@@ -264,6 +307,8 @@ export class McpSettingsCard extends Component {
     const endpointUrl = resolvePublicMcpEndpointUrl();
     const authEnabled = Boolean(caps.authRequired);
     const stdioCmd = authEnabled ? "slaprf mcp -auth user:pass" : "slaprf mcp";
+    const skillInstallCmd = "slaprf skill install";
+    const skillDownloadUrl = resolveBackendUrl("/v1/specs/SKILL.md");
     const toolCount = this.status.registeredCount || this.status.catalogCount || 41;
     const aiSectionHtml = this.aiSnap.available ? this.renderInAppAiSection() : "";
 
@@ -273,8 +318,8 @@ export class McpSettingsCard extends Component {
         <div class="mcp-status-grid">
           <div class="mcp-status-row">
             <div class="mcp-status-meta">
-              <div class="option-title">Native MCP Server</div>
-              <div class="note">Connect any MCP client over Streamable HTTP or <code class="mono">stdio</code>.</div>
+              <div class="option-title">Native MCP Server &amp; Agent Skill</div>
+              <div class="note">Connect Antigravity, Claude Code, or Claude Desktop over Streamable HTTP or <code class="mono">stdio</code>, or install the standalone SlapRF skill.</div>
             </div>
             <div class="mcp-status-right">
               <span class="badge badge-good" data-testid="native-mcp-status-badge">Online (${toolCount} tools)</span>
@@ -284,6 +329,23 @@ export class McpSettingsCard extends Component {
         <div class="mcp-tab-body">
           ${this.renderEndpointRow("http-endpoint", "Streamable HTTP endpoint", endpointUrl)}
           ${this.renderEndpointRow("stdio-cmd", "Local stdio command", stdioCmd)}
+          <div class="mcp-snippet" data-testid="mcp-skill-snippet">
+            <div class="mcp-snippet-head">
+              <span class="mcp-snippet-label">Install SlapRF skill (Antigravity &amp; Claude Code)</span>
+              <div class="option-actions">
+                <a
+                  class="laprf-emulator-copy-pill"
+                  href="${esc(skillDownloadUrl)}"
+                  download="SKILL.md"
+                  data-testid="download-skill-md-link"
+                >
+                  <span>Download SKILL.md</span>
+                </a>
+                ${this.renderCopyButton("skill-install", "Copy", skillInstallCmd)}
+              </div>
+            </div>
+            <pre class="mcp-snippet-pre mono"><code>${esc(skillInstallCmd)}</code></pre>
+          </div>
         </div>
       </div>`;
   }

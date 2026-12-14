@@ -1,10 +1,18 @@
 import { getAndroidBridge, isIosHostApp } from "../core/android_bridge";
 import {
+  AIAudioOutputDevice,
+  AIAudioOutputSnapshot,
+  AiAudioOutputService,
+  sharedAiAudioOutput,
+} from "./ai_audio_output";
+import {
   capabilitiesSnapshot,
   isServerDisconnectedLockout,
   resolveBackendUrl,
   subscribeCapabilities,
 } from "./capabilities";
+
+export type { AIAudioOutputDevice, AIAudioOutputSnapshot };
 
 export type AIProviderID = "antigravity" | "claude";
 export type AIEffortLevel = "low" | "medium" | "high";
@@ -72,6 +80,7 @@ export interface AIAssistantSnapshot {
   listening: boolean;
   interimTranscript: string;
   voiceError: string;
+  audioOutput: AIAudioOutputSnapshot;
 }
 
 interface SpeechRecognitionAlternativeLike {
@@ -148,6 +157,7 @@ const DEFAULT_CONFIG: AIAssistantConfig = {
 let nextMsgSeq = 1;
 
 export class AiAssistantService {
+  public readonly audioOutput: AiAudioOutputService;
   private serverSupported = false;
   private loaded = false;
   private config: AIAssistantConfig = { ...DEFAULT_CONFIG };
@@ -167,12 +177,17 @@ export class AiAssistantService {
   private replySpeaker: ((phrase: string) => void) | null = null;
   private readonly listeners = new Set<Listener>();
 
-  constructor() {
+  constructor(audioOutput: AiAudioOutputService = sharedAiAudioOutput) {
+    this.audioOutput = audioOutput;
+    this.audioOutput.subscribe(() => {
+      this.emit();
+    });
     subscribeCapabilities(() => {
       this.syncedOnce = false;
       if (!this.isRuntimeEligible()) {
         this.drawerOpen = false;
         this.stopVoiceListening();
+        this.audioOutput.stopSpeaking();
       }
       void this.syncFromServer(false);
     });
@@ -212,6 +227,7 @@ export class AiAssistantService {
       listening: this.listening,
       interimTranscript: this.interimTranscript,
       voiceError: this.voiceError,
+      audioOutput: this.audioOutput.snapshot,
     };
   }
 
@@ -235,6 +251,7 @@ export class AiAssistantService {
     this.drawerOpen = true;
     this.voiceError = "";
     this.emit();
+    void this.audioOutput.refreshDevices(false);
     if (opts?.startVoice) {
       this.startVoiceListening();
     }
@@ -243,6 +260,7 @@ export class AiAssistantService {
   public closeDrawer(): void {
     if (!this.drawerOpen && !this.listening) return;
     this.stopVoiceListening();
+    this.audioOutput.stopSpeaking();
     this.drawerOpen = false;
     this.emit();
   }
@@ -305,6 +323,7 @@ export class AiAssistantService {
 
   public cancelActive(): void {
     this.stopVoiceListening();
+    this.audioOutput.stopSpeaking();
     if (this.activeAbort) {
       this.activeAbort.abort();
       this.activeAbort = null;
@@ -344,8 +363,10 @@ export class AiAssistantService {
       return;
     }
     this.stopVoiceListening();
+    this.audioOutput.stopSpeaking();
     this.voiceError = "";
     this.interimTranscript = "";
+    void this.audioOutput.refreshDevices(false);
 
     let rec: SpeechRecognitionLike;
     try {
@@ -447,9 +468,20 @@ export class AiAssistantService {
 
   public speakText(text: string): void {
     const clean = stripMarkdownForSpeech(text);
-    if (clean && this.replySpeaker) {
+    if (!clean) return;
+    if (this.replySpeaker) {
       this.replySpeaker(clean);
+      return;
     }
+    void this.audioOutput.speak(clean);
+  }
+
+  public async setAudioSinkId(sinkId: string): Promise<void> {
+    await this.audioOutput.setSelectedSinkId(sinkId);
+  }
+
+  public async detectAudioOutputs(unlockWithMicPrompt = false): Promise<void> {
+    await this.audioOutput.refreshDevices(unlockWithMicPrompt);
   }
 
   public async sendPrompt(rawPrompt: string, opts?: { viaVoice?: boolean }): Promise<void> {

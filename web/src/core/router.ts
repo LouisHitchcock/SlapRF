@@ -27,6 +27,7 @@ export type RacesViewTab =
   | "analytics"
   | "multigp"
   | "directory";
+export type RaceControlPane = "live" | "queue" | "schedule" | "standings" | "signals";
 export type PracticeViewTab = "directory" | "session";
 export type AnalyticsScopeKind = "practice" | "race";
 
@@ -75,6 +76,7 @@ export interface RacesRouteTarget {
   tab: RacesViewTab;
   raceKey?: string;
   stage?: number;
+  controlPane?: RaceControlPane;
 }
 
 export interface PracticeRouteTarget {
@@ -539,12 +541,25 @@ const RESERVED_NAV_SLUGS = new Set([
   "pilots",
   "track",
   "format",
+  "setup",
+  "configure",
   "control",
+  "run",
+  "queue",
+  "schedule",
+  "standings",
+  "leaderboard",
+  "signals",
   "review",
   "analytics",
+  "multigp",
   "edit",
   "stage",
   "session",
+  "overview",
+  "laps",
+  "trends",
+  "ai",
 ]);
 
 function isReservedNavSlug(slug: string): boolean {
@@ -616,82 +631,115 @@ export function parseHashState(hash: string): ParsedHashState | null {
     const p2 = safeDecode(parts[2]);
     const p3 = safeDecode(parts[3]);
     const p4 = safeDecode(parts[4]);
+    const fragAnchor = safeDecode(inlineFrag) || undefined;
+    const withFrag = (races: RacesRouteTarget): ParsedHashState =>
+      fragAnchor ? { route: "races", races, sectionAnchor: fragAnchor } : { route: "races", races };
 
     if (!p1 || p1 === "directory") {
-      return { route: "races", races: { tab: "directory" } };
+      return withFrag({ tab: "directory" });
     }
-    // Legacy/raceless paths: `#/races/format`, `#/races/control`, `#/races/edit`, `#/races/stage/1`
+    // Legacy/raceless paths: `#/races/format`, `#/races/control`, `#/races/run`, `#/races/signals`, `#/races/edit`, `#/races/stage/1`
     if (p1 === "format") {
       const st = parseStageToken(p2, p3);
       if (st !== null) {
-        return { route: "races", races: { tab: "edit", stage: st } };
+        return withFrag({ tab: "edit", stage: st });
       }
-      return { route: "races", races: { tab: "format" } };
+      return withFrag({ tab: "format" });
     }
     if (p1 === "pilots") {
-      return { route: "races", races: { tab: "pilots" } };
+      return withFrag({ tab: "pilots" });
     }
     if (p1 === "track") {
-      return { route: "races", races: { tab: "track" } };
+      return withFrag({ tab: "track" });
     }
-    if (p1 === "control" || p1 === "run") {
-      return { route: "races", races: { tab: "control" } };
+    if (p1 === "control") {
+      return withFrag({ tab: "control" });
+    }
+    if (p1 === "run") {
+      return withFrag({ tab: "control", controlPane: "live" });
+    }
+    if (p1 === "queue") {
+      return withFrag({ tab: "control", controlPane: "queue" });
+    }
+    if (p1 === "schedule") {
+      return withFrag({ tab: "control", controlPane: "schedule" });
+    }
+    if (p1 === "standings" || p1 === "leaderboard") {
+      return withFrag({ tab: "control", controlPane: "standings" });
+    }
+    if (p1 === "signals") {
+      return withFrag({ tab: "control", controlPane: "signals" });
     }
     if (p1 === "review") {
-      return { route: "races", races: { tab: "review" } };
+      return withFrag({ tab: "review" });
     }
     if (p1 === "analytics") {
-      return { route: "races", races: { tab: "analytics" } };
+      return withFrag({ tab: "analytics" });
     }
     if (p1 === "multigp") {
-      return { route: "races", races: { tab: "review" } };
+      return withFrag({ tab: "review" });
     }
     if (p1 === "edit" || p1 === "setup" || p1 === "configure") {
-      return { route: "races", races: { tab: "edit", stage: 1 } };
+      return withFrag({ tab: "edit", stage: 1 });
     }
     const legacyStage = parseStageToken(p1, p2);
     if (legacyStage !== null) {
-      return { route: "races", races: { tab: "edit", stage: legacyStage } };
+      return withFrag({ tab: "edit", stage: legacyStage });
     }
 
     // Hierarchical race-scoped paths:
     // - `#/races/<raceKey>` or `#/races/<raceKey>/format`
     // - `#/races/<raceKey>/format/stage-1` or `#/races/<raceKey>/stage/1`
-    // - `#/races/<raceKey>/control`
+    // - `#/races/<raceKey>/control`, `run`, `queue`, `schedule`, `standings`, `signals`, `review`, `track`, `pilots`, `analytics`
     const raceKey = p1;
     if (!p2 || p2 === "format") {
       const st = parseStageToken(p3, p4);
       if (st !== null) {
-        return { route: "races", races: { tab: "edit", raceKey, stage: st } };
+        return withFrag({ tab: "edit", raceKey, stage: st });
       }
-      return { route: "races", races: { tab: "format", raceKey } };
+      return withFrag({ tab: "format", raceKey });
     }
     if (p2 === "pilots") {
-      return { route: "races", races: { tab: "pilots", raceKey } };
+      return withFrag({ tab: "pilots", raceKey });
     }
     if (p2 === "track") {
-      return { route: "races", races: { tab: "track", raceKey } };
+      return withFrag({ tab: "track", raceKey });
     }
-    if (p2 === "control" || p2 === "run") {
-      return { route: "races", races: { tab: "control", raceKey } };
+    if (p2 === "control") {
+      return withFrag({ tab: "control", raceKey });
+    }
+    if (p2 === "run") {
+      return withFrag({ tab: "control", raceKey, controlPane: "live" });
+    }
+    if (p2 === "queue") {
+      return withFrag({ tab: "control", raceKey, controlPane: "queue" });
+    }
+    if (p2 === "schedule") {
+      return withFrag({ tab: "control", raceKey, controlPane: "schedule" });
+    }
+    if (p2 === "standings" || p2 === "leaderboard") {
+      return withFrag({ tab: "control", raceKey, controlPane: "standings" });
+    }
+    if (p2 === "signals") {
+      return withFrag({ tab: "control", raceKey, controlPane: "signals" });
     }
     if (p2 === "review") {
-      return { route: "races", races: { tab: "review", raceKey } };
+      return withFrag({ tab: "review", raceKey });
     }
     if (p2 === "analytics") {
-      return { route: "races", races: { tab: "analytics", raceKey } };
+      return withFrag({ tab: "analytics", raceKey });
     }
     if (p2 === "multigp") {
-      return { route: "races", races: { tab: "review", raceKey } };
+      return withFrag({ tab: "review", raceKey });
     }
     if (p2 === "edit" || p2 === "setup" || p2 === "configure") {
-      return { route: "races", races: { tab: "edit", raceKey, stage: 1 } };
+      return withFrag({ tab: "edit", raceKey, stage: 1 });
     }
     const scopedStage = parseStageToken(p2, p3);
     if (scopedStage !== null) {
-      return { route: "races", races: { tab: "edit", raceKey, stage: scopedStage } };
+      return withFrag({ tab: "edit", raceKey, stage: scopedStage });
     }
-    return { route: "races", races: { tab: "format", raceKey } };
+    return withFrag({ tab: "format", raceKey });
   }
 
   if (id === "track") {
@@ -703,27 +751,27 @@ export function parseHashState(hash: string): ParsedHashState | null {
     const p1 = safeDecode(parts[1]);
     const p2 = safeDecode(parts[2]);
     const p3 = safeDecode(parts[3]);
+    const fragAnchor = safeDecode(inlineFrag) || undefined;
+    const withPracFrag = (target: PracticeRouteTarget): ParsedHashState =>
+      fragAnchor
+        ? { route: "practice", practice: target, live: target, sectionAnchor: fragAnchor }
+        : { route: "practice", practice: target, live: target };
     if (!p1 || p1 === "directory") {
-      const target: PracticeRouteTarget = { tab: "directory" };
-      return { route: "practice", practice: target, live: target };
+      return withPracFrag({ tab: "directory" });
     }
     if (p1 === "session") {
       const sid = p2;
       const target: PracticeRouteTarget = sid
         ? { tab: "session", sessionId: sid, ...(p3 ? { pane: p3 } : {}) }
         : { tab: "session" };
-      return {
-        route: "practice",
-        practice: target,
-        live: target,
-      };
+      return withPracFrag(target);
     }
     const target: PracticeRouteTarget = {
       tab: "session",
       sessionId: p1,
       ...(p2 ? { pane: p2 } : {}),
     };
-    return { route: "practice", practice: target, live: target };
+    return withPracFrag(target);
   }
 
   if (id === "pilot" || id === "analytics") {
@@ -756,47 +804,67 @@ export function parseHashState(hash: string): ParsedHashState | null {
   return null;
 }
 
-export function buildRacesHash(tab: RacesViewTab, raceId?: string, stage?: number): string {
+export function buildRacesHash(
+  tab: RacesViewTab,
+  raceId?: string,
+  stage?: number,
+  controlPane?: RaceControlPane,
+  sectionAnchor?: string
+): string {
+  const frag = sectionAnchor ? `#${encodeURIComponent(sectionAnchor)}` : "";
+  const ctrlSeg =
+    controlPane && controlPane !== "live" ? controlPane : "control";
   if (tab === "directory" || !raceId) {
-    if (tab === "directory") return "#/races";
-    if (tab === "pilots") return "#/races/pilots";
-    if (tab === "track") return "#/races/track";
-    if (tab === "control") return "#/races/control";
-    if (tab === "review") return "#/races/review";
-    if (tab === "analytics") return "#/races/analytics";
-    if (tab === "multigp") return "#/races/multigp";
-    if (tab === "edit") return `#/races/stage/${Math.max(1, stage || 1)}`;
-    return "#/races/format";
+    if (tab === "directory") return `#/races${frag}`;
+    if (tab === "pilots") return `#/races/pilots${frag}`;
+    if (tab === "track") return `#/races/track${frag}`;
+    if (tab === "control") return `#/races/${ctrlSeg}${frag}`;
+    if (tab === "review") return `#/races/review${frag}`;
+    if (tab === "analytics") return `#/races/analytics${frag}`;
+    if (tab === "multigp") return `#/races/multigp${frag}`;
+    if (tab === "edit") return `#/races/stage/${Math.max(1, stage || 1)}${frag}`;
+    return `#/races/format${frag}`;
   }
   const encRace = encodeURIComponent(raceId);
   if (tab === "pilots") {
-    return `#/races/${encRace}/pilots`;
+    return `#/races/${encRace}/pilots${frag}`;
   }
   if (tab === "track") {
-    return `#/races/${encRace}/track`;
+    return `#/races/${encRace}/track${frag}`;
   }
   if (tab === "control") {
-    return `#/races/${encRace}/control`;
+    return `#/races/${encRace}/${ctrlSeg}${frag}`;
   }
   if (tab === "review") {
-    return `#/races/${encRace}/review`;
+    return `#/races/${encRace}/review${frag}`;
   }
   if (tab === "analytics") {
-    return `#/races/${encRace}/analytics`;
+    return `#/races/${encRace}/analytics${frag}`;
   }
   if (tab === "multigp") {
-    return `#/races/${encRace}/multigp`;
+    return `#/races/${encRace}/multigp${frag}`;
   }
   if (tab === "edit") {
-    return `#/races/${encRace}/format/stage-${Math.max(1, stage || 1)}`;
+    return `#/races/${encRace}/format/stage-${Math.max(1, stage || 1)}${frag}`;
   }
-  return `#/races/${encRace}/format`;
+  return `#/races/${encRace}/format${frag}`;
 }
 
-export function buildPracticeHash(tab: PracticeViewTab, sessionId?: string): string {
-  if (tab === "directory") return "#/practice";
-  if (sessionId) return `#/practice/${encodeURIComponent(sessionId)}`;
-  return "#/practice/session";
+export function buildPracticeHash(
+  tab: PracticeViewTab,
+  sessionId?: string,
+  pane?: string,
+  sectionAnchor?: string
+): string {
+  const frag = sectionAnchor ? `#${encodeURIComponent(sectionAnchor)}` : "";
+  if (tab === "directory") return `#/practice${frag}`;
+  const cleanPane = (pane || "").trim().toLowerCase();
+  const paneSuffix =
+    cleanPane && cleanPane !== "overview" && cleanPane !== "run" && cleanPane !== "session"
+      ? `/${encodeURIComponent(cleanPane)}`
+      : "";
+  if (sessionId) return `#/practice/${encodeURIComponent(sessionId)}${paneSuffix}${frag}`;
+  return `#/practice/session${paneSuffix}${frag}`;
 }
 
 export function buildAnalyticsHash(scope?: AnalyticsScope | null, sectionAnchor?: string): string {
@@ -895,10 +963,16 @@ function persistLocationStorage(route: RouteId, hash: string): void {
 function notifyParsedSubRouteListeners(parsed: ParsedHashState, crossRoute = false): void {
   if (parsed.route === "races" && parsed.races) {
     racesRouteListeners.forEach((fn) => fn(parsed.races!));
+    if (parsed.sectionAnchor) {
+      sectionAnchorListeners.forEach((fn) => fn(parsed.sectionAnchor!, parsed.route));
+    }
   } else if (parsed.route === "practice" && (parsed.practice || parsed.live)) {
     const target = (parsed.practice ?? parsed.live)!;
     practiceRouteListeners.forEach((fn) => fn(target));
-  } else if (!crossRoute) {
+    if (parsed.sectionAnchor) {
+      sectionAnchorListeners.forEach((fn) => fn(parsed.sectionAnchor!, parsed.route));
+    }
+  } else if (!crossRoute || parsed.sectionAnchor) {
     sectionAnchorListeners.forEach((fn) => fn(parsed.sectionAnchor ?? "", parsed.route));
   }
 }
@@ -935,7 +1009,12 @@ export function pushAppHash(hash: string): void {
     applyParsedSideEffects(parsed);
     persistLocationStorage(parsed.route, normalized);
   }
-  if (location.hash === normalized) return;
+  if (location.hash === normalized) {
+    if (parsed) {
+      notifyParsedSubRouteListeners(parsed);
+    }
+    return;
+  }
   try {
     window.history.pushState(null, "", `${location.pathname}${location.search}${normalized}`);
   } catch {

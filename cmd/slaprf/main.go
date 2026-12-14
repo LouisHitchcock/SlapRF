@@ -38,6 +38,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "mcp" {
 		os.Exit(runMCPSubcommand(os.Args[2:]))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "skill" {
+		os.Exit(runSkillSubcommand(os.Args[2:], os.Stdout, os.Stderr))
+	}
 
 	const defaultAddr = "127.0.0.1:8090"
 

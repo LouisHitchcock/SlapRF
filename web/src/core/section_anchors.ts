@@ -16,7 +16,77 @@ function slugifyHeading(text: string): string {
 }
 
 function isVerticalSectionRoute(route: RouteId): boolean {
-  return route !== "races" && route !== "practice";
+  return route !== "races" && route !== "practice" && route !== "gatecam";
+}
+
+const GATECAM_SUBTAB_SLUGS = new Set(["live", "passes", "review", "stats", "settings"]);
+
+const SECTION_ANCHOR_ALIASES: Readonly<Record<string, readonly string[]>> = {
+  rules: ["timing-rules"],
+  "min-lap": ["timing-rules"],
+  "start-mode": ["timing-rules"],
+  detector: ["crossing-detector"],
+  calibration: ["crossing-detector"],
+  threshold: ["crossing-detector"],
+  thresholds: ["crossing-detector"],
+  "enter-exit": ["crossing-detector"],
+  gates: ["track"],
+  layout: ["track"],
+  ai: ["ai-mcp"],
+  mcp: ["ai-mcp"],
+  assistant: ["ai-mcp"],
+  claude: ["ai-mcp"],
+  antigravity: ["ai-mcp"],
+  server: ["datasource"],
+  backend: ["datasource"],
+  demo: ["datasource"],
+  tts: ["announcer"],
+  voice: ["announcer", "ai-mcp"],
+  callouts: ["announcer"],
+  emulator: ["laprf-emulator"],
+  laprf: ["laprf-emulator"],
+  auth: ["authentication"],
+  security: ["authentication"],
+  password: ["authentication"],
+  backup: ["persistence"],
+  database: ["persistence"],
+  storage: ["persistence"],
+  logs: ["diagnostics", "live-log"],
+  logging: ["diagnostics", "live-log"],
+  log: ["live-log", "diagnostics"],
+  spectrum: ["spectrum-scan"],
+  waterfall: ["spectrum-scan"],
+  scan: ["spectrum-scan"],
+  console: ["serial-console"],
+  serial: ["serial-console", "serial"],
+  noise: ["signal-noise"],
+  signals: ["signal-noise"],
+  rssi: ["signal-noise", "crossing-detector"],
+  channels: ["monitored-channels", "timer"],
+  selftest: ["self-test"],
+  health: ["status-health", "status"],
+  splits: ["section-splits"],
+  sectors: ["section-splits"],
+  laps: ["lap-comparison"],
+  comparison: ["lap-comparison"],
+  coaching: ["recommendations"],
+  tips: ["recommendations"],
+  flash: ["writer"],
+  write: ["writer"],
+  firmware: ["writer"],
+  read: ["reader"],
+  erase: ["eraser"],
+  mesh: ["topology"],
+  timers: ["timer", "boards"],
+  devices: ["timer", "boards"],
+  drones: ["pilots"],
+  donate: ["donations"],
+  support: ["donations"],
+  license: ["licenses"],
+};
+
+function isSubTabOnlyAnchor(route: RouteId, anchor: string): boolean {
+  return route === "gatecam" && GATECAM_SUBTAB_SLUGS.has(anchor.trim().toLowerCase());
 }
 
 function routeSafeId(route: RouteId, anchor: string): string {
@@ -49,20 +119,19 @@ export class SectionAnchorTracker {
     window.addEventListener("touchmove", this.markUserInteracted, { passive: true });
 
     this.unsubAnchor = onSectionAnchorChange((anchor, route) => {
-      if (route !== this.activeRoute || !isVerticalSectionRoute(route)) return;
+      if (route !== this.activeRoute || isSubTabOnlyAnchor(route, anchor)) return;
+      if (!anchor && !isVerticalSectionRoute(route)) return;
       this.pendingInitialAnchor = anchor;
-      this.scrollToAnchor(anchor, true);
+      this.scrollToAnchorWithRetry(anchor, true);
     });
 
     // Re-align initial anchor once store hydration populates dynamic cards (if user hasn't scrolled manually)
     this.unsubStore = this.store.subscribe(["config", "status", "laps", "practice", "race"], () => {
-      if (
-        this.pendingInitialAnchor &&
-        !this.userHasScrolled &&
-        isVerticalSectionRoute(this.activeRoute)
-      ) {
+      if (this.pendingInitialAnchor && !this.userHasScrolled) {
         this.ensureAutoAnchors();
-        this.scrollToAnchor(this.pendingInitialAnchor, false);
+        if (this.scrollToAnchor(this.pendingInitialAnchor, false)) {
+          this.pendingInitialAnchor = "";
+        }
       }
     });
   }
@@ -72,7 +141,17 @@ export class SectionAnchorTracker {
     this.activeRoute = route;
     this.userHasScrolled = false;
 
+    const parsed = getCurrentParsedHash();
+    const rawTarget = parsed.route === route ? (parsed.sectionAnchor ?? "") : "";
+    const targetAnchor = isSubTabOnlyAnchor(route, rawTarget) ? "" : rawTarget;
+
     if (!isVerticalSectionRoute(route)) {
+      if (targetAnchor) {
+        this.pendingInitialAnchor = targetAnchor;
+        this.suppressSpyUntil = performance.now() + 500;
+        this.scrollToAnchorWithRetry(targetAnchor, false);
+        return;
+      }
       this.pendingInitialAnchor = "";
       this.suppressSpyUntil = performance.now() + 350;
       window.scrollTo({ top: wasCached && savedScrollY ? savedScrollY : 0, behavior: "auto" });
@@ -80,13 +159,10 @@ export class SectionAnchorTracker {
     }
 
     this.ensureAutoAnchors();
-    const parsed = getCurrentParsedHash();
-    const targetAnchor = parsed.route === route ? (parsed.sectionAnchor ?? "") : "";
 
-    // When returning to an already-mounted cached route, restore its exact savedScrollY
-    // synchronously on frame 0 so the page is already at its final vertical scroll position
-    // while sliding in horizontally (no delayed 80/220/480ms anchor jumps).
-    if (wasCached && typeof savedScrollY === "number") {
+    // When returning to an already-mounted cached route WITHOUT an explicit section target in the URL,
+    // restore its exact savedScrollY synchronously on frame 0.
+    if (!targetAnchor && wasCached && typeof savedScrollY === "number") {
       this.pendingInitialAnchor = "";
       this.suppressSpyUntil = performance.now() + 380;
       window.scrollTo({ top: savedScrollY, behavior: "auto" });
@@ -101,11 +177,9 @@ export class SectionAnchorTracker {
       return;
     }
 
-    // First-time mount with an explicit #/<route>/<section> hash: jump immediately on frame 0
+    // Explicit #/<route>/<section> target (initial mount or cached view): scroll immediately with async settle retry
     this.suppressSpyUntil = performance.now() + 500;
-    this.ensureAutoAnchors();
-    this.scrollToAnchor(targetAnchor, false);
-    this.pendingInitialAnchor = "";
+    this.scrollToAnchorWithRetry(targetAnchor, wasCached);
   }
 
   public destroy(): void {
@@ -152,10 +226,10 @@ export class SectionAnchorTracker {
       }
     });
 
-    root.querySelectorAll<HTMLElement>("section.settings-section").forEach((sec) => {
+    root.querySelectorAll<HTMLElement>("section.settings-section, .card, .rc-canvas-panel").forEach((sec) => {
       if (sec.dataset.sectionAnchor) return;
-      const h2 = sec.querySelector("h2");
-      const base = slugifyHeading(h2?.textContent ?? "");
+      const heading = sec.querySelector("h2, h3, .card-title, .rc-panel-title");
+      const base = slugifyHeading(heading?.textContent ?? "");
       if (!base) return;
       let slug = base;
       let i = 2;
@@ -182,6 +256,48 @@ export class SectionAnchorTracker {
     return list;
   }
 
+  private findMatchingSection(rawAnchor: string): HTMLElement | null {
+    const slug = slugifyHeading(rawAnchor);
+    if (!slug) return null;
+    const sections = this.getVisibleSections();
+    const exact = sections.find((el) => el.dataset.sectionAnchor === slug);
+    if (exact) return exact;
+
+    const aliases = SECTION_ANCHOR_ALIASES[slug];
+    if (aliases) {
+      for (const cand of aliases) {
+        const hit = sections.find((el) => el.dataset.sectionAnchor === cand);
+        if (hit) return hit;
+      }
+    }
+
+    return (
+      sections.find((el) => {
+        const a = el.dataset.sectionAnchor || "";
+        return a.includes(slug) || slug.includes(a);
+      }) ?? null
+    );
+  }
+
+  private scrollToAnchorWithRetry(anchor: string, smooth: boolean): void {
+    this.clearSettleTimers();
+    if (this.scrollToAnchor(anchor, smooth)) {
+      this.pendingInitialAnchor = "";
+      return;
+    }
+    const t1 = window.setTimeout(() => {
+      if (this.scrollToAnchor(anchor, smooth)) {
+        this.pendingInitialAnchor = "";
+      }
+    }, 60);
+    const t2 = window.setTimeout(() => {
+      if (this.scrollToAnchor(anchor, smooth)) {
+        this.pendingInitialAnchor = "";
+      }
+    }, 180);
+    this.settleTimers.push(t1, t2);
+  }
+
   private scrollToAnchor(anchor: string, smooth: boolean): boolean {
     if (!anchor) {
       this.suppressSpyUntil = performance.now() + (smooth ? 450 : 220);
@@ -189,14 +305,16 @@ export class SectionAnchorTracker {
       return true;
     }
 
-    const sections = this.getVisibleSections();
-    const match = sections.find((el) => el.dataset.sectionAnchor === anchor);
+    const match = this.findMatchingSection(anchor);
     if (!match) return false;
 
     const topbarH = document.querySelector<HTMLElement>(".topbar")?.offsetHeight || 64;
+    const subHeaderH =
+      document.querySelector<HTMLElement>(".view.is-active .races-page-topbar, .view.is-active .practice-page-topbar")
+        ?.offsetHeight || 0;
     const targetTop = Math.max(
       0,
-      Math.round(window.scrollY + match.getBoundingClientRect().top - topbarH - 18)
+      Math.round(window.scrollY + match.getBoundingClientRect().top - topbarH - subHeaderH - 18)
     );
     this.suppressSpyUntil = performance.now() + (smooth ? 520 : 280);
     window.scrollTo({ top: targetTop, behavior: smooth ? "smooth" : "auto" });

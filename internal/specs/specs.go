@@ -11,3 +11,6 @@ var OpenAPIYAML string
 
 //go:embed asyncapi.yaml
 var AsyncAPIYAML string
+
+//go:embed SKILL.md
+var SkillMarkdown string

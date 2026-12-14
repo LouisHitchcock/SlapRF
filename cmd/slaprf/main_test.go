@@ -1,9 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -60,5 +64,30 @@ func TestWrapLoopbackLocalhostRedirect(t *testing.T) {
 	h.ServeHTTP(recAPI, reqAPI)
 	if recAPI.Code != http.StatusOK {
 		t.Fatalf("GET /v1/state on localhost status = %d, want %d", recAPI.Code, http.StatusOK)
+	}
+}
+
+func TestSkillSubcommandInstallAndPrint(t *testing.T) {
+	var outBuf, errBuf bytes.Buffer
+	if code := runSkillSubcommand([]string{"print"}, &outBuf, &errBuf); code != 0 {
+		t.Fatalf("slaprf skill print exited %d: %s", code, errBuf.String())
+	}
+	printed := outBuf.String()
+	if !strings.Contains(printed, "name: slaprf") || !strings.Contains(printed, "slaprf mcp") {
+		t.Fatalf("unexpected printed SKILL.md content: %q", printed)
+	}
+
+	destDir := filepath.Join(t.TempDir(), "skills", "slaprf")
+	outBuf.Reset()
+	errBuf.Reset()
+	if code := runSkillSubcommand([]string{"install", "-dir", destDir}, &outBuf, &errBuf); code != 0 {
+		t.Fatalf("slaprf skill install exited %d: %s", code, errBuf.String())
+	}
+	diskBytes, err := os.ReadFile(filepath.Join(destDir, "SKILL.md"))
+	if err != nil {
+		t.Fatalf("read installed SKILL.md: %v", err)
+	}
+	if string(diskBytes) != printed {
+		t.Fatalf("installed SKILL.md did not match printed SKILL.md")
 	}
 }

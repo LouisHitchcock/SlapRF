@@ -564,7 +564,14 @@ export class PracticeView extends Component {
     }
 
     const rawPane = (target.pane || "").trim().toLowerCase();
-    const requestedPane = (rawPane === "run" ? "overview" : rawPane) as MobilePracticeTab;
+    const effectivePane = rawPane || (this.activeTab === "session" ? "overview" : "");
+    const requestedPane = (
+      effectivePane === "run" || effectivePane === "session"
+        ? "overview"
+        : effectivePane === "ai-training" || effectivePane === "ml"
+          ? "ai"
+          : effectivePane
+    ) as MobilePracticeTab;
     this.pendingRouteTarget = null;
     this.resolvingSessionId = "";
     this.setTab("session", false);
@@ -581,6 +588,7 @@ export class PracticeView extends Component {
     ) {
       this.setMobilePracticeTab(requestedPane, null, false);
     }
+    this.syncUrlAndTopBar(false);
   }
 
   private setTab(next: PracticeViewTab, pushHistory = false): void {
@@ -641,9 +649,10 @@ export class PracticeView extends Component {
     const sessSlug = sess
       ? slugifyPracticeName(sess.name || "Practice Session")
       : undefined;
+    const curFrag = getCurrentParsedHash().sectionAnchor;
     const desiredHash =
       this.activeTab === "session"
-        ? buildPracticeHash("session", sessSlug)
+        ? buildPracticeHash("session", sessSlug, this.mobilePracticeTab, curFrag)
         : buildPracticeHash("directory");
     if (location.hash !== desiredHash) {
       if (pushHistory) {
@@ -968,6 +977,7 @@ export class PracticeView extends Component {
       const nextTab = mobileTabBtn.dataset.practiceMobileTab as MobilePracticeTab | undefined;
       if (nextTab) {
         this.setMobilePracticeTab(nextTab, mobileTabBtn);
+        this.syncUrlAndTopBar(true);
       }
       return;
     }

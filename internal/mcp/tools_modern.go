@@ -9,21 +9,21 @@ import (
 )
 
 func (s *Server) registerModernTools() {
-	// 1. ui_control — Navigate open SlapRF UI tabs, configure Race Announcer / audio, speak phrases, or switch theme.
+	// 1. ui_control — Navigate open SlapRF UI tabs, switch subtabs, scroll to subsections, configure Race Announcer / audio, speak phrases, or switch theme.
 	s.registerTool(Tool{
 		Name:        "ui_control",
-		Description: "Control open SlapRF browser/app UI screens in real time: navigate to any view ('practice', 'races', 'pilots', 'pilot', 'signals', 'network', 'poe', 'flasher', 'gatecam', 'laprf-emulator', 'sim', 'settings', 'tutorials', 'about'), switch subtabs/sections, configure Race Announcer voice & lap callouts, speak custom announcements aloud over the PA, or switch Dark/Light/Auto theme.",
+		Description: "Control open SlapRF browser/app UI screens in real time: navigate to any view ('races', 'practice', 'pilots', 'pilot', 'debug', 'network', 'poe', 'flasher', 'gatecam', 'laprf-emulator', 'sim', 'settings', 'tutorials', 'about'), switch workspace subtabs ('tab'), scroll directly to any subsection ('section'), configure Race Announcer voice & lap callouts, speak custom announcements aloud over the PA, or switch Dark/Light/Auto theme.",
 		InputSchema: objSchema(map[string]any{
 			"action":    propEnum("UI action to perform", "navigate", "configure_announcer", "speak", "set_theme"),
-			"view":      propEnum("Target UI screen when action='navigate'", "practice", "races", "pilots", "pilot", "signals", "network", "poe", "flasher", "gatecam", "laprf-emulator", "sim", "settings", "tutorials", "about"),
-			"sessionId": propString("Optional practice sessionId or raceId/slug to open when navigating to 'practice' or 'races'"),
-			"tab":       propString("Optional subtab when navigating to 'races' ('directory', 'pilots', 'track', 'format', 'edit', 'control', 'review', 'analytics', 'multigp') or 'practice' ('directory', 'session')"),
-			"stage":     propInt("Optional 1-based stage index when navigating to 'races'"),
-			"slotIndex": propInt("Optional 0-based pilot slot index when navigating to 'pilot'"),
-			"section":   propString("Optional settings anchor when navigating to 'settings' ('datasource', 'ai-mcp', 'multigp', 'announcer', 'gatecam', 'laprf-emulator', 'authentication', 'persistence', 'diagnostics')"),
+			"view":      propEnum("Target UI screen when action='navigate' ('debug' is the top-level Debug/SDR page; use view='races', tab='signals' or view='practice', tab='signals' for in-race or in-practice Signals tabs)", "practice", "races", "pilots", "pilot", "debug", "signals", "network", "poe", "flasher", "gatecam", "laprf-emulator", "sim", "settings", "tutorials", "about"),
+			"sessionId": propString("Optional practice sessionId/slug or raceId/slug (use 'active' or omit to stay on the currently open race/practice session)"),
+			"tab":       propString("Workspace subtab when action='navigate': for 'races' use 'directory', 'setup' (or 'edit'/'format'), 'track', 'pilots', 'queue', 'run' (or 'control'), 'schedule', 'standings', 'review', 'signals', 'analytics', 'multigp'; for 'practice' use 'directory', 'track', 'pilots', 'run' (or 'session'), 'laps', 'review', 'trends', 'signals', 'analytics', 'ai'; for 'gatecam' use 'live', 'passes', 'review', 'stats', 'settings'"),
+			"stage":     propInt("Optional 1-based stage index when navigating to 'races' tab='setup'/'edit'"),
+			"slotIndex": propInt("Optional 1-based pilot slot index when navigating to 'pilot' analytics"),
+			"section":   propString("Optional vertical subsection anchor to scroll into view on ANY screen or subtab: Settings ('datasource', 'ai-mcp', 'multigp', 'announcer', 'gatecam', 'laprf-emulator', 'authentication', 'persistence', 'diagnostics'); Track tab ('track', 'crossing-detector', 'timing-rules'); Analytics ('overview', 'lap-comparison', 'section-splits', 'recommendations'); Network ('connection', 'topology', 'timer'); Debug ('connection', 'self-test', 'status-health', 'monitored-channels', 'signal-noise', 'spectrum-scan', 'serial-console', 'live-log'); Simulator ('course', 'pilots', 'boards', 'multigp'); Flasher ('reader', 'writer', 'eraser'); PoE Bridge ('status', 'network', 'serial', 'maintenance'); LapRF Emulator ('status', 'connection'); About ('version', 'author', 'youtube', 'github', 'donations', 'licenses')"),
 			"videoId":   propString("Optional tutorial video ID when navigating to 'tutorials'"),
 			"announcer": propObject("Race Announcer preferences when action='configure_announcer': { enabled?: bool, qualifierLapCallouts?: bool, raceLapCallouts?: bool, keepScreenAwake?: bool, voiceURI?: string, rate?: number (0.5..2.0), volume?: number (0.0..1.0) }"),
-			"text":      propString("Phrase to speak aloud over the Race Announcer when action='speak'"),
+			"text":      propString("Phrase to speak aloud over the Race Announcer PA when action='speak'"),
 			"theme":     propEnum("UI color theme when action='set_theme'", "dark", "light", "auto"),
 		}, "action"),
 		Annotations: mutAnnotations("Control Live UI, Announcer & Theme", false),

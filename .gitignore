@@ -88,5 +88,6 @@ slaprf.log*
 /docs-site/static/firmware/
 /docs-site/static/models/
 /docs-site/static/specs/
+/docs-site/static/skills/
 /docs-site/static/benchmarks/
 /docs-site/data/benchmarks.json

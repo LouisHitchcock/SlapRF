@@ -23,7 +23,6 @@ import { SectionAnchorTracker } from "../core/section_anchors";
 import { scanSettingsIntroCollapse } from "../core/settings_intro";
 import { scanTableScrollIndicators } from "../core/table_scroll";
 import { Announcer } from "../services/announcer";
-import { sharedAiAssistantService } from "../services/ai_assistant_service";
 import { ApiClient } from "../services/api_client";
 import {
   capabilitiesSnapshot,
@@ -114,12 +113,6 @@ export class AppShell extends Component {
     this.adopt(new Sidebar(this.slot("sidebar"), store, router));
     this.adopt(new TopBar(this.slot("topbar"), store, api, router, announcer));
     this.adopt(new AiAssistantDrawer(this.slot("ai-drawer")));
-    sharedAiAssistantService.registerReplySpeaker((phrase) => {
-      this.announcer.speakImmediate(phrase);
-    });
-    this.onDispose(() => {
-      sharedAiAssistantService.registerReplySpeaker(null);
-    });
 
     const syncSidebarCollapsed = () => {
       this.el.classList.toggle("is-sidebar-collapsed", isSidebarCollapsed());

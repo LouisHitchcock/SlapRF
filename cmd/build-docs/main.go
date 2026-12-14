@@ -55,6 +55,16 @@ func main() {
 	if err := os.WriteFile(filepath.Join(specsDir, "asyncapi.yaml"), []byte(specs.AsyncAPIYAML), 0o644); err != nil {
 		log.Fatalf("[build-docs] write asyncapi.yaml: %v", err)
 	}
+	if err := os.WriteFile(filepath.Join(specsDir, "SKILL.md"), []byte(specs.SkillMarkdown), 0o644); err != nil {
+		log.Fatalf("[build-docs] write specs/SKILL.md: %v", err)
+	}
+	skillDocsDir := filepath.Join(*docsDir, "static", "skills", "slaprf")
+	if err := os.MkdirAll(skillDocsDir, 0o755); err != nil {
+		log.Fatalf("[build-docs] mkdir %s: %v", skillDocsDir, err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDocsDir, "SKILL.md"), []byte(specs.SkillMarkdown), 0o644); err != nil {
+		log.Fatalf("[build-docs] write skills/slaprf/SKILL.md: %v", err)
+	}
 	if err := os.MkdirAll(fwDir, 0o755); err != nil {
 		log.Fatalf("[build-docs] mkdir %s: %v", fwDir, err)
 	}

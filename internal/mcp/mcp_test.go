@@ -966,6 +966,23 @@ func TestMCPBracketEditorControlsAndFullSpecDiscovery(t *testing.T) {
 	if isErr || hubConn["connected"] != true {
 		t.Fatalf("expected hub_usb set connected=true, got: %s", txt)
 	}
+
+	// 8. Verify GET /v1/specs/SKILL.md and byte-for-byte parity with repo-root skills/slaprf/SKILL.md
+	skillCall, isErr, txt := callTool(t, ts.URL, sid, 14, "slaprf_api_call", map[string]any{
+		"method": "GET",
+		"path":   "/v1/specs/SKILL.md",
+	})
+	skillText, _ := skillCall["text"].(string)
+	if isErr || !strings.Contains(skillText, "name: slaprf") {
+		t.Fatalf("GET /v1/specs/SKILL.md failed: %s", txt)
+	}
+	rootSkillBytes, err := os.ReadFile(filepath.Join("..", "..", "skills", "slaprf", "SKILL.md"))
+	if err != nil {
+		t.Fatalf("read skills/slaprf/SKILL.md: %v", err)
+	}
+	if string(rootSkillBytes) != skillText {
+		t.Fatalf("skills/slaprf/SKILL.md drifted from internal/specs/SKILL.md")
+	}
 }
 
 func toStrings(v any) []string {

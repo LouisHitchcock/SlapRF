@@ -2830,9 +2830,16 @@ export class RacesView extends Component {
     const raceSlug = cur.raceId
       ? slugifyRaceName(cur.config.eventName || "Race")
       : undefined;
+    const curFrag = getCurrentParsedHash().sectionAnchor;
     const desired = this.showDirectory
       ? buildRacesHash("directory")
-      : buildRacesHash(this.activeTab, raceSlug, this.getCurrentViewStage(cur));
+      : buildRacesHash(
+          this.activeTab,
+          raceSlug,
+          this.getCurrentViewStage(cur),
+          this.activeTab === "control" ? this.mobileControlView : undefined,
+          curFrag
+        );
     if (location.hash !== desired) {
       if (pushHistory) {
         pushAppHash(desired);
@@ -2927,6 +2934,11 @@ export class RacesView extends Component {
 
     const curRace = this.currentRace;
     const nextTab: WorkspaceTab = target.tab === "format" ? "edit" : target.tab;
+    const nextCtrlPane =
+      nextTab === "control" ? (target.controlPane ?? "live") : null;
+    if (nextCtrlPane) {
+      this.mobileControlView = nextCtrlPane;
+    }
 
     if (target.stage && nextTab === "edit") {
       this.bracketStage = target.stage;
@@ -2944,6 +2956,9 @@ export class RacesView extends Component {
       this.syncWorkspaceHash(pushHistory);
       this.lastSig = "";
       this.render();
+      if (nextCtrlPane === "signals") {
+        this.syncRaceSignalsChartDom();
+      }
       return;
     }
 
@@ -6236,8 +6251,10 @@ export class RacesView extends Component {
         if (prevView !== nextView) {
           this.triggerDesktopWorkspaceFade(false);
         }
+        this.syncWorkspaceHash(true);
         this.syncLastSig();
       } else {
+        this.syncWorkspaceHash(true);
         this.lastSig = "";
         this.render();
         this.triggerDesktopWorkspaceFade(false);

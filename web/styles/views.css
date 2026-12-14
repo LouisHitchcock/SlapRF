@@ -3483,6 +3483,47 @@ html[data-theme="light"] .bar-time {
   opacity: 0.38;
   cursor: default;
 }
+.ai-drawer-icon-btn.is-muted {
+  color: var(--text-3);
+}
+.ai-drawer-audio-bar[hidden],
+.ai-drawer-icon-btn[hidden] {
+  display: none !important;
+}
+.ai-drawer-audio-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+  flex-shrink: 0;
+}
+.ai-drawer-audio-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.ai-drawer-sink-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  outline: none;
+}
+.ai-drawer-sink-select:focus {
+  border-color: var(--accent);
+}
 
 .ai-drawer-feed {
   flex: 1 1 auto;

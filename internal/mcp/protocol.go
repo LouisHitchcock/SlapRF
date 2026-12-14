@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"slaprf/internal/applog"
+	"slaprf/internal/specs"
 )
 
 const (
@@ -895,6 +896,13 @@ func RegisterSpecRoutes(mux *http.ServeMux) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(w, embeddedAsyncAPISpec)
+	})
+	mux.HandleFunc("GET /v1/specs/SKILL.md", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+		w.Header().Set("Content-Disposition", `inline; filename="SKILL.md"`)
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, specs.SkillMarkdown)
 	})
 }
 

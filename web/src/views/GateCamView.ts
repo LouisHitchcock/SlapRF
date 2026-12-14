@@ -1,6 +1,11 @@
 import { getAndroidBridge } from "../core/android_bridge";
 import { Component } from "../core/component";
 import { icons } from "../core/icons";
+import {
+  getCurrentParsedHash,
+  onSectionAnchorChange,
+  pushAppHash,
+} from "../core/router";
 import { resolveBackendUrl } from "../services/capabilities";
 import { sharedGateCamService } from "../services/gatecam_service";
 import type { AppStore } from "../state/store";
@@ -280,6 +285,31 @@ export class GateCamView extends Component {
       sharedGateCamService.subscribe(() => {
         if (this.isActive) {
           void this.refreshState();
+        }
+      })
+    );
+
+    const applyHashSubTab = (): void => {
+      const parsed = getCurrentParsedHash();
+      if (parsed.route !== "gatecam") return;
+      const cand = (location.hash.replace(/^#\/?gatecam\/?/i, "").split(/[?#]/)[0] || "")
+        .trim()
+        .toLowerCase();
+      if (
+        cand === "live" ||
+        cand === "passes" ||
+        cand === "review" ||
+        cand === "stats" ||
+        cand === "settings"
+      ) {
+        this.setSubTab(cand, false);
+      }
+    };
+    applyHashSubTab();
+    this.onDispose(
+      onSectionAnchorChange((_anchor, route) => {
+        if (route === "gatecam") {
+          applyHashSubTab();
         }
       })
     );
@@ -795,12 +825,18 @@ export class GateCamView extends Component {
     }
   }
 
-  private setSubTab(next: SubTab): void {
+  private setSubTab(next: SubTab, pushHistory = true): void {
     if (this.subTab === next) return;
     if (next !== "review") {
       this.stopPlayback(false);
     }
     this.subTab = next;
+    if (pushHistory && getCurrentParsedHash().route === "gatecam") {
+      const desired = next === "live" ? "#/gatecam" : `#/gatecam/${next}`;
+      if (location.hash !== desired) {
+        pushAppHash(desired);
+      }
+    }
     if (next === "review" && !this.inspectPass && !this.inspectLoading) {
       const targetId = this.inspectPassId || this.state?.passes[0]?.passId || 0;
       if (targetId > 0) {

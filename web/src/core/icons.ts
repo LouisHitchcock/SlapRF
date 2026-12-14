@@ -73,6 +73,11 @@ export const icons = {
   spinner: (s?: number) => svg(`<path d="M21 12a9 9 0 1 1-6.219-8.56"/>`, s),
   speaker: (s?: number) => svg(`<path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>`, s),
   speakerOff: (s?: number) => svg(`<path d="M11 5 6 9H3v6h3l5 4z"/><path d="m16 9 6 6M22 9l-6 6"/>`, s),
+  headphones: (s?: number) =>
+    svg(
+      `<path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3"/>`,
+      s
+    ),
   stop: (s?: number) => svg(`<rect x="6" y="6" width="12" height="12" rx="1.5"/>`, s),
   checkered: (s = 16) =>
     `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" shape-rendering="geometricPrecision" aria-hidden="true"><rect x="2" y="4.5" width="20" height="15" rx="2" stroke="currentColor" stroke-width="1.75"/><g fill="currentColor"><rect x="2" y="4.5" width="5" height="5"/><rect x="12" y="4.5" width="5" height="5"/><rect x="7" y="9.5" width="5" height="5"/><rect x="17" y="9.5" width="5" height="5"/><rect x="2" y="14.5" width="5" height="5"/><rect x="12" y="14.5" width="5" height="5"/></g></svg>`,

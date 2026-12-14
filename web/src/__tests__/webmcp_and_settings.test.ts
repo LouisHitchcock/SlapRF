@@ -1,6 +1,8 @@
-import { resetRouterStateForTest, Router } from "../core/router";
+import { parseHashState, resetRouterStateForTest, Router } from "../core/router";
+import { SectionAnchorTracker } from "../core/section_anchors";
 import { getAppTheme, setAppTheme } from "../core/theme";
 import { Announcer } from "../services/announcer";
+import { AiAudioOutputService } from "../services/ai_audio_output";
 import { AiAssistantService } from "../services/ai_assistant_service";
 import { ApiClient } from "../services/api_client";
 import { probeCapabilities } from "../services/capabilities";
@@ -538,6 +540,256 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
     } finally {
       await usbPool.disconnectSimulatedPorts();
       fetchSpy.restore();
+      if (prevSaved === null) {
+        window.localStorage.removeItem("slaprf.backend.url");
+      } else {
+        window.localStorage.setItem("slaprf.backend.url", prevSaved);
+      }
+      await probeCapabilities();
+    }
+  });
+
+  it("navigates all Race, Practice, and GateCam sub-tabs (Signals -> Run, Schedule, Standings) and scrolls subsections even on cached views", () => {
+    const prevHash = location.hash;
+    resetRouterStateForTest();
+    const router = new Router();
+    const store = makeStore({
+      simulatorRunning: true,
+      practiceState: {
+        initialized: true,
+        activeSessionId: "warmup-pack",
+        selectedSessionId: "warmup-pack",
+        sessions: [
+          {
+            sessionId: "warmup-pack",
+            name: "Warmup Pack",
+            active: true,
+            paused: false,
+            createdAt: "2026-12-13T20:00:00Z",
+            pilotSlots: [1, 2],
+            tags: [],
+          },
+        ],
+      },
+    });
+    const fakeAnnouncer = {
+      prefs: { enabled: true },
+      updatePrefs: () => undefined,
+      speakImmediate: () => undefined,
+    } as unknown as Announcer;
+
+    const outlet = mountHtml(`
+      <div class="view is-active">
+        <section class="settings-section" data-section-anchor="datasource" style="height:500px"><h2>Datasource</h2></section>
+        <section class="settings-section" data-section-anchor="persistence" style="height:500px"><h2>Persistence</h2></section>
+      </div>
+    `);
+    const tracker = new SectionAnchorTracker(outlet, store);
+    const scrollCalls: number[] = [];
+    const scrollSpy = spyOn(window, "scrollTo");
+    scrollSpy.mockImplementation(((arg?: ScrollToOptions | number) => {
+      if (typeof arg === "object" && arg && typeof arg.top === "number") {
+        scrollCalls.push(arg.top);
+      }
+    }) as typeof window.scrollTo);
+
+    try {
+      const raceId = store.raceState.raceId || "race-1";
+
+      // Race Signals -> Run -> Schedule -> Standings -> Track#timing-rules (omitting sessionId resolves active race!)
+      applyRemoteUICommand({ action: "navigate", view: "races", sessionId: raceId, tab: "signals" }, { store, announcer: fakeAnnouncer });
+      expect(location.hash).toBe(`#/races/${encodeURIComponent(raceId)}/signals`);
+      expect(parseHashState(location.hash)?.races?.controlPane).toBe("signals");
+
+      applyRemoteUICommand({ action: "navigate", view: "races", tab: "run" }, { store, announcer: fakeAnnouncer });
+      expect(location.hash).toBe(`#/races/${encodeURIComponent(raceId)}/control`);
+      expect(parseHashState(location.hash)?.races?.tab).toBe("control");
+
+      applyRemoteUICommand({ action: "navigate", view: "races", tab: "schedule" }, { store, announcer: fakeAnnouncer });
+      expect(location.hash).toBe(`#/races/${encodeURIComponent(raceId)}/schedule`);
+      expect(parseHashState(location.hash)?.races?.controlPane).toBe("schedule");
+
+      applyRemoteUICommand({ action: "navigate", view: "races", tab: "standings" }, { store, announcer: fakeAnnouncer });
+      expect(location.hash).toBe(`#/races/${encodeURIComponent(raceId)}/standings`);
+      expect(parseHashState(location.hash)?.races?.controlPane).toBe("standings");
+
+      applyRemoteUICommand(
+        { action: "navigate", view: "races", tab: "track", section: "timing-rules" },
+        { store, announcer: fakeAnnouncer }
+      );
+      expect(location.hash).toBe(`#/races/${encodeURIComponent(raceId)}/track#timing-rules`);
+      expect(parseHashState(location.hash)?.sectionAnchor).toBe("timing-rules");
+
+      // Practice Signals -> Run -> Pilots -> Track#crossing-detector
+      applyRemoteUICommand({ action: "navigate", view: "practice", tab: "signals" }, { store, announcer: fakeAnnouncer });
+      expect(location.hash).toBe("#/practice/warmup-pack/signals");
+      expect(parseHashState(location.hash)?.practice?.pane).toBe("signals");
+
+      applyRemoteUICommand({ action: "navigate", view: "practice", tab: "run" }, { store, announcer: fakeAnnouncer });
+      expect(location.hash).toBe("#/practice/warmup-pack");
+
+      applyRemoteUICommand(
+        { action: "navigate", view: "practice", tab: "track", section: "crossing-detector" },
+        { store, announcer: fakeAnnouncer }
+      );
+      expect(location.hash).toBe("#/practice/warmup-pack/track#crossing-detector");
+      expect(parseHashState(location.hash)?.sectionAnchor).toBe("crossing-detector");
+
+      // GateCam sub-tab
+      applyRemoteUICommand({ action: "navigate", view: "gatecam", tab: "passes" }, { store, announcer: fakeAnnouncer });
+      expect(location.hash).toBe("#/gatecam/passes");
+
+      // Cached Settings view subsection scrolling (`wasCached = true` must still scroll to `persistence`, not 0!)
+      scrollCalls.length = 0;
+      applyRemoteUICommand({ action: "navigate", view: "settings", section: "persistence" }, { store, announcer: fakeAnnouncer });
+      expect(location.hash).toBe("#/setup/persistence");
+      tracker.onRouteMounted("setup", 0, true);
+      expect(scrollCalls.some((top) => top > 100)).toBe(true);
+    } finally {
+      tracker.destroy();
+      scrollSpy.restore();
+      router.destroyWindowListeners();
+      location.hash = prevHash;
+    }
+  });
+
+  it("isolates AI Assistant voice replies onto selectable headset audio sink and renders SKILL.md controls", async () => {
+    const prevSaved = window.localStorage.getItem("slaprf.backend.url");
+    const prevSink = window.localStorage.getItem("slaprf.ai.audio_sink.v1");
+    window.localStorage.removeItem("slaprf.ai.audio_sink.v1");
+
+    const navMedia = navigator.mediaDevices;
+    const prevEnum = navMedia?.enumerateDevices;
+    let mockDevices: MediaDeviceInfo[] = [
+      { deviceId: "default", groupId: "g1", kind: "audiooutput", label: "PA Speakers", toJSON: () => ({}) },
+    ];
+    if (navMedia) {
+      navMedia.enumerateDevices = async () => mockDevices;
+    }
+
+    const protoAny = HTMLMediaElement.prototype as unknown as {
+      setSinkId?: (id: string) => Promise<void>;
+    };
+    const prevSetSinkId = protoAny.setSinkId;
+    const appliedSinks: string[] = [];
+    protoAny.setSinkId = async (id: string) => {
+      appliedSinks.push(id);
+    };
+    const playSpy = spyOn(HTMLMediaElement.prototype, "play");
+    playSpy.mockImplementation(async function (this: HTMLMediaElement) {
+      window.setTimeout(() => this.dispatchEvent(new Event("ended")), 5);
+    });
+
+    let ttsCalls = 0;
+    const fetchSpy = spyOn(window, "fetch");
+    fetchSpy.mockImplementation((async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/v1/capabilities")) {
+        return new Response(
+          JSON.stringify({
+            portable: true,
+            version: "0.0.16",
+            hostname: "race-desk",
+            storageBackend: "bbolt",
+            nativeEngine: true,
+            nativeUsb: true,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.includes("/v1/ai/status")) {
+        return new Response(
+          JSON.stringify({
+            supported: true,
+            available: true,
+            config: { enabled: true, provider: "antigravity", effort: "low", speakReplies: true },
+            providers: [
+              {
+                id: "antigravity",
+                name: "Antigravity",
+                binaryName: "agy",
+                installed: true,
+                loggedIn: true,
+                account: "director@slaprf.app",
+                detail: "Signed in",
+              },
+            ],
+            busy: false,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.endsWith("/v1/ai/tts")) {
+        ttsCalls++;
+        return new Response(new Uint8Array([0x49, 0x44, 0x33, 0x04]), {
+          status: 200,
+          headers: { "Content-Type": "audio/mpeg" },
+        });
+      }
+      return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+    }) as typeof window.fetch);
+
+    try {
+      window.localStorage.removeItem("slaprf.backend.url");
+      await probeCapabilities();
+
+      const audioOut = new AiAudioOutputService();
+      const aiSvc = new AiAssistantService(audioOut);
+      await aiSvc.refreshNow(true);
+      await audioOut.refreshDevices(false);
+
+      const host = mountHtml(`<div data-card></div><div data-drawer></div>`);
+      const card = new McpSettingsCard(host.querySelector("[data-card]")!, aiSvc);
+      const drawer = new AiAssistantDrawer(host.querySelector("[data-drawer]")!, aiSvc);
+      aiSvc.openDrawer();
+
+      // 1 output device -> drawer output selector stays hidden; SKILL.md install & download controls rendered
+      const audioBar = host.querySelector<HTMLElement>('[data-testid="ai-drawer-audio-bar"]')!;
+      expect(audioBar.hidden).toBe(true);
+      expect(host.querySelector('[data-testid="mcp-skill-snippet"]') !== null).toBe(true);
+      expect(host.querySelector('[data-testid="download-skill-md-link"]')?.getAttribute("href")).toBe(
+        "/v1/specs/SKILL.md"
+      );
+
+      // Plug in a second audio output (USB Racing Headset) -> Output dropdown appears in both AI Drawer & Settings!
+      mockDevices = [
+        { deviceId: "default", groupId: "g1", kind: "audiooutput", label: "PA Speakers", toJSON: () => ({}) },
+        {
+          deviceId: "usb-headset-1",
+          groupId: "g2",
+          kind: "audiooutput",
+          label: "USB Racing Headset",
+          toJSON: () => ({}),
+        },
+      ];
+      await audioOut.refreshDevices(false);
+      expect(audioBar.hidden).toBe(false);
+      expect(host.querySelector('[data-testid="inapp-ai-sink-select"]') !== null).toBe(true);
+
+      // Select headset and play AI spoken reply -> routes to setSinkId("usb-headset-1") via /v1/ai/tts
+      await aiSvc.setAudioSinkId("usb-headset-1");
+      await audioOut.speak("Switched to Run tab.");
+      expect(ttsCalls).toBe(1);
+      expect(appliedSinks.includes("usb-headset-1")).toBe(true);
+
+      drawer.destroy();
+      card.destroy();
+    } finally {
+      playSpy.restore();
+      if (prevSetSinkId === undefined) {
+        delete protoAny.setSinkId;
+      } else {
+        protoAny.setSinkId = prevSetSinkId;
+      }
+      if (navMedia && prevEnum) {
+        navMedia.enumerateDevices = prevEnum;
+      }
+      fetchSpy.restore();
+      if (prevSink === null) {
+        window.localStorage.removeItem("slaprf.ai.audio_sink.v1");
+      } else {
+        window.localStorage.setItem("slaprf.ai.audio_sink.v1", prevSink);
+      }
       if (prevSaved === null) {
         window.localStorage.removeItem("slaprf.backend.url");
       } else {

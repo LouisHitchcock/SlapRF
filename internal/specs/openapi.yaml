@@ -9372,6 +9372,31 @@ paths:
         "422":
           description: Selected AI CLI binary is not installed on the host machine
 
+  /v1/ai/tts:
+    post:
+      tags: [AI & MCP]
+      summary: Synthesize natural conversational speech (`audio/mpeg`) for In-App AI Assistant headset playback
+      operationId: postAiAssistantTts
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties:
+                text:
+                  type: string
+                voice:
+                  type: string
+      responses:
+        "200":
+          description: MP3 audio stream (`audio/mpeg`)
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "503":
+          description: Conversational cloud TTS unavailable (client falls back to isolated local neural voice)
+
   /v1/ai:reset:
     post:
       tags: [AI & MCP]
@@ -9417,6 +9442,15 @@ paths:
       responses:
         "200":
           description: AsyncAPI 3.0.0 YAML document (`application/yaml`)
+
+  /v1/specs/SKILL.md:
+    get:
+      tags: [AI & MCP]
+      summary: Download the installable SlapRF `SKILL.md` agent skill for Antigravity, Claude Code, and Claude Desktop
+      operationId: getSlaprfAgentSkillMarkdown
+      responses:
+        "200":
+          description: Agent Skill Markdown document (`text/markdown`)
 
 components:
   securitySchemes:

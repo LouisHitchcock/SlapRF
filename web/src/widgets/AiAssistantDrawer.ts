@@ -50,6 +50,10 @@ function clamp(val: number, min: number, max: number): number {
 export class AiAssistantDrawer extends Component {
   private readonly svc: AiAssistantService;
   private headEl!: HTMLElement;
+  private audioBarEl!: HTMLElement;
+  private sinkSelectEl!: HTMLSelectElement;
+  private speakToggleBtn!: HTMLButtonElement;
+  private detectAudioBtn!: HTMLButtonElement;
   private feedEl!: HTMLElement;
   private providersEl!: HTMLElement;
   private bannerEl!: HTMLElement;
@@ -60,6 +64,7 @@ export class AiAssistantDrawer extends Component {
   private lastOpen = false;
   private lastFeedSig = "";
   private lastProvidersSig = "";
+  private lastAudioSig = "";
 
   private customPos: { left: number; top: number } | null = null;
   private dragPointerId: number | null = null;
@@ -75,6 +80,7 @@ export class AiAssistantDrawer extends Component {
     this.buildFrame();
 
     this.listen(el, "click", this.handleClick);
+    this.listen(el, "change", this.handleChange);
     this.listen(el, "submit", this.handleSubmit);
     this.headEl.addEventListener("pointerdown", this.handleHeadPointerDown);
     this.headEl.addEventListener("pointermove", this.handleHeadPointerMove);
@@ -118,6 +124,27 @@ export class AiAssistantDrawer extends Component {
           <button
             type="button"
             class="ai-drawer-icon-btn"
+            data-ai-action="detect-audio"
+            data-testid="ai-drawer-detect-audio-btn"
+            title="Detect headset / audio outputs"
+            aria-label="Detect headset or audio outputs"
+            hidden
+          >
+            ${icons.headphones(15)}
+          </button>
+          <button
+            type="button"
+            class="ai-drawer-icon-btn"
+            data-ai-action="toggle-speak"
+            data-testid="ai-drawer-speak-toggle"
+            title="Toggle spoken AI replies"
+            aria-label="Toggle spoken AI replies"
+          >
+            ${icons.speaker(15)}
+          </button>
+          <button
+            type="button"
+            class="ai-drawer-icon-btn"
             data-ai-action="reset"
             title="Start new conversation"
             aria-label="Start new conversation"
@@ -144,6 +171,19 @@ export class AiAssistantDrawer extends Component {
             ${icons.close(16)}
           </button>
         </div>
+      </div>
+
+      <div class="ai-drawer-audio-bar" data-ai-audio-bar data-testid="ai-drawer-audio-bar" hidden>
+        <span class="ai-drawer-audio-label">
+          ${icons.headphones(13)}
+          <span>Output</span>
+        </span>
+        <select
+          class="ai-drawer-sink-select"
+          data-ai-sink-select
+          data-testid="ai-drawer-sink-select"
+          aria-label="AI Assistant audio output device"
+        ></select>
       </div>
 
       <div class="ai-drawer-feed" data-ai-feed></div>
@@ -181,6 +221,10 @@ export class AiAssistantDrawer extends Component {
       </form>`;
 
     this.headEl = this.el.querySelector<HTMLElement>("[data-ai-drag-handle]")!;
+    this.audioBarEl = this.el.querySelector<HTMLElement>("[data-ai-audio-bar]")!;
+    this.sinkSelectEl = this.el.querySelector<HTMLSelectElement>("[data-ai-sink-select]")!;
+    this.speakToggleBtn = this.el.querySelector<HTMLButtonElement>('[data-ai-action="toggle-speak"]')!;
+    this.detectAudioBtn = this.el.querySelector<HTMLButtonElement>('[data-ai-action="detect-audio"]')!;
     this.feedEl = this.el.querySelector<HTMLElement>("[data-ai-feed]")!;
     this.providersEl = this.el.querySelector<HTMLElement>("[data-ai-providers]")!;
     this.bannerEl = this.el.querySelector<HTMLElement>("[data-ai-banner]")!;
@@ -300,6 +344,13 @@ export class AiAssistantDrawer extends Component {
     void this.svc.sendPrompt(text, { viaVoice: false });
   };
 
+  private handleChange = (e: Event): void => {
+    const target = e.target as HTMLElement | null;
+    if (target === this.sinkSelectEl) {
+      void this.svc.setAudioSinkId(this.sinkSelectEl.value);
+    }
+  };
+
   private handleClick = (e: Event): void => {
     const target = e.target as HTMLElement;
 
@@ -346,6 +397,15 @@ export class AiAssistantDrawer extends Component {
       case "voice":
         this.svc.toggleVoiceListening();
         break;
+      case "toggle-speak":
+        void this.svc.updateConfig({ speakReplies: !this.svc.snapshot.config.speakReplies });
+        if (this.svc.snapshot.audioOutput.speaking) {
+          this.svc.audioOutput.stopSpeaking();
+        }
+        break;
+      case "detect-audio":
+        void this.svc.detectAudioOutputs(true);
+        break;
     }
   };
 
@@ -364,6 +424,7 @@ export class AiAssistantDrawer extends Component {
     this.applyPosition();
 
     this.syncProviders(snap);
+    this.syncAudioOutput(snap);
     this.syncFeed(snap);
     this.syncBannerAndControls(snap);
 
@@ -409,6 +470,48 @@ export class AiAssistantDrawer extends Component {
           </button>`;
       })
       .join("");
+  }
+
+  private syncAudioOutput(snap: AIAssistantSnapshot): void {
+    const speakOn = Boolean(snap.config.speakReplies);
+    const out = snap.audioOutput;
+    this.speakToggleBtn.innerHTML = speakOn ? icons.speaker(15) : icons.speakerOff(15);
+    this.speakToggleBtn.classList.toggle("is-muted", !speakOn);
+    this.speakToggleBtn.title = speakOn
+      ? "Spoken AI replies ON (isolated from PA Race Announcer) — click to mute"
+      : "Spoken AI replies muted — click to unmute";
+    this.speakToggleBtn.setAttribute(
+      "aria-label",
+      speakOn ? "Mute spoken AI replies" : "Unmute spoken AI replies"
+    );
+
+    const hasMultipleOutputs = out.sinkSelectionSupported && out.devices.length > 1;
+    this.detectAudioBtn.hidden = !(
+      speakOn &&
+      out.sinkSelectionSupported &&
+      !hasMultipleOutputs &&
+      !out.labelsUnlocked
+    );
+    this.audioBarEl.hidden = !(speakOn && hasMultipleOutputs);
+
+    if (speakOn && hasMultipleOutputs) {
+      const sig = `${out.selectedSinkId}|${out.devices.map((d) => `${d.deviceId}:${d.label}`).join(";")}`;
+      if (sig !== this.lastAudioSig) {
+        this.lastAudioSig = sig;
+        const effective = out.devices.some((d) => d.deviceId === out.selectedSinkId)
+          ? out.selectedSinkId
+          : "";
+        this.sinkSelectEl.innerHTML = out.devices
+          .map(
+            (d) =>
+              `<option value="${esc(d.deviceId)}" ${d.deviceId === effective ? "selected" : ""}>${esc(d.label)}</option>`
+          )
+          .join("");
+        this.sinkSelectEl.value = effective;
+      }
+    } else {
+      this.lastAudioSig = "";
+    }
   }
 
   private syncFeed(snap: AIAssistantSnapshot): void {

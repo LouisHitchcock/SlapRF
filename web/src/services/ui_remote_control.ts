@@ -2,9 +2,12 @@ import {
   buildPracticeHash,
   buildRacesHash,
   getCurrentParsedHash,
+  getPracticeTopBarContext,
+  getRacesTopBarContext,
   navigateToRouteSection,
   PracticeViewTab,
   pushAppHash,
+  RaceControlPane,
   RacesViewTab,
   RouteId,
 } from "../core/router";
@@ -153,40 +156,86 @@ function resolveRouteId(raw: string | undefined): RouteId | null {
   }
 }
 
-function resolveRacesTab(raw: string | undefined, hasRaceKey: boolean): RacesViewTab {
+function resolveRacesTarget(
+  raw: string | undefined,
+  hasRaceKey: boolean
+): { tab: RacesViewTab; controlPane?: RaceControlPane } {
   switch ((raw || "").trim().toLowerCase()) {
     case "directory":
-      return "directory";
+      return { tab: "directory" };
     case "pilots":
-      return "pilots";
+      return { tab: "pilots" };
     case "track":
-      return "track";
+      return { tab: "track" };
     case "format":
-    case "setup":
-      return "format";
+      return { tab: "format" };
     case "edit":
-      return "edit";
+    case "setup":
+    case "configure":
+      return { tab: "edit" };
     case "control":
     case "run":
+    case "live":
     case "heats":
-      return "control";
-    case "review":
-    case "leaderboard":
+      return { tab: "control", controlPane: "live" };
+    case "queue":
+      return { tab: "control", controlPane: "queue" };
+    case "schedule":
+      return { tab: "control", controlPane: "schedule" };
     case "standings":
-      return "review";
+    case "leaderboard":
+      return { tab: "control", controlPane: "standings" };
+    case "signals":
+    case "rssi":
+      return { tab: "control", controlPane: "signals" };
+    case "review":
+      return { tab: "review" };
     case "analytics":
-      return "analytics";
+      return { tab: "analytics" };
     case "multigp":
-      return "multigp";
+      return { tab: "multigp" };
     default:
-      return hasRaceKey ? "control" : "directory";
+      return hasRaceKey ? { tab: "control", controlPane: "live" } : { tab: "directory" };
+  }
+}
+
+function resolvePracticePane(raw: string | undefined): { tab: PracticeViewTab; pane?: string } {
+  switch ((raw || "").trim().toLowerCase()) {
+    case "directory":
+      return { tab: "directory" };
+    case "track":
+      return { tab: "session", pane: "track" };
+    case "pilots":
+      return { tab: "session", pane: "pilots" };
+    case "run":
+    case "overview":
+    case "session":
+    case "live":
+      return { tab: "session", pane: "run" };
+    case "laps":
+      return { tab: "session", pane: "laps" };
+    case "review":
+      return { tab: "session", pane: "review" };
+    case "trends":
+      return { tab: "session", pane: "trends" };
+    case "signals":
+    case "rssi":
+      return { tab: "session", pane: "signals" };
+    case "analytics":
+      return { tab: "session", pane: "analytics" };
+    case "ai":
+    case "ai-training":
+    case "ml":
+      return { tab: "session", pane: "ai" };
+    default:
+      return { tab: "directory" };
   }
 }
 
 /**
  * Applies a `"ui_command"` broadcast received from `/v1/ws/stream` (or invoked directly in-browser
- * via WebMCP) to navigate the open SlapRF UI, update Race Announcer preferences, speak custom PA
- * announcements, or switch Dark/Light theme.
+ * via WebMCP) to navigate the open SlapRF UI, switch workspace sub-tabs, scroll to vertical
+ * subsections, update Race Announcer preferences, speak custom PA announcements, or switch theme.
  */
 export function applyRemoteUICommand(
   cmd: UICommandPayload | null | undefined,
@@ -208,32 +257,72 @@ export function applyRemoteUICommand(
         }
       }
 
+      const rawTab = (cmd.tab || "").trim();
+      const section = (cmd.section || "").trim();
+
       if (route === "races") {
         let raceKey = (cmd.sessionId || "").trim();
         if (raceKey === "current" || raceKey === "active") {
-          raceKey = deps.store.activeRaceId || deps.store.raceState?.raceId || "";
+          raceKey = "";
         }
-        const tab = resolveRacesTab(cmd.tab, Boolean(raceKey));
-        pushAppHash(buildRacesHash(tab, raceKey || undefined, cmd.stage));
+        if (!raceKey && rawTab.toLowerCase() !== "directory" && rawTab !== "") {
+          raceKey =
+            getRacesTopBarContext().raceId ||
+            deps.store.activeRaceId ||
+            deps.store.raceState?.raceId ||
+            deps.store.races?.[0]?.raceId ||
+            "";
+        }
+        const target = resolveRacesTarget(rawTab, Boolean(raceKey));
+        pushAppHash(
+          buildRacesHash(
+            target.tab,
+            raceKey || undefined,
+            cmd.stage,
+            target.controlPane,
+            section || undefined
+          )
+        );
         return;
       }
 
       if (route === "practice") {
         let sid = (cmd.sessionId || "").trim();
         if (sid === "current" || sid === "active") {
+          sid = "";
+        }
+        const resolved = rawTab
+          ? resolvePracticePane(rawTab)
+          : sid
+            ? { tab: "session" as PracticeViewTab, pane: "run" }
+            : { tab: "directory" as PracticeViewTab };
+        if (!sid && resolved.tab === "session") {
           sid =
-            deps.store.practiceState?.activeSessionId ||
+            getPracticeTopBarContext().sessionId ||
             deps.store.practiceState?.selectedSessionId ||
+            deps.store.practiceState?.activeSessionId ||
+            deps.store.practiceSessions?.[0]?.sessionId ||
             "";
         }
-        const tab: PracticeViewTab =
-          (cmd.tab || "").trim().toLowerCase() === "directory"
-            ? "directory"
-            : sid || (cmd.tab || "").trim().toLowerCase() === "session"
-              ? "session"
-              : "directory";
-        pushAppHash(buildPracticeHash(tab, sid || undefined));
+        pushAppHash(
+          buildPracticeHash(resolved.tab, sid || undefined, resolved.pane, section || undefined)
+        );
         return;
+      }
+
+      if (route === "gatecam") {
+        const gcTab = rawTab.toLowerCase();
+        if (
+          gcTab === "live" ||
+          gcTab === "passes" ||
+          gcTab === "review" ||
+          gcTab === "stats" ||
+          gcTab === "settings"
+        ) {
+          const frag = section ? `#${encodeURIComponent(section)}` : "";
+          pushAppHash(`#/gatecam/${gcTab}${frag}`);
+          return;
+        }
       }
 
       if (route === "tutorials" && cmd.videoId?.trim()) {
@@ -241,9 +330,13 @@ export function applyRemoteUICommand(
         return;
       }
 
-      const section = (cmd.section || "").trim();
-      if (section) {
-        navigateToRouteSection(route, section);
+      if (route === "pilot" && typeof cmd.slotIndex === "number" && cmd.slotIndex >= 1) {
+        deps.store.setLiveFocus(cmd.slotIndex);
+      }
+
+      const effectiveSection = section || rawTab;
+      if (effectiveSection) {
+        navigateToRouteSection(route, effectiveSection);
         return;
       }
 

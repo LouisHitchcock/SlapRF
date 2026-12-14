@@ -870,6 +870,7 @@ func (s *Server) RegisterAPIRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/ai/status", s.handleAIStatus)
 	mux.HandleFunc("PUT /v1/ai/config", s.handleAIConfig)
 	mux.HandleFunc("POST /v1/ai/chat", s.handleAIChatStream)
+	mux.HandleFunc("POST /v1/ai/tts", s.handleAITTS)
 	mux.HandleFunc("POST /v1/ai:reset", s.handleAIReset)
 	mux.HandleFunc("POST /v1/ai:cancel", s.handleAICancel)
 	mcp.RegisterSpecRoutes(mux)

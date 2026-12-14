@@ -618,11 +618,7 @@ func (s *TrackSimulator) stepLapRFLocked(
 				}
 
 				ps := s.pilotStates[pIdx]
-				vtxOn := enabledSlot &&
-					(ps.status == domain.SimStatusFlying ||
-						ps.status == domain.SimStatusAvoiding ||
-						ps.status == domain.SimStatusCrashedVtxOn ||
-						ps.status == domain.SimStatusTurtleRecovery)
+				vtxOn := enabledSlot && ps.vtxTransmitting()
 
 				if vtxOn {
 					dx := math.Abs(ps.trackPosMeters - gatePosMeters)
@@ -635,7 +631,7 @@ func (s *TrackSimulator) stepLapRFLocked(
 					}
 					dist3D := math.Sqrt(dx*dx + alt*alt)
 					multipathRipple := math.Sin(dx*2.7)*1.8 + math.Cos(dx*1.3)*1.2
-					sigDbm := -24.5 - 23.5*math.Log10(dist3D) + multipathRipple
+					sigDbm := -24.5 - 23.5*math.Log10(dist3D) - ps.groundLossDb() + multipathRipple
 					gainDelta := (float64(gain) - 59.0) * 18.0
 					// LapRF 8-Way shielded patch + RF attenuator (~59) rejects distant VTX energy (< -72 dBm)
 					// onto the ~315 baseline and peaks ~2760 at the gate apex (default threshold 800, exit 680).

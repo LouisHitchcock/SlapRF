@@ -1200,11 +1200,7 @@ func (s *TrackSimulator) stepFPVGateLocked(
 			if ch < u.NodeCount && pIdx >= 0 && pIdx < len(pilots) && pIdx < len(s.pilotStates) {
 				p := pilots[pIdx]
 				ps := s.pilotStates[pIdx]
-				vtxOn := p.Enabled && p.Channel > 0 &&
-					(ps.status == domain.SimStatusFlying ||
-						ps.status == domain.SimStatusAvoiding ||
-						ps.status == domain.SimStatusCrashedVtxOn ||
-						ps.status == domain.SimStatusTurtleRecovery)
+				vtxOn := p.Enabled && p.Channel > 0 && ps.vtxTransmitting()
 
 				if vtxOn {
 					dx := math.Abs(ps.trackPosMeters - gatePosMeters)
@@ -1217,7 +1213,7 @@ func (s *TrackSimulator) stepFPVGateLocked(
 					}
 					dist3D := math.Sqrt(dx*dx + alt*alt)
 					multipathRipple := math.Sin(dx*2.7)*1.8 + math.Cos(dx*1.3)*1.2
-					sigDbm := -24.5 - 23.5*math.Log10(dist3D) + multipathRipple
+					sigDbm := -24.5 - 23.5*math.Log10(dist3D) - ps.groundLossDb() + multipathRipple
 					aboveFloor := (sigDbm + 92.0) * 11.52 // 2.88 * 4 for 10-bit 0..1023 scale
 					if aboveFloor > 0 {
 						rawVal = 96.0 + aboveFloor + noise

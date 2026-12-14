@@ -1058,11 +1058,7 @@ func (s *TrackSimulator) stepRotorHazardLocked(
 			if ch < u.NodeCount && pIdx >= 0 && pIdx < len(pilots) && pIdx < len(s.pilotStates) {
 				p := pilots[pIdx]
 				ps := s.pilotStates[pIdx]
-				vtxOn := p.Enabled && p.Channel > 0 &&
-					(ps.status == domain.SimStatusFlying ||
-						ps.status == domain.SimStatusAvoiding ||
-						ps.status == domain.SimStatusCrashedVtxOn ||
-						ps.status == domain.SimStatusTurtleRecovery)
+				vtxOn := p.Enabled && p.Channel > 0 && ps.vtxTransmitting()
 
 				if vtxOn {
 					dx := math.Abs(ps.trackPosMeters - gatePosMeters)
@@ -1075,7 +1071,7 @@ func (s *TrackSimulator) stepRotorHazardLocked(
 					}
 					dist3D := math.Sqrt(dx*dx + alt*alt)
 					multipathRipple := math.Sin(dx*2.7)*1.8 + math.Cos(dx*1.3)*1.2
-					sigDbm := -24.5 - 23.5*math.Log10(dist3D) + multipathRipple
+					sigDbm := -24.5 - 23.5*math.Log10(dist3D) - ps.groundLossDb() + multipathRipple
 					aboveFloor := (sigDbm + 92.0) * 2.88
 					if aboveFloor > 0 {
 						val = 24.0 + aboveFloor + noise
@@ -1152,10 +1148,7 @@ func (s *TrackSimulator) buildRHUSBSweepEmittersLocked(pilots []domain.PilotSlot
 		above := 92.0
 		if i < len(s.pilotStates) {
 			ps := s.pilotStates[i]
-			vtxOn := ps.status == domain.SimStatusFlying ||
-				ps.status == domain.SimStatusAvoiding ||
-				ps.status == domain.SimStatusCrashedVtxOn ||
-				ps.status == domain.SimStatusTurtleRecovery
+			vtxOn := ps.vtxTransmitting()
 			if !vtxOn {
 				continue
 			}
@@ -1168,7 +1161,7 @@ func (s *TrackSimulator) buildRHUSBSweepEmittersLocked(pilots []domain.PilotSlot
 				alt = 0.8
 			}
 			dist3D := math.Sqrt(dx*dx + alt*alt)
-			sigDbm := -24.5 - 23.5*math.Log10(dist3D)
+			sigDbm := -24.5 - 23.5*math.Log10(dist3D) - ps.groundLossDb()
 			above = (sigDbm + 92.0) * 2.88
 		}
 		if above > 2.0 {

@@ -59,6 +59,33 @@ type simPilotState struct {
 	wantPitAtFinish     bool       // true when battery is low and pilot will pit upon crossing Gate 1
 	crashesCount        int
 	packsFlown          int
+	// vtxStaged is true while the pilot waits on the start line for a staged or counting-down
+	// heat. Real pilots power their VTX on long before the start horn, so the gate timers hear
+	// a warm carrier (not thermal noise) by the time the pilot launches.
+	vtxStaged bool
+}
+
+// stagedGroundLossDb is the extra path loss for a quad sitting on the ground at the start line:
+// the antenna is in the grass/turf and partly shadowed by the frame, so a staged pilot 12..20 m
+// behind Start/Finish reads a warm carrier well below the gate entry threshold until launch.
+const stagedGroundLossDb = 15.0
+
+// groundLossDb returns the extra RSSI loss for this quad's current position (staged on the ground).
+func (ps *simPilotState) groundLossDb() float64 {
+	if ps.vtxStaged {
+		return stagedGroundLossDb
+	}
+	return 0
+}
+
+// vtxTransmitting reports whether this simulated quad's VTX is on the air: in flight, crashed
+// with the VTX still powered, during turtle recovery, or waiting on the start line for a heat.
+func (ps *simPilotState) vtxTransmitting() bool {
+	return ps.vtxStaged ||
+		ps.status == domain.SimStatusFlying ||
+		ps.status == domain.SimStatusAvoiding ||
+		ps.status == domain.SimStatusCrashedVtxOn ||
+		ps.status == domain.SimStatusTurtleRecovery
 }
 
 func (ps *simPilotState) unplugActivePack() {
@@ -545,6 +572,7 @@ func (s *TrackSimulator) syncPilotRosterAndRaceLocked(pilots []domain.PilotSlot,
 		s.lastRaceRunKey = ""
 		for i := range s.pilotStates {
 			ps := &s.pilotStates[i]
+			ps.vtxStaged = false
 			if ps.status == domain.SimStatusPaused && !ps.pausedByUser {
 				if ps.activePackIdx < 0 || ps.batteryPct <= 5.0 {
 					ps.plugInReadyOrBestPack()
@@ -560,6 +588,7 @@ func (s *TrackSimulator) syncPilotRosterAndRaceLocked(pilots []domain.PilotSlot,
 	s.wasInRaceMode = true
 	if activeHeat == nil {
 		for i := range s.pilotStates {
+			s.pilotStates[i].vtxStaged = false
 			s.pilotStates[i].pausedByUser = false
 			s.pilotStates[i].status = domain.SimStatusPaused
 			s.pilotStates[i].currentSpeedMps = 0
@@ -584,6 +613,9 @@ func (s *TrackSimulator) syncPilotRosterAndRaceLocked(pilots []domain.PilotSlot,
 			ps.status = domain.SimStatusPaused
 			ps.currentSpeedMps = 0
 			ps.altitudeMeters = 0
+			// Pilots on the start line power their VTX on while the heat is staged and during the
+			// countdown, then launch on the horn with an already-warm carrier.
+			ps.vtxStaged = inHeat && (activeHeat.State == domain.HeatStaged || activeHeat.State == domain.HeatCountdown)
 			if inHeat {
 				// Stage right behind the Start/Finish gate so pilots launch cleanly through Start/Finish on start horn
 				ps.trackPosMeters = s.posBeforeStartMeters(gates, 12.0+float64(seat.SeatIndex)*2.2)
@@ -603,6 +635,7 @@ func (s *TrackSimulator) syncPilotRosterAndRaceLocked(pilots []domain.PilotSlot,
 		}
 		for i := range s.pilotStates {
 			ps := &s.pilotStates[i]
+			ps.vtxStaged = false
 			seat, inHeat := seatBySlot[ps.slotIndex]
 			if !inHeat || seat.Status == domain.PilotHeatFinished || seat.Status == domain.PilotHeatDNF || seat.Status == domain.PilotHeatDQ || seat.Status == domain.PilotHeatDNS {
 				ps.pausedByUser = false
@@ -623,6 +656,7 @@ func (s *TrackSimulator) syncPilotRosterAndRaceLocked(pilots []domain.PilotSlot,
 	case domain.HeatPaused, domain.HeatFinished, domain.HeatConfirmed:
 		s.lastRaceRunKey = activeHeat.ID + ":" + string(activeHeat.State)
 		for i := range s.pilotStates {
+			s.pilotStates[i].vtxStaged = false
 			s.pilotStates[i].pausedByUser = false
 			s.pilotStates[i].status = domain.SimStatusPaused
 			s.pilotStates[i].currentSpeedMps = 0
@@ -1240,11 +1274,7 @@ func (s *TrackSimulator) Snapshot() domain.SimState {
 		}
 
 		vtxActive := p.Enabled && p.Channel > 0 &&
-			(ps.status == domain.SimStatusFlying ||
-				ps.status == domain.SimStatusAvoiding ||
-				ps.status == domain.SimStatusLanding ||
-				ps.status == domain.SimStatusCrashedVtxOn ||
-				ps.status == domain.SimStatusTurtleRecovery)
+			(ps.vtxTransmitting() || ps.status == domain.SimStatusLanding)
 
 		speedMph := 0.0
 		if p.Enabled && p.Channel > 0 && (ps.status == domain.SimStatusFlying || ps.status == domain.SimStatusAvoiding || ps.status == domain.SimStatusLanding) {
@@ -2072,10 +2102,7 @@ func (s *TrackSimulator) stepCollectUsb(dtSec float64) ([]byte, func([]byte)) {
 			ps := s.pilotStates[slotIdx]
 			vtxOn := pilots[slotIdx].Enabled &&
 				pilots[slotIdx].Channel > 0 &&
-				(ps.status == domain.SimStatusFlying ||
-					ps.status == domain.SimStatusAvoiding ||
-					ps.status == domain.SimStatusCrashedVtxOn ||
-					ps.status == domain.SimStatusTurtleRecovery)
+				ps.vtxTransmitting()
 
 			if !vtxOn {
 				rssi[slotIdx] = floor + noise
@@ -2098,7 +2125,7 @@ func (s *TrackSimulator) stepCollectUsb(dtSec float64) ([]byte, func([]byte)) {
 			// Free-space + ground multipath 5.8 GHz RSSI model:
 			// Peak inside gate (~1.25m) reaches ~ -26 dBm at 50% sensitivity (gain 38); shifts by (gain - 38) dB.
 			multipathRipple := math.Sin(dx*2.7)*1.8 + math.Cos(dx*1.3)*1.2
-			sigDbm := -24.5 - 23.5*math.Log10(dist3D) + multipathRipple + gainDeltaDb + float64(noise)
+			sigDbm := -24.5 - 23.5*math.Log10(dist3D) - ps.groundLossDb() + multipathRipple + gainDeltaDb + float64(noise)
 			if sigDbm < float64(floor) {
 				sigDbm = float64(floor) + float64(noise)*0.5
 			}
@@ -2136,10 +2163,7 @@ func (s *TrackSimulator) stepCollectUsb(dtSec float64) ([]byte, func([]byte)) {
 			ps := s.pilotStates[slotIdx]
 			vtxOn := pilots[slotIdx].Enabled &&
 				pilots[slotIdx].Channel > 0 &&
-				(ps.status == domain.SimStatusFlying ||
-					ps.status == domain.SimStatusAvoiding ||
-					ps.status == domain.SimStatusCrashedVtxOn ||
-					ps.status == domain.SimStatusTurtleRecovery)
+				ps.vtxTransmitting()
 			if !vtxOn {
 				rssi[slotIdx] = floor + noise
 				continue
@@ -2154,7 +2178,7 @@ func (s *TrackSimulator) stepCollectUsb(dtSec float64) ([]byte, func([]byte)) {
 			}
 			dist3D := math.Sqrt(dx*dx + alt*alt)
 			multipathRipple := math.Sin(dx*2.7)*1.8 + math.Cos(dx*1.3)*1.2
-			sigDbm := -24.5 - 23.5*math.Log10(dist3D) + multipathRipple + unassignedGainDeltaDb + float64(noise)
+			sigDbm := -24.5 - 23.5*math.Log10(dist3D) - ps.groundLossDb() + multipathRipple + unassignedGainDeltaDb + float64(noise)
 			if sigDbm < float64(floor) {
 				sigDbm = float64(floor) + float64(noise)*0.5
 			}

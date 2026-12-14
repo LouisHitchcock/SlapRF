@@ -15,6 +15,12 @@ import {
 import { AppTheme, setAppTheme } from "../core/theme";
 import { AppStore } from "../state/store";
 import { Announcer, AnnouncerPrefs } from "./announcer";
+import {
+  inspectLiveUI,
+  interactWithLiveUI,
+  UIInspectParams,
+  UIInteractParams,
+} from "./ui_dom_controller";
 
 export interface UIAnnouncerCommandUpdate {
   enabled?: boolean;
@@ -103,6 +109,12 @@ export async function executeRemoteUIRPC(req: UIRPCRequestPayload): Promise<unkn
     case "flasher.erase": {
       const view = await waitForMountedFlasherView();
       return await view.runRemoteErase({ portName: typeof params.portName === "string" ? params.portName : undefined });
+    }
+    case "ui.inspect": {
+      return inspectLiveUI(params as unknown as UIInspectParams);
+    }
+    case "ui.interact": {
+      return await interactWithLiveUI(params as unknown as UIInteractParams);
     }
     default:
       throw new Error(`Unsupported UI RPC method "${req.method}"`);

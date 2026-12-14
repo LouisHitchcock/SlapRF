@@ -9288,6 +9288,99 @@ paths:
         "404":
           $ref: "#/components/responses/NotFoundError"
 
+  /v1/ui/elements:
+    get:
+      tags: [System]
+      summary: Inspect visible interactive UI controls (buttons, checkboxes, dropdowns, inputs, rows, topology nodes, and modals) in the active browser tab
+      operationId: getUIElements
+      parameters:
+        - name: scope
+          in: query
+          schema:
+            type: string
+            enum: [all, modal, main]
+            default: all
+        - name: query
+          in: query
+          schema:
+            type: string
+        - name: kind
+          in: query
+          schema:
+            type: string
+            enum: [button, checkbox, radio, select, option, input, slider, tab, row, node, link]
+        - name: includeOptions
+          in: query
+          schema:
+            type: boolean
+            default: true
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 140
+            minimum: 1
+            maximum: 300
+      responses:
+        "200":
+          description: Live interactive UI control snapshot with ref IDs (`e1`, `e2`, ...)
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+
+  /v1/ui:interact:
+    post:
+      tags: [System]
+      summary: Execute a fine-grained interactive widget action (click, toggle, set_checked, open_dropdown, close_dropdown, select_option, set_value, or scroll_to) in the active browser tab
+      operationId: postUIInteract
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [operation]
+              properties:
+                operation:
+                  type: string
+                  enum: [click, toggle, set_checked, open_dropdown, close_dropdown, select_option, set_value, scroll_to]
+                ref:
+                  type: string
+                  description: Element ref returned by `GET /v1/ui/elements` (for example `e4`).
+                target:
+                  type: string
+                  description: Visible label, `aria-label`, `title`, or semantic control query (for example `All`, `H1`, `Lap 3`, `Auto-Label`, `Add Break`, `Clear Laps`).
+                kind:
+                  type: string
+                  enum: [button, checkbox, radio, select, option, input, slider, tab, row, node, link]
+                index:
+                  type: integer
+                  minimum: 1
+                checked:
+                  type: boolean
+                option:
+                  type: string
+                value:
+                  type: string
+      responses:
+        "200":
+          description: Widget interaction result including updated control snapshot and any active modal or open dropdown options
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+
   /v1/ui/command:
     post:
       tags: [System]

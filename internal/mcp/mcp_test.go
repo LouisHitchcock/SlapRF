@@ -553,6 +553,7 @@ func TestMCPModernToolsUIFirmwareMLAndGateCam(t *testing.T) {
 							"ok":        true,
 							"handledBy": "open_browser_tab",
 							"method":    method,
+							"params":    p["params"],
 						},
 					},
 				}
@@ -582,6 +583,41 @@ func TestMCPModernToolsUIFirmwareMLAndGateCam(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatalf("timed out waiting for ui_command over /v1/ws/stream")
+	}
+
+	// 1a. Fine-grained live DOM ui_control: inspect, click, set_checked, open_dropdown, select_option, scroll_to
+	inspRes, isErr, txt := callTool(t, ts.URL, sid, 201, "ui_control", map[string]any{
+		"action": "inspect",
+		"query":  "lap",
+		"scope":  "all",
+	})
+	if isErr || inspRes["method"] != "ui.inspect" {
+		t.Fatalf("expected ui_control inspect to execute ui.inspect RPC on open tab, got isErr=%v txt=%s", isErr, txt)
+	}
+	clickRes, isErr, txt := callTool(t, ts.URL, sid, 202, "ui_control", map[string]any{
+		"action": "click",
+		"target": "All",
+	})
+	if isErr || clickRes["method"] != "ui.interact" {
+		t.Fatalf("expected ui_control click to execute ui.interact RPC on open tab, got isErr=%v txt=%s", isErr, txt)
+	}
+	clickParams, _ := clickRes["params"].(map[string]any)
+	if clickParams["operation"] != "click" || clickParams["target"] != "All" {
+		t.Fatalf("unexpected ui.interact click params: %+v", clickParams)
+	}
+	selOptRes, isErr, txt := callTool(t, ts.URL, sid, 203, "ui_control", map[string]any{
+		"action": "select_option",
+		"target": "Timing Hardware",
+		"option": "RotorHazard",
+	})
+	if isErr || selOptRes["method"] != "ui.interact" {
+		t.Fatalf("expected ui_control select_option to execute ui.interact RPC, got isErr=%v txt=%s", isErr, txt)
+	}
+	// Ensure /v1/ui:interact does NOT emit a redundant state_sync that would close open dropdowns/modals
+	select {
+	case unexpectedSync := <-syncCh:
+		t.Fatalf("did not expect state_sync broadcast for /v1/ui:interact, got %+v", unexpectedSync)
+	case <-time.After(60 * time.Millisecond):
 	}
 
 	// 1b. Live screen-follow + immediate 0 ms state_sync when Claude mutates practice

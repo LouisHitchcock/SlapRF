@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"slaprf/internal/applog"
 	"slaprf/internal/domain"
@@ -85,6 +87,7 @@ type ServerHooks struct {
 	OnStorageImport   func()
 	OnLogLevelChanged  func(level string)
 	OnUICommand        func(cmd UICommandRequest) int
+	OnUIRPC            func(ctx context.Context, method string, params any, timeout time.Duration) (any, error)
 	ConnectedUIClients func() int
 }
 
@@ -438,9 +441,11 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /v1/logs/config", s.handlePutLogsConfig)
 	mux.HandleFunc("POST /v1/logs:clear", s.handleLogsClear)
 
-	// Remote UI State & Navigation, Announcer & Theme Broadcast (`/v1/ui/state`, `/v1/ui/command` -> `/v1/ws/stream` `"ui_command"`)
+	// Remote UI State, Live DOM Inspection/Interaction & Navigation, Announcer & Theme Broadcast (`/v1/ui/state`, `/v1/ui/elements`, `/v1/ui:interact`, `/v1/ui/command`)
 	mux.HandleFunc("GET /v1/ui/state", s.handleGetUIState)
 	mux.HandleFunc("PUT /v1/ui/state", s.handlePutUIState)
+	mux.HandleFunc("GET /v1/ui/elements", s.handleGetUIElements)
+	mux.HandleFunc("POST /v1/ui:interact", s.handlePostUIInteract)
 	mux.HandleFunc("POST /v1/ui/command", s.handlePostUICommand)
 
 	// Pilot Statistics, Lap Analytics & Race Heat Lap Resources

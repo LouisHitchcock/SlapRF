@@ -103,6 +103,13 @@ Choose Streamable HTTP (`/mcp`) or `slaprf mcp` (`stdio`). When `slaprf` is runn
 | `pilots`, `tutorials`, `about` | (optional, pass `videoId` for `tutorials`) | On `about`: `version`, `author`, `youtube`, `github`, `donations`, `licenses` |
 
 - To focus, pan, and zoom onto a specific node in **Race Setup** (or horizontally scroll to that column in Table mode), call `ui_control(action="focus_node", focusNode="semifinals"|"finals"|"pilot roster"|"winners round 1"|"all", setupView="graph"|"table", zoom=...)`.
+- **Fine-Grained Live Panel & Widget Controls (`inspect`, `click`, `toggle`, `set_checked`, `open_dropdown`, `select_option`, `set_value`, `scroll_to`)**:
+  - Call `ui_control(action="inspect", query=...)` to snapshot every visible button, checkbox, switch, dropdown (with full option lists), input, lap table row, topology node, and active modal on the user's open screen with `ref` IDs (`e1`, `e2`, ...).
+  - Operate any UI control directly by `ref` or `target` label:
+    - **Signals**: `ui_control(action="click", target="All")` to select all pilots, or `ui_control(action="set_checked", target="Toggle OneEye trace", checked=false)` to toggle individual pilot traces.
+    - **Network**: `ui_control(action="click", target="H1")` (or `"T1".."T6"`) to select the Hub or any Spoke timer in Topology and open its detail panel.
+    - **Laps & Review / RSSI Editor**: `ui_control(action="scroll_to", target="Lap 5")` to scroll to a lap row, `ui_control(action="click", target="RSSI (Lap 5)")` to open its RSSI crossing editor modal, `ui_control(action="click", target="Add Break")` or `ui_control(action="click", target="Auto-Label")` inside the modal, `ui_control(action="click", target="Scratch Lap 5")` to cross out/invalidate a lap, or `ui_control(action="click", target="Clear Laps")` (and then confirm in the modal reported by `activeModal`).
+    - **Dropdowns**: `ui_control(action="open_dropdown", target="...")` to open a dropdown menu visually on screen, and `ui_control(action="select_option", target="...", option="...")` to pick an option.
 - To announce flight-line messages over the PA speakers, call `ui_control(action="speak", text="Heat 1 pilots to the flight line")`, and wait briefly for the announcement to play before starting the heat horn.
 - To mute, unmute, or change Race Announcer settings, call `ui_control(action="configure_announcer", announcer={...})`.
 

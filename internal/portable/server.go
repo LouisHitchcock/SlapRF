@@ -607,6 +607,16 @@ func NewServer(cfg Config) *Server {
 			}
 			return s.stream.broadcastEnvelope("ui_command", cmd)
 		},
+		OnUIRPC: func(ctx context.Context, method string, params any, timeout time.Duration) (any, error) {
+			if s.stream == nil {
+				return nil, api.ErrNoOpenUITab
+			}
+			res, err := s.stream.requestUIRPC(ctx, method, params, timeout)
+			if errors.Is(err, errNoOpenUITab) {
+				return nil, api.ErrNoOpenUITab
+			}
+			return res, err
+		},
 		ConnectedUIClients: func() int {
 			if s.stream == nil {
 				return 0

@@ -1,4 +1,5 @@
 import { parseHashState, resetRouterStateForTest, Router } from "../core/router";
+import { scanCustomSelects } from "../core/custom_select";
 import { SectionAnchorTracker } from "../core/section_anchors";
 import { getAppTheme, setAppTheme } from "../core/theme";
 import { Announcer } from "../services/announcer";
@@ -22,8 +23,11 @@ import {
 import { AppStore } from "../state/store";
 import { Sidebar } from "../layout/Sidebar";
 import { RacesView } from "../views/RacesView";
+import { PracticeReviewTab } from "../views/live/PracticeReviewTab";
+import { PilotPanel } from "../views/live/PilotPanel";
 import { AiAssistantDrawer } from "../widgets/AiAssistantDrawer";
 import { McpSettingsCard } from "../widgets/McpSettingsCard";
+import { UIInspectResult, UIInteractResult } from "../services/ui_dom_controller";
 import {
   describe,
   expect,
@@ -31,6 +35,7 @@ import {
   makeEventPilot,
   makeHeat,
   makeMockApiClient,
+  makePilot,
   makeRaceSetupConfig,
   makeRaceState,
   makeRound,
@@ -1064,6 +1069,344 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
         window.localStorage.setItem("slaprf.rc.tablePilotsCollapsed.v1", prevPilotsCol);
       }
       location.hash = prevHash;
+    }
+  });
+
+  it("inspects and operates fine-grained live DOM controls across Signals checkboxes, Network pointerdown Hub, CustomSelect dropdowns, Practice Review RSSI modal, and Laps", async () => {
+    // 1. Signals "All" chip, custom [role="checkbox"] pilot trace toggles, Network pointerdown Hub H1, and upgraded CustomSelect dropdown
+    let selectedAllCount = 0;
+    let pilot1TraceChecked = true;
+    let selectedTopologySlot: number | null = null;
+    let selectedHwMode = "slaprf";
+
+    const host = mountHtml(`
+      <div class="view is-active" data-ui-dom-test-root>
+        <section class="card" data-section="signals">
+          <header class="card-head"><h2>Signals</h2></header>
+          <div class="rc-sig-pilot-bar">
+            <button type="button" class="btn btn-xs" data-race-sig-pilot="all">All</button>
+            <button type="button" class="btn btn-xs is-active" data-race-sig-pilot="1">
+              <span>OneEye</span>
+              <span class="sig-pilot-check" data-sig-pilot-check="1" role="checkbox" aria-checked="true" aria-label="Toggle OneEye trace"></span>
+            </button>
+          </div>
+        </section>
+        <section class="card" data-section="topology">
+          <header class="card-head"><h2>Topology</h2></header>
+          <div class="topology-grid">
+            <div class="topology-slot" data-action="select-topology-slot" data-slot-index="0">
+              <strong>H1</strong> · Hub · Online
+            </div>
+            <div class="topology-slot" data-action="select-topology-slot" data-slot-index="1">
+              <strong>T1</strong> · Gate 1 · Online
+            </div>
+          </div>
+        </section>
+        <section class="card" data-section="connection">
+          <header class="card-head"><h2>Connection</h2></header>
+          <div class="option-row">
+            <div class="option-title">Timing Hardware</div>
+            <select class="input" data-test-hw-select>
+              <option value="slaprf" selected>SlapRF ESP-NOW</option>
+              <option value="rotorhazard">RotorHazard</option>
+              <option value="laprf">ImmersionRC LapRF</option>
+            </select>
+          </div>
+        </section>
+      </div>
+    `);
+
+    scanCustomSelects(host);
+
+    host.addEventListener("click", (e) => {
+      const t = e.target as HTMLElement;
+      const checkEl = t.closest<HTMLElement>("[data-sig-pilot-check]");
+      if (checkEl) {
+        e.stopPropagation();
+        pilot1TraceChecked = !pilot1TraceChecked;
+        checkEl.setAttribute("aria-checked", pilot1TraceChecked ? "true" : "false");
+        return;
+      }
+      if (t.closest('[data-race-sig-pilot="all"]')) {
+        selectedAllCount += 1;
+      }
+    });
+
+    // Exactly like NetworkView.ts: Topology slots listen ONLY to pointerdown (left mouse button), NOT click!
+    host.addEventListener("pointerdown", (e) => {
+      const pe = e as PointerEvent;
+      if (pe.pointerType === "mouse" && pe.button !== 0) return;
+      const slotEl = (e.target as HTMLElement).closest<HTMLElement>('[data-action="select-topology-slot"]');
+      if (slotEl) {
+        selectedTopologySlot = Number(slotEl.dataset.slotIndex);
+        slotEl.classList.add("is-selected");
+      }
+    });
+
+    const hwSelect = host.querySelector<HTMLSelectElement>("[data-test-hw-select]")!;
+    hwSelect.addEventListener("change", () => {
+      selectedHwMode = hwSelect.value;
+    });
+
+    // Inspect visible controls
+    const snap = (await executeRemoteUIRPC({
+      requestId: "rpc-1",
+      method: "ui.inspect",
+      params: {},
+    })) as UIInspectResult;
+    expect(snap.ok).toBe(true);
+    expect(snap.elements.some((e) => e.kind === "button" && e.label === "All")).toBe(true);
+    expect(snap.elements.some((e) => e.kind === "checkbox" && e.label === "Toggle OneEye trace" && e.checked === true)).toBe(true);
+    expect(snap.elements.some((e) => e.kind === "node" && e.label.includes("H1"))).toBe(true);
+    const selectSnap = snap.elements.find((e) => e.kind === "select" && e.label === "Timing Hardware");
+    expect(selectSnap !== undefined).toBe(true);
+    expect(selectSnap!.options?.length).toBe(3);
+
+    // Signals: click "All" and uncheck OneEye's trace checkbox via set_checked
+    await executeRemoteUIRPC({
+      requestId: "rpc-2",
+      method: "ui.interact",
+      params: { operation: "click", target: "All" },
+    });
+    expect(selectedAllCount).toBe(1);
+
+    const uncheckRes = (await executeRemoteUIRPC({
+      requestId: "rpc-3",
+      method: "ui.interact",
+      params: { operation: "set_checked", target: "Toggle OneEye trace", checked: false },
+    })) as UIInteractResult;
+    expect(pilot1TraceChecked).toBe(false);
+    expect(uncheckRes.matched?.checked).toBe(false);
+
+    // Calling set_checked(false) again is idempotent (does not double-toggle back to true!)
+    await executeRemoteUIRPC({
+      requestId: "rpc-3b",
+      method: "ui.interact",
+      params: { operation: "set_checked", target: "Toggle OneEye trace", checked: false },
+    });
+    expect(pilot1TraceChecked).toBe(false);
+
+    // Network: click Hub "H1" -> triggers pointerdown listener!
+    await executeRemoteUIRPC({
+      requestId: "rpc-4",
+      method: "ui.interact",
+      params: { operation: "click", target: "H1" },
+    });
+    expect(selectedTopologySlot).toBe(0);
+
+    // CustomSelect dropdown: open_dropdown visually mounts .custom-select-popover, then select_option picks RotorHazard and closes it
+    const openDropRes = (await executeRemoteUIRPC({
+      requestId: "rpc-5",
+      method: "ui.interact",
+      params: { operation: "open_dropdown", target: "Timing Hardware" },
+    })) as UIInteractResult;
+    expect(document.querySelector(".custom-select-popover") !== null).toBe(true);
+    expect(openDropRes.openDropdown?.options.length).toBe(3);
+
+    const selOptRes = (await executeRemoteUIRPC({
+      requestId: "rpc-6",
+      method: "ui.interact",
+      params: { operation: "select_option", target: "Timing Hardware", option: "RotorHazard" },
+    })) as UIInteractResult;
+    expect(selectedHwMode).toBe("rotorhazard");
+    expect(selOptRes.selectedOption?.value).toBe("rotorhazard");
+    expect(document.querySelector(".custom-select-popover")).toBe(null);
+
+    // 2. Practice Review + RSSI Lap Editor Modal ("Add Break" & "Auto-Label") + PilotPanel "Clear Laps" ConfirmModal
+    let toggledLapIds: number[] = [];
+    let addedBreaks: Array<{ slotIndex: number; tsUs: number }> = [];
+    let autoLabeledSessions: string[] = [];
+    let clearedPilotSlots: number[] = [];
+
+    const practiceStore = makeStore({
+      selectedPilot: 1,
+      mlStatus: {
+        detectorMode: "classic",
+        liveTune: false,
+        activeModelId: "",
+        models: [],
+        training: { running: false, epoch: 0, totalEpochs: 0, loss: 0, valAcc: 0 },
+        teacher: { ready: true, activePackId: "qwen", downloading: false, progressPct: 100, packs: [] },
+      } as unknown as AppStore["mlStatus"],
+      laps: [
+        {
+          lapId: 101,
+          slotIndex: 1,
+          callsign: "Pilot 1",
+          lapNumber: 1,
+          lapTimeSec: 14.25,
+          completedAtUs: 20_000_000,
+          isBestLap: false,
+          sectors: [],
+        },
+        {
+          lapId: 102,
+          slotIndex: 1,
+          callsign: "Pilot 1",
+          lapNumber: 2,
+          lapTimeSec: 11.8,
+          completedAtUs: 31_800_000,
+          isBestLap: true,
+          sectors: [],
+        },
+      ],
+      practiceState: {
+        initialized: true,
+        activeSessionId: "pack-1",
+        selectedSessionId: "pack-1",
+        sessions: [
+          {
+            sessionId: "pack-1",
+            name: "Pack 1",
+            active: false,
+            paused: false,
+            createdAt: "2026-12-13T20:00:00Z",
+            pilots: [makePilot(1)],
+            pilotSlots: [1],
+            tags: [],
+            laps: [
+              {
+                lapId: 101,
+                slotIndex: 1,
+                callsign: "Pilot 1",
+                lapNumber: 1,
+                lapTimeSec: 14.25,
+                completedAtUs: 20_000_000,
+                isBestLap: false,
+                sectors: [],
+              },
+              {
+                lapId: 102,
+                slotIndex: 1,
+                callsign: "Pilot 1",
+                lapNumber: 2,
+                lapTimeSec: 11.8,
+                completedAtUs: 31_800_000,
+                isBestLap: true,
+                sectors: [],
+              },
+            ],
+            crossings: [],
+            breaks: [],
+          },
+        ],
+      },
+    });
+
+    practiceStore.selectPilot(1);
+
+    const baseMock = makeMockApiClient(practiceStore);
+    const mockApi = Object.assign(baseMock.api, {
+      practiceAction: async (body: Record<string, unknown>) => {
+        if (body.action === "toggle_session_lap" && typeof body.lapId === "number") {
+          toggledLapIds.push(body.lapId);
+        }
+        if (body.action === "clear_pilot_laps" && typeof body.slotIndex === "number") {
+          clearedPilotSlots.push(body.slotIndex);
+        }
+        if (body.action === "add_session_break" && typeof body.slotIndex === "number") {
+          addedBreaks.push({ slotIndex: body.slotIndex, tsUs: Number(body.timestampUs || 0) });
+        }
+        return { ok: true };
+      },
+      addBreak: async (slotIndex: number, tsUs: number) => {
+        addedBreaks.push({ slotIndex, tsUs });
+        return { ok: true };
+      },
+      labelPracticeSession: async (sid: string) => {
+        autoLabeledSessions.push(sid);
+        return { crossingsCount: 3, decisions: [] };
+      },
+      ensurePracticeSessionTrace: async () => undefined,
+    }) as unknown as ApiClient;
+
+    const reviewHost = mountHtml(`
+      <div class="view is-active">
+        <div data-review-mount></div>
+        <div data-pilot-panel-mount></div>
+      </div>
+    `);
+    const reviewTab = new PracticeReviewTab(
+      reviewHost.querySelector<HTMLElement>("[data-review-mount]")!,
+      practiceStore,
+      mockApi,
+      practiceStore,
+      mockApi,
+      "pack-1"
+    );
+    const pilotPanel = new PilotPanel(
+      reviewHost.querySelector<HTMLElement>("[data-pilot-panel-mount]")!,
+      practiceStore,
+      mockApi
+    );
+
+    try {
+      // Scroll down to Lap 2 in Review
+      const scrollRes = (await executeRemoteUIRPC({
+        requestId: "rpc-7",
+        method: "ui.interact",
+        params: { operation: "scroll_to", target: "Lap 2" },
+      })) as UIInteractResult;
+      expect(scrollRes.ok).toBe(true);
+
+      // Scratch Lap 1 in Review
+      await executeRemoteUIRPC({
+        requestId: "rpc-8",
+        method: "ui.interact",
+        params: { operation: "click", target: "Scratch lap (L1)" },
+      });
+      expect(toggledLapIds).toEqual([101]);
+
+      // Open RSSI Editor modal for Lap 2
+      const openModalRes = (await executeRemoteUIRPC({
+        requestId: "rpc-9",
+        method: "ui.interact",
+        params: { operation: "click", target: "RSSI (L2)" },
+      })) as UIInteractResult;
+      expect(Boolean(openModalRes.activeModal)).toBe(true);
+      expect(document.querySelector(".lap-editor-backdrop") !== null).toBe(true);
+
+      // Inside the RSSI Editor modal, click "Add Break" and "Auto-Label"
+      await executeRemoteUIRPC({
+        requestId: "rpc-10",
+        method: "ui.interact",
+        params: { operation: "click", target: "Add Break" },
+      });
+      expect(addedBreaks.length).toBe(1);
+
+      await executeRemoteUIRPC({
+        requestId: "rpc-11",
+        method: "ui.interact",
+        params: { operation: "click", target: "Auto-Label" },
+      });
+      expect(autoLabeledSessions).toEqual(["pack-1"]);
+
+      // Close the RSSI Editor modal
+      await executeRemoteUIRPC({
+        requestId: "rpc-12",
+        method: "ui.interact",
+        params: { operation: "click", target: "Close" },
+      });
+      expect(document.querySelector(".lap-editor-backdrop")).toBe(null);
+
+      // Click "Clear Laps" on PilotPanel -> opens ConfirmModal -> confirm "Clear Laps" in modal!
+      const clearClickRes = (await executeRemoteUIRPC({
+        requestId: "rpc-13",
+        method: "ui.interact",
+        params: { operation: "click", target: "Clear Laps" },
+      })) as UIInteractResult;
+      expect(clearClickRes.activeModal).toBe("Clear Pilot Laps?");
+
+      await executeRemoteUIRPC({
+        requestId: "rpc-14",
+        method: "ui.interact",
+        params: { operation: "click", target: "Clear Laps" },
+      });
+      expect(clearedPilotSlots).toEqual([1]);
+    } finally {
+      document.querySelectorAll(".slaprf-modal-backdrop, .confirm-modal-backdrop, .custom-select-popover").forEach((n) => n.remove());
+      reviewTab.destroy();
+      pilotPanel.destroy();
     }
   });
 });

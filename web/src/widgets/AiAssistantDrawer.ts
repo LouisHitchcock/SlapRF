@@ -56,7 +56,7 @@ function humanizeToolName(raw: string): string {
     case "track_configure_rules":
       return "Updating track";
     case "ui_control":
-      return "Navigating UI";
+      return "Controlling UI";
     case "system_get_overview":
       return "Checking system state";
     default:

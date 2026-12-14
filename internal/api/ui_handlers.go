@@ -2,11 +2,17 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
+
+// ErrNoOpenUITab indicates that no SlapRF browser/app UI tab is currently connected over `/v1/ws/stream`
+// to service a live DOM inspection or interactive widget RPC.
+var ErrNoOpenUITab = errors.New("no SlapRF browser tab is open; open SlapRF in your browser (for example http://127.0.0.1:8090) so the UI can execute this action")
 
 // UIViewContext captures the live screen, subtab, stage, session, heat, or pilot currently
 // open in the user's active SlapRF browser/app tab so AI agents can resolve "on this page"
@@ -267,4 +273,116 @@ func (s *Server) handlePostUICommand(w http.ResponseWriter, r *http.Request) {
 		"deliveredClients": delivered,
 		"command":          req,
 	})
+}
+
+// UIInteractRequest executes a fine-grained live DOM widget action (`POST /v1/ui:interact`)
+// in the open SlapRF browser/app UI tab via `/v1/ws/stream` `ui_rpc_request` (`ui.interact`).
+type UIInteractRequest struct {
+	Operation string `json:"operation"`         // "click" | "toggle" | "set_checked" | "open_dropdown" | "close_dropdown" | "select_option" | "set_value" | "scroll_to"
+	Ref       string `json:"ref,omitempty"`     // Optional element ref returned by `GET /v1/ui/elements` (e.g. "e4")
+	Target    string `json:"target,omitempty"`  // Optional visible label, aria-label, title, or semantic control query (e.g. "All", "H1", "Lap 3", "Auto-Label", "Add Break", "Clear Laps")
+	Kind      string `json:"kind,omitempty"`    // Optional element kind filter ("button", "checkbox", "radio", "select", "option", "input", "slider", "tab", "row", "node", "link")
+	Index     int    `json:"index,omitempty"`   // Optional 1-based match index when multiple controls share the same target label
+	Checked   *bool  `json:"checked,omitempty"` // Optional desired checked state for `set_checked`
+	Option    string `json:"option,omitempty"`  // Optional dropdown option label or value for `select_option`
+	Value     string `json:"value,omitempty"`   // Optional input/slider value for `set_value` or option value for `select_option`
+}
+
+func (s *Server) writeUIRPCJSON(w http.ResponseWriter, res any, err error) {
+	if err != nil {
+		code := http.StatusBadRequest
+		if errors.Is(err, ErrNoOpenUITab) {
+			code = http.StatusConflict
+		}
+		writeErrorJSON(w, code, err.Error())
+		return
+	}
+	if res == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleGetUIElements(w http.ResponseWriter, r *http.Request) {
+	if s.hooks.OnUIRPC == nil {
+		writeErrorJSON(w, http.StatusConflict, ErrNoOpenUITab.Error())
+		return
+	}
+	q := r.URL.Query()
+	scope := strings.ToLower(strings.TrimSpace(q.Get("scope")))
+	switch scope {
+	case "", "all":
+		scope = "all"
+	case "modal", "main":
+	default:
+		writeErrorJSON(w, http.StatusBadRequest, "scope must be \"all\", \"modal\", or \"main\"")
+		return
+	}
+	includeOptions := true
+	if rawInc := strings.ToLower(strings.TrimSpace(q.Get("includeOptions"))); rawInc == "false" || rawInc == "0" {
+		includeOptions = false
+	}
+	limit := 140
+	if rawLim := strings.TrimSpace(q.Get("limit")); rawLim != "" {
+		if parsed, err := strconv.Atoi(rawLim); err == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+	params := map[string]any{
+		"scope":          scope,
+		"includeOptions": includeOptions,
+		"limit":          limit,
+	}
+	if query := strings.TrimSpace(q.Get("query")); query != "" {
+		params["query"] = query
+	}
+	if kind := strings.ToLower(strings.TrimSpace(q.Get("kind"))); kind != "" {
+		params["kind"] = kind
+	}
+
+	res, err := s.hooks.OnUIRPC(r.Context(), "ui.inspect", params, 8*time.Second)
+	s.writeUIRPCJSON(w, res, err)
+}
+
+func (s *Server) handlePostUIInteract(w http.ResponseWriter, r *http.Request) {
+	var req UIInteractRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10))
+	if err := dec.Decode(&req); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	req.Operation = strings.ToLower(strings.TrimSpace(req.Operation))
+	if req.Operation == "" {
+		req.Operation = "click"
+	}
+	switch req.Operation {
+	case "click", "toggle", "set_checked", "open_dropdown", "close_dropdown", "select_option", "set_value", "scroll_to":
+	default:
+		writeErrorJSON(w, http.StatusBadRequest, "operation must be \"click\", \"toggle\", \"set_checked\", \"open_dropdown\", \"close_dropdown\", \"select_option\", \"set_value\", or \"scroll_to\"")
+		return
+	}
+	req.Ref = strings.TrimSpace(req.Ref)
+	req.Target = strings.TrimSpace(req.Target)
+	req.Kind = strings.ToLower(strings.TrimSpace(req.Kind))
+	req.Option = strings.TrimSpace(req.Option)
+
+	if req.Operation != "close_dropdown" && req.Operation != "select_option" && req.Ref == "" && req.Target == "" && req.Kind == "" {
+		writeErrorJSON(w, http.StatusBadRequest, "ref, target, or kind is required")
+		return
+	}
+	if req.Operation == "select_option" && req.Option == "" && strings.TrimSpace(req.Value) == "" {
+		writeErrorJSON(w, http.StatusBadRequest, "option or value is required for operation=\"select_option\"")
+		return
+	}
+	if s.hooks.OnUIRPC == nil {
+		writeErrorJSON(w, http.StatusConflict, ErrNoOpenUITab.Error())
+		return
+	}
+	if s.appLog != nil {
+		s.appLog.Infof("[UI] Live DOM interact op=%s ref=%q target=%q kind=%q option=%q value=%q",
+			req.Operation, req.Ref, req.Target, req.Kind, req.Option, req.Value)
+	}
+	res, err := s.hooks.OnUIRPC(r.Context(), "ui.interact", req, 12*time.Second)
+	s.writeUIRPCJSON(w, res, err)
 }

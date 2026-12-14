@@ -299,7 +299,7 @@ components:
     UIRpcRequestMessage:
       name: ui_rpc_request
       title: Server-to-Tab Interactive UI RPC Request (JSON Text Frame)
-      summary: Sent to the primary open SlapRF browser tab so MCP tools (`firmware_manage`) can drive live UI workflows such as `#/flasher` (`esptool-js`) on screen and return structured results.
+      summary: Sent to the primary open SlapRF browser tab so MCP tools (`ui_control`, `firmware_manage`) can inspect or interact with live DOM controls (`ui.inspect`, `ui.interact`) and drive `#/flasher` (`esptool-js`) workflows on screen with structured results.
       contentType: application/json
       payload:
         $ref: "#/components/schemas/UIRpcRequestEnvelope"
@@ -744,7 +744,7 @@ components:
               type: string
             method:
               type: string
-              enum: [flasher.read, flasher.detect, flasher.flash, flasher.erase]
+              enum: [flasher.read, flasher.detect, flasher.flash, flasher.erase, ui.inspect, ui.interact]
             params:
               type: object
               additionalProperties: true

@@ -9,31 +9,97 @@ import (
 )
 
 func (s *Server) registerModernTools() {
-	// 1. ui_control — Inspect current open UI screen, navigate tabs/subtabs/subsections, pan/zoom Race Setup DAG/Table nodes, configure Race Announcer / audio, speak phrases, or switch theme.
+	// 1. ui_control — Inspect live UI screen & DOM controls, click/toggle buttons/checkboxes/dropdowns/rows/nodes, navigate tabs/subtabs/subsections, pan/zoom Race Setup DAG/Table nodes, configure Race Announcer / audio, speak phrases, or switch theme.
 	s.registerTool(Tool{
 		Name:        "ui_control",
-		Description: "Inspect or control open SlapRF browser/app UI screens in real time: query which screen, subtab, session, race, stage, heat, or pilot the user currently has open ('get_state'), navigate to any view ('races', 'practice', 'pilots', 'pilot', 'debug', 'network', 'poe', 'flasher', 'gatecam', 'laprf-emulator', 'sim', 'settings', 'tutorials', 'about'), switch workspace subtabs ('tab'), scroll directly to any subsection ('section'), pan/zoom/scroll onto any specific Race Setup DAG node or Table round column ('focusNode', e.g. 'semifinals', 'finals', 'pilot roster', 'winners round 1', or 'all' to fit the whole bracket), switch Setup between DAG and Table mode ('setupView'), configure Race Announcer voice & lap callouts, speak custom announcements aloud over the PA, or switch Dark/Light/Auto theme.",
+		Description: "Inspect or control open SlapRF browser/app UI screens and every interactive panel control in real time: query which screen/subtab/session/heat is open ('get_state'), inspect all visible interactive buttons, checkboxes, switches, dropdowns (with options), inputs, table rows, topology nodes, and modals on the current screen ('inspect'), click any button/row/hub/timer/action ('click'), toggle or set any checkbox/switch/pilot signal trace ('toggle' / 'set_checked'), visually open or close any dropdown ('open_dropdown' / 'close_dropdown'), select any dropdown option ('select_option'), type into an input or slider ('set_value'), smoothly scroll any lap row or control into view ('scroll_to'), navigate views/subtabs/subsections ('navigate'), pan/zoom/scroll Race Setup DAG or Table nodes ('focus_node'), configure Race Announcer, speak announcements aloud, or switch Dark/Light/Auto theme.",
 		InputSchema: objSchema(map[string]any{
-			"action":    propEnum("UI action to perform ('get_state' returns the active page/subtab/session/heat currently open in the user's browser; 'focus_node' opens Race Setup and pans/zooms/scrolls directly onto focusNode)", "get_state", "navigate", "focus_node", "configure_announcer", "speak", "set_theme"),
-			"view":      propEnum("Target UI screen when action='navigate' ('debug' is the top-level Debug/SDR page; use view='races', tab='signals' or view='practice', tab='signals' for in-race or in-practice Signals tabs)", "practice", "races", "pilots", "pilot", "debug", "signals", "network", "poe", "flasher", "gatecam", "laprf-emulator", "sim", "settings", "tutorials", "about"),
-			"sessionId": propString("Optional practice sessionId/slug or raceId/slug (use 'active' or omit to stay on the currently open race/practice session)"),
-			"tab":       propString("Workspace subtab when action='navigate': for 'races' use 'directory', 'setup' (or 'edit'/'format'), 'track', 'pilots', 'queue', 'run' (or 'control'), 'schedule', 'standings', 'review', 'signals', 'analytics', 'multigp'; for 'practice' use 'directory', 'track', 'pilots', 'run' (or 'session'), 'laps', 'review', 'trends', 'signals', 'analytics', 'ai'; for 'gatecam' use 'live', 'passes', 'review', 'stats', 'settings'"),
-			"stage":     propInt("Optional 1-based stage index when navigating to 'races' tab='setup'/'edit'"),
-			"slotIndex": propInt("Optional 1-based pilot slot index when navigating to 'pilot' analytics"),
-			"section":   propString("Optional vertical subsection anchor to scroll into view on ANY screen or subtab: Settings ('datasource', 'ai-mcp', 'multigp', 'announcer', 'gatecam', 'laprf-emulator', 'authentication', 'persistence', 'diagnostics'); Track tab ('track', 'crossing-detector', 'timing-rules'); Analytics ('overview', 'lap-comparison', 'section-splits', 'recommendations'); Network ('connection', 'topology', 'timer'); Debug ('connection', 'self-test', 'status-health', 'monitored-channels', 'signal-noise', 'spectrum-scan', 'serial-console', 'live-log'); Simulator ('course', 'pilots', 'boards', 'multigp'); Flasher ('reader', 'writer', 'eraser'); PoE Bridge ('status', 'network', 'serial', 'maintenance'); LapRF Emulator ('status', 'connection'); About ('version', 'author', 'youtube', 'github', 'donations', 'licenses')"),
-			"focusNode": propString("Race Setup node, round, heat, or roster to pan & zoom into center focus (in DAG mode) or horizontally scroll into view (in Table mode): e.g. 'semifinals', 'quarterfinals', 'finals', 'pilot roster', 'winners round 1', 'redemption round 1', 'qualifying round 2', a roundId/heatId (like 'W1-1', 'CTA-1'), or 'all'/'fit' to zoom out and show the whole bracket"),
-			"setupView": propEnum("Optional Race Setup layout override: 'graph' (DAG canvas) or 'table' (horizontal round columns)", "graph", "table"),
-			"zoom":      propNumber("Optional explicit DAG zoom level (0.35..1.75) when focusing a node; omit to automatically compute a prominent hero zoom filling the viewport"),
-			"videoId":   propString("Optional tutorial video ID when navigating to 'tutorials'"),
-			"announcer": propObject("Race Announcer preferences when action='configure_announcer': { enabled?: bool, qualifierLapCallouts?: bool, raceLapCallouts?: bool, keepScreenAwake?: bool, voiceURI?: string, rate?: number (0.5..2.0), volume?: number (0.0..1.0) }"),
-			"text":      propString("Phrase to speak aloud over the Race Announcer PA when action='speak'"),
-			"theme":     propEnum("UI color theme when action='set_theme'", "dark", "light", "auto"),
+			"action":         propEnum("UI action to perform ('get_state' returns active screen context; 'inspect' lists visible interactive DOM controls with ref IDs; 'click', 'toggle', 'set_checked', 'open_dropdown', 'close_dropdown', 'select_option', 'set_value', and 'scroll_to' directly operate fine-grained controls in the live UI; 'navigate' switches views/subtabs/sections; 'focus_node' pans/zooms Race Setup)", "get_state", "inspect", "click", "toggle", "set_checked", "open_dropdown", "close_dropdown", "select_option", "set_value", "scroll_to", "navigate", "focus_node", "configure_announcer", "speak", "set_theme"),
+			"ref":            propString("Optional element ref returned by action='inspect' (e.g. 'e4') to target an exact control unambiguously"),
+			"target":         propString("Visible button/checkbox/dropdown/row/node label, aria-label, or title for 'click', 'toggle', 'set_checked', 'open_dropdown', 'select_option', 'set_value', or 'scroll_to' (e.g. 'All', 'Toggle OneEye trace', 'H1', 'T2', 'Lap 4', 'RSSI (Lap 4)', 'Scratch lap (Lap 4)', 'Clear Laps', 'Break', 'Add Break', 'Auto-Label')"),
+			"kind":           propEnum("Optional element kind filter when inspecting or disambiguating target matches", "button", "checkbox", "radio", "select", "option", "input", "slider", "tab", "row", "node", "link"),
+			"index":          propInt("Optional 1-based match index when multiple visible controls match target"),
+			"checked":        propBool("Desired boolean checked state when action='set_checked' (true to check/enable, false to uncheck/disable)"),
+			"option":         propString("Dropdown option text or value to choose when action='select_option'"),
+			"value":          propString("Input/slider value when action='set_value' (or option value when action='select_option')"),
+			"scope":          propEnum("Optional DOM scope when action='inspect' ('modal' inspects only the active modal/dialog/popover; 'main' excludes modals; 'all' includes both)", "all", "modal", "main"),
+			"query":          propString("Optional keyword filter when action='inspect' (e.g. 'lap', 'pilot', 'timer', 'rssi')"),
+			"includeOptions": propBool("Whether action='inspect' includes full dropdown option lists (default true)"),
+			"limit":          propInt("Maximum number of elements returned by action='inspect' (default 140, max 300)"),
+			"view":           propEnum("Target UI screen when action='navigate' ('debug' is the top-level Debug/SDR page; use view='races', tab='signals' or view='practice', tab='signals' for in-race or in-practice Signals tabs)", "practice", "races", "pilots", "pilot", "debug", "signals", "network", "poe", "flasher", "gatecam", "laprf-emulator", "sim", "settings", "tutorials", "about"),
+			"sessionId":      propString("Optional practice sessionId/slug or raceId/slug (use 'active' or omit to stay on the currently open race/practice session)"),
+			"tab":            propString("Workspace subtab when action='navigate': for 'races' use 'directory', 'setup' (or 'edit'/'format'), 'track', 'pilots', 'queue', 'run' (or 'control'), 'schedule', 'standings', 'review', 'signals', 'analytics', 'multigp'; for 'practice' use 'directory', 'track', 'pilots', 'run' (or 'session'), 'laps', 'review', 'trends', 'signals', 'analytics', 'ai'; for 'gatecam' use 'live', 'passes', 'review', 'stats', 'settings'"),
+			"stage":          propInt("Optional 1-based stage index when navigating to 'races' tab='setup'/'edit'"),
+			"slotIndex":      propInt("Optional 1-based pilot slot index when navigating to 'pilot' analytics"),
+			"section":        propString("Optional vertical subsection anchor to scroll into view on ANY screen or subtab: Settings ('datasource', 'ai-mcp', 'multigp', 'announcer', 'gatecam', 'laprf-emulator', 'authentication', 'persistence', 'diagnostics'); Track tab ('track', 'crossing-detector', 'timing-rules'); Analytics ('overview', 'lap-comparison', 'section-splits', 'recommendations'); Network ('connection', 'topology', 'timer'); Debug ('connection', 'self-test', 'status-health', 'monitored-channels', 'signal-noise', 'spectrum-scan', 'serial-console', 'live-log'); Simulator ('course', 'pilots', 'boards', 'multigp'); Flasher ('reader', 'writer', 'eraser'); PoE Bridge ('status', 'network', 'serial', 'maintenance'); LapRF Emulator ('status', 'connection'); About ('version', 'author', 'youtube', 'github', 'donations', 'licenses')"),
+			"focusNode":      propString("Race Setup node, round, heat, or roster to pan & zoom into center focus (in DAG mode) or horizontally scroll into view (in Table mode): e.g. 'semifinals', 'quarterfinals', 'finals', 'pilot roster', 'winners round 1', 'redemption round 1', 'qualifying round 2', a roundId/heatId (like 'W1-1', 'CTA-1'), or 'all'/'fit' to zoom out and show the whole bracket"),
+			"setupView":      propEnum("Optional Race Setup layout override: 'graph' (DAG canvas) or 'table' (horizontal round columns)", "graph", "table"),
+			"zoom":           propNumber("Optional explicit DAG zoom level (0.35..1.75) when focusing a node; omit to automatically compute a prominent hero zoom filling the viewport"),
+			"videoId":        propString("Optional tutorial video ID when navigating to 'tutorials'"),
+			"announcer":      propObject("Race Announcer preferences when action='configure_announcer': { enabled?: bool, qualifierLapCallouts?: bool, raceLapCallouts?: bool, keepScreenAwake?: bool, voiceURI?: string, rate?: number (0.5..2.0), volume?: number (0.0..1.0) }"),
+			"text":           propString("Phrase to speak aloud over the Race Announcer PA when action='speak'"),
+			"theme":          propEnum("UI color theme when action='set_theme'", "dark", "light", "auto"),
 		}, "action"),
-		Annotations: mutAnnotations("Control Live UI, Announcer & Theme", false),
+		Annotations: mutAnnotations("Control Live UI, Widgets, Announcer & Theme", false),
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			act := strings.ToLower(strings.TrimSpace(argStr(args, "action")))
-			if act == "get_state" {
+			switch act {
+			case "get_state":
 				_, val, err := s.callAPIJSON(ctx, "GET", "/v1/ui/state", nil)
+				return val, err
+			case "inspect":
+				q := url.Values{}
+				if sc := strings.TrimSpace(argStr(args, "scope")); sc != "" {
+					q.Set("scope", sc)
+				}
+				if qr := strings.TrimSpace(argStr(args, "query")); qr != "" {
+					q.Set("query", qr)
+				}
+				if kd := strings.TrimSpace(argStr(args, "kind")); kd != "" {
+					q.Set("kind", kd)
+				}
+				if inc, ok := argBool(args, "includeOptions"); ok {
+					if inc {
+						q.Set("includeOptions", "true")
+					} else {
+						q.Set("includeOptions", "false")
+					}
+				}
+				if lim := argInt(args, "limit", 0); lim > 0 {
+					q.Set("limit", fmt.Sprintf("%d", lim))
+				}
+				path := "/v1/ui/elements"
+				if enc := q.Encode(); enc != "" {
+					path += "?" + enc
+				}
+				_, val, err := s.callAPIJSON(ctx, "GET", path, nil)
+				return val, err
+			case "click", "toggle", "set_checked", "open_dropdown", "close_dropdown", "select_option", "set_value", "scroll_to":
+				body := map[string]any{
+					"operation": act,
+				}
+				if ref := strings.TrimSpace(argStr(args, "ref")); ref != "" {
+					body["ref"] = ref
+				}
+				if tgt := strings.TrimSpace(argStr(args, "target")); tgt != "" {
+					body["target"] = tgt
+				}
+				if kd := strings.TrimSpace(argStr(args, "kind")); kd != "" {
+					body["kind"] = kd
+				}
+				if idx := argInt(args, "index", 0); idx > 0 {
+					body["index"] = idx
+				}
+				if chk, ok := argBool(args, "checked"); ok {
+					body["checked"] = chk
+				}
+				if opt := strings.TrimSpace(argStr(args, "option")); opt != "" {
+					body["option"] = opt
+				}
+				if _, hasVal := args["value"]; hasVal {
+					body["value"] = argStr(args, "value")
+				}
+				_, val, err := s.callAPIJSON(ctx, "POST", "/v1/ui:interact", body)
 				return val, err
 			}
 			body := map[string]any{

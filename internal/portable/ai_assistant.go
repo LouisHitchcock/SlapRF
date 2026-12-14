@@ -1260,7 +1260,7 @@ func (m *aiAssistantManager) ensureIsolatedWorkDir() (string, error) {
 	return dir, nil
 }
 
-func (m *aiAssistantManager) ensureAgyMCPRegistered(ctx context.Context, agyBin, mcpURL, authHeader string) {
+func (m *aiAssistantManager) ensureAgyMCPRegistered(_ context.Context, _, mcpURL, authHeader string) {
 	cacheKey := mcpURL + "|" + authHeader
 	m.mu.Lock()
 	already := m.lastConfiguredAgyURL == cacheKey
@@ -1269,18 +1269,18 @@ func (m *aiAssistantManager) ensureAgyMCPRegistered(ctx context.Context, agyBin,
 		return
 	}
 
-	args := []string{"mcp", "add"}
-	if authHeader != "" {
-		args = append(args, "-H", "Authorization: "+authHeader)
-	}
-	args = append(args, "slaprf", mcpURL)
-	cCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(cCtx, agyBin, args...)
-	configureAIBackgroundCmd(cmd)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		m.appLog.Warnf("[AI] agy mcp add slaprf %s warning: %v (%s)", mcpURL, err, strings.TrimSpace(string(out)))
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
 		return
+	}
+	primaryPath := filepath.Join(home, ".gemini", "config", "mcp_config.json")
+	if err := upsertAntigravityMCPJSON(primaryPath, mcpURL, authHeader); err != nil {
+		m.appLog.Warnf("[AI] update Antigravity mcp_config.json (%s) warning: %v", primaryPath, err)
+		return
+	}
+	legacyPath := filepath.Join(home, ".gemini", "antigravity", "mcp_config.json")
+	if dirOrFileExists(legacyPath) {
+		_ = upsertAntigravityMCPJSON(legacyPath, mcpURL, authHeader)
 	}
 	m.mu.Lock()
 	m.lastConfiguredAgyURL = cacheKey
@@ -1879,15 +1879,24 @@ func (m *aiAssistantManager) runAntigravityStream(
 				activeConvID = su.ConversationID
 				m.saveConversationID(AIProviderAntigravity, activeConvID)
 			}
-			if su.StepType == "tool" && su.ToolName == "call_mcp_tool" && su.ToolInfo != nil {
+			if su.StepType == "tool" && (su.ToolName == "call_mcp_tool" || strings.HasPrefix(su.ToolName, "mcp_slaprf_")) {
 				if finalText.Len() > 0 {
 					needPostToolBreak = true
 				}
-				mcpTool, _ := su.ToolInfo.Parameters["ToolName"].(string)
+				var mcpTool string
+				var toolArgs any
+				if strings.HasPrefix(su.ToolName, "mcp_slaprf_") {
+					mcpTool = strings.TrimPrefix(su.ToolName, "mcp_slaprf_")
+					if su.ToolInfo != nil {
+						toolArgs = su.ToolInfo.Parameters
+					}
+				} else if su.ToolInfo != nil {
+					mcpTool, _ = su.ToolInfo.Parameters["ToolName"].(string)
+					toolArgs = su.ToolInfo.Parameters["Arguments"]
+				}
 				if mcpTool == "" {
 					mcpTool = su.ToolName
 				}
-				toolArgs := su.ToolInfo.Parameters["Arguments"]
 				if su.State == "ACTIVE" {
 					emit(aiChatSSEEvent{
 						Type:     "tool_start",

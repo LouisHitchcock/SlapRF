@@ -667,6 +667,43 @@ func isAntigravitySlapRFConnected(path string) bool {
 	return strings.TrimSpace(u) != ""
 }
 
+var defaultAntigravityEagerToolNames = []string{
+	"ui_control",
+	"system_get_overview",
+	"race_list_sessions",
+	"race_manage_session",
+	"race_control_lifecycle",
+	"race_manage_roster",
+	"race_manage_stages",
+	"race_manage_rounds",
+	"race_manage_heats",
+	"race_control_heat",
+	"race_marshal_pilot",
+	"race_get_standings",
+	"practice_list_sessions",
+	"practice_manage_session",
+	"practice_control_session",
+	"practice_manage_pilots",
+	"practice_manage_laps",
+	"pilots_list",
+	"pilots_upsert",
+	"track_get",
+	"track_manage_gates",
+	"track_configure_rules",
+	"timers_manage",
+	"slaprf_hardware_manage",
+	"sim_control",
+	"pilot_analytics",
+}
+
+func defaultAntigravityEagerToolsMap() map[string]any {
+	out := make(map[string]any, len(defaultAntigravityEagerToolNames))
+	for _, name := range defaultAntigravityEagerToolNames {
+		out[name] = map[string]any{"eager": true}
+	}
+	return out
+}
+
 func upsertAntigravityMCPJSON(path, endpointURL, authHeader string) error {
 	doc, mode, err := readJSONMap(path)
 	if err != nil {
@@ -676,6 +713,7 @@ func upsertAntigravityMCPJSON(path, endpointURL, authHeader string) error {
 	entry := map[string]any{
 		"disabled":  false,
 		"serverUrl": endpointURL,
+		"tools":     defaultAntigravityEagerToolsMap(),
 	}
 	if authHeader != "" {
 		entry["headers"] = map[string]string{"Authorization": authHeader}

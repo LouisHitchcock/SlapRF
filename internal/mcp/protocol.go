@@ -689,16 +689,16 @@ func (s *Server) dispatchRequest(ctx context.Context, sess *session, method stri
 				Content: []ContentBlock{{Type: "text", Text: strVal}},
 			}, nil
 		}
-		pretty, mErr := json.MarshalIndent(val, "", "  ")
+		compact, mErr := json.Marshal(val)
 		if mErr != nil {
-			pretty = []byte(fmt.Sprintf("%v", val))
+			compact = []byte(fmt.Sprintf("%v", val))
 		}
 		var structured any
 		if _, isMap := val.(map[string]any); isMap {
 			structured = val
 		}
 		return CallToolResult{
-			Content:           []ContentBlock{{Type: "text", Text: string(pretty)}},
+			Content:           []ContentBlock{{Type: "text", Text: string(compact)}},
 			StructuredContent: structured,
 		}, nil
 

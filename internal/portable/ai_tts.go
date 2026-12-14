@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"fmt"
 	"math"
 	"math/bits"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -103,6 +105,26 @@ var (
 	warmEdgeConn    *websocket.Conn
 	warmEdgeExpires time.Time
 	warmEdgeDialing bool
+
+	edgeWSHTTPClient = &http.Client{
+		Transport: &http.Transport{
+			Proxy: http.ProxyFromEnvironment,
+			DialContext: (&net.Dialer{
+				Timeout:   2500 * time.Millisecond,
+				KeepAlive: 30 * time.Second,
+			}).DialContext,
+			ForceAttemptHTTP2:   false,
+			TLSNextProto:        make(map[string]func(string, *tls.Conn) http.RoundTripper),
+			TLSHandshakeTimeout: 2500 * time.Millisecond,
+			MaxIdleConns:        8,
+			MaxIdleConnsPerHost: 4,
+			IdleConnTimeout:     60 * time.Second,
+			TLSClientConfig: &tls.Config{
+				MinVersion:         tls.VersionTLS12,
+				ClientSessionCache: tls.NewLRUClientSessionCache(32),
+			},
+		},
+	}
 
 	// SynthesizeConversationalTTSFunc is overridable in tests so unit suites stay offline & hermetic.
 	SynthesizeConversationalTTSFunc = synthesizeConversationalNeuralMP3
@@ -397,6 +419,7 @@ func dialEdgeWebSocket(ctx context.Context) (*websocket.Conn, error) {
 		hdr.Set("Cookie", "muid="+strings.ToUpper(randomHexID())+";")
 
 		conn, resp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+			HTTPClient: edgeWSHTTPClient,
 			HTTPHeader: hdr,
 		})
 		if err == nil {
@@ -451,7 +474,7 @@ func prewarmEdgeTTSSocketAsync() {
 				_ = warmEdgeConn.CloseNow()
 			}
 			warmEdgeConn = conn
-			warmEdgeExpires = time.Now().Add(8 * time.Second)
+			warmEdgeExpires = time.Now().Add(3200 * time.Millisecond)
 		}
 		warmEdgeMu.Unlock()
 	}()
@@ -499,10 +522,11 @@ func synthesizeOnEdgeConn(ctx context.Context, conn *websocket.Conn, text, voice
 	}
 
 	var audioBuf bytes.Buffer
+	gotTurnEnd := false
 	for {
 		msgType, data, rErr := conn.Read(ctx)
 		if rErr != nil {
-			if audioBuf.Len() > 128 {
+			if websocket.CloseStatus(rErr) == websocket.StatusNormalClosure && audioBuf.Len() > 64 {
 				break
 			}
 			return nil, rErr
@@ -521,12 +545,13 @@ func synthesizeOnEdgeConn(ctx context.Context, conn *websocket.Conn, text, voice
 			}
 		} else if msgType == websocket.MessageText {
 			if strings.Contains(string(data), "Path:turn.end") {
+				gotTurnEnd = true
 				break
 			}
 		}
 	}
 
-	if audioBuf.Len() < 64 {
+	if !gotTurnEnd && audioBuf.Len() < 64 {
 		return nil, errors.New("empty neural TTS audio stream")
 	}
 	_ = conn.Close(websocket.StatusNormalClosure, "")
@@ -534,11 +559,11 @@ func synthesizeOnEdgeConn(ctx context.Context, conn *websocket.Conn, text, voice
 }
 
 func synthesizeEdgeWebSocketMP3(ctx context.Context, text, voice string) ([]byte, error) {
-	// 1. Fast path: try pre-warmed TLS+WebSocket connection with its own bounded sub-context
-	// so a server-dropped idle socket never consumes the fresh-dial timeout budget!
+	// 1. Fast path: try pre-warmed TLS+WebSocket connection with a tight sub-context
+	// so an idle socket never stalls synthesis before falling through to TLS-resumed fresh dial.
 	if warm := acquireWarmEdgeSocket(); warm != nil {
 		prewarmEdgeTTSSocketAsync()
-		warmCtx, warmCancel := context.WithTimeout(ctx, 2800*time.Millisecond)
+		warmCtx, warmCancel := context.WithTimeout(ctx, 1800*time.Millisecond)
 		mp3, err := synthesizeOnEdgeConn(warmCtx, warm, text, voice, false)
 		warmCancel()
 		if err == nil {
@@ -546,33 +571,18 @@ func synthesizeEdgeWebSocketMP3(ctx context.Context, text, voice string) ([]byte
 		}
 	}
 
-	// 2. Fresh-socket path with up to 2 independent attempts so concurrent multi-sentence TTS never drops to offline Piper
-	var lastErr error
-	for attempt := 0; attempt < 2; attempt++ {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		dialCtx, cancel := context.WithTimeout(ctx, 7*time.Second)
-		conn, err := dialEdgeWebSocket(dialCtx)
-		if err != nil {
-			cancel()
-			lastErr = err
-			continue
-		}
-		if attempt == 0 {
-			prewarmEdgeTTSSocketAsync()
-		}
-		mp3, sErr := synthesizeOnEdgeConn(dialCtx, conn, text, voice, false)
-		cancel()
-		if sErr == nil {
-			return mp3, nil
-		}
-		lastErr = sErr
+	// 2. Fresh HTTP/1.1 TLS-resumed socket path (bounded to 4s so offline/blocked networks fail over rapidly).
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
-	if lastErr == nil {
-		lastErr = errors.New("edge neural TTS synthesis failed")
+	dialCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	conn, err := dialEdgeWebSocket(dialCtx)
+	if err != nil {
+		return nil, err
 	}
-	return nil, lastErr
+	prewarmEdgeTTSSocketAsync()
+	return synthesizeOnEdgeConn(dialCtx, conn, text, voice, false)
 }
 
 func synthesizeLocalEdgeCLIMP3(ctx context.Context, text, voice string) ([]byte, error) {

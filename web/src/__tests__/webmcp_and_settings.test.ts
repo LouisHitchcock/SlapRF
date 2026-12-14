@@ -1639,16 +1639,61 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       expect(drawerEl.classList.contains("is-speaking")).toBe(true);
       expect(micIcon.hidden).toBe(true);
 
-      // Finish audio playback -> cleanly returns to idle mic icon
-      expect(triggerAudioEnded !== null).toBe(true);
-      triggerAudioEnded!();
-      await new Promise<void>((r) => window.setTimeout(r, 15));
+      // Clicking the orb while speaking MUST stop speech cleanly back to idle WITHOUT auto-starting a new recording!
+      const winSR = window as unknown as { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown };
+      const prevSR = winSR.SpeechRecognition;
+      let recStartedCount = 0;
+      winSR.SpeechRecognition = class {
+        public lang = "en-US";
+        public continuous = true;
+        public interimResults = true;
+        public maxAlternatives = 1;
+        public onresult: unknown = null;
+        public onerror: unknown = null;
+        public onend: (() => void) | null = null;
+        public start(): void {
+          recStartedCount++;
+        }
+        public stop(): void {
+          this.onend?.();
+        }
+        public abort(): void {}
+      };
+      try {
+        const orbBtn = drawerEl.querySelector<HTMLButtonElement>('[data-testid="ai-orb-btn"]')!;
+        orbBtn.dispatchEvent(
+          new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 7, clientX: 20, clientY: 20 })
+        );
+        window.dispatchEvent(
+          new PointerEvent("pointerup", { bubbles: true, button: 0, pointerId: 7, clientX: 20, clientY: 20 })
+        );
+        await new Promise<void>((r) => window.setTimeout(r, 15));
 
-      expect(aiSvc.snapshot.audioOutput.speaking).toBe(false);
-      expect(aiSvc.snapshot.audioOutput.synthesizing).toBe(false);
-      expect(drawerEl.classList.contains("is-speaking")).toBe(false);
-      expect(drawerEl.classList.contains("is-busy")).toBe(false);
-      expect(micIcon.hidden).toBe(false);
+        expect(aiSvc.snapshot.audioOutput.speaking).toBe(false);
+        expect(aiSvc.snapshot.audioOutput.synthesizing).toBe(false);
+        expect(aiSvc.snapshot.listening).toBe(false);
+        expect(recStartedCount).toBe(0);
+        expect(drawerEl.classList.contains("is-speaking")).toBe(false);
+        expect(drawerEl.classList.contains("is-busy")).toBe(false);
+        expect(micIcon.hidden).toBe(false);
+
+        // Clicking a SECOND time from idle starts recording the new question
+        orbBtn.dispatchEvent(
+          new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 8, clientX: 20, clientY: 20 })
+        );
+        window.dispatchEvent(
+          new PointerEvent("pointerup", { bubbles: true, button: 0, pointerId: 8, clientX: 20, clientY: 20 })
+        );
+        expect(aiSvc.snapshot.listening).toBe(true);
+        expect(recStartedCount).toBe(1);
+        aiSvc.stopVoiceListening();
+      } finally {
+        if (prevSR === undefined) {
+          delete winSR.SpeechRecognition;
+        } else {
+          winSR.SpeechRecognition = prevSR;
+        }
+      }
 
       drawer.destroy();
     } finally {

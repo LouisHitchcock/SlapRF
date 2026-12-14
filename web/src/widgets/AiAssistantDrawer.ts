@@ -450,15 +450,8 @@ export class AiAssistantDrawer extends Component {
       return;
     }
 
-    if (snap.busy) {
+    if (snap.busy || snap.audioOutput.speaking || snap.audioOutput.synthesizing) {
       this.svc.cancelActive();
-      return;
-    }
-    if (snap.audioOutput.speaking || snap.audioOutput.synthesizing) {
-      this.svc.audioOutput.stopSpeaking();
-      if (snap.voiceSupported) {
-        this.svc.startVoiceListening();
-      }
       return;
     }
     if (!snap.voiceSupported) {
@@ -655,6 +648,8 @@ export class AiAssistantDrawer extends Component {
         }
       } else if (this.isSelectedProviderCutOff(snap)) {
         navigateToRouteSection("setup", "ai-assistant");
+      } else if (snap.busy || snap.audioOutput.speaking || snap.audioOutput.synthesizing) {
+        this.svc.cancelActive();
       } else if (snap.drawerOpen) {
         this.toggleChatVoiceDictation();
       } else {
@@ -875,8 +870,8 @@ export class AiAssistantDrawer extends Component {
         this.orbBtnEl.title = "Working — click to cancel";
         this.orbBtnEl.setAttribute("aria-label", "Cancel active AI request");
       } else if (speaking) {
-        this.orbBtnEl.title = "Speaking — click to interrupt and talk";
-        this.orbBtnEl.setAttribute("aria-label", "Interrupt speech and talk to AI Assistant");
+        this.orbBtnEl.title = "Speaking — click to stop";
+        this.orbBtnEl.setAttribute("aria-label", "Stop AI Assistant speech");
       } else {
         this.orbBtnEl.title = "Click to talk to AI Assistant (drag to move)";
         this.orbBtnEl.setAttribute("aria-label", "Talk to AI Assistant");

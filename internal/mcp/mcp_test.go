@@ -991,7 +991,7 @@ func TestMCPBracketEditorControlsAndFullSpecDiscovery(t *testing.T) {
 		"role":   "timer",
 		"label":  "T5",
 	})
-	if isErr || !strings.Contains(txt, `"timerLabel": "T5"`) {
+	if isErr || (!strings.Contains(txt, `"timerLabel":"T5"`) && !strings.Contains(txt, `"timerLabel": "T5"`)) {
 		t.Fatalf("expected flashed simulated Spoke T5 from role/label args, got: %s", txt)
 	}
 	hubConn, isErr, txt := callTool(t, ts.URL, sid, 13, "sim_hardware_manage", map[string]any{

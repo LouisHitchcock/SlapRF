@@ -149,6 +149,19 @@ ambient-suggestions-enabled = false
 		}
 	}
 
+	// Verify Antigravity mcp_config.json includes eager tool definitions so Gemini skips lazy schema file-read turns
+	agyDoc, _, err := readJSONMap(agyPath)
+	if err != nil {
+		t.Fatalf("read updated Antigravity mcp_config.json: %v", err)
+	}
+	agyServers, _ := agyDoc["mcpServers"].(map[string]any)
+	slaprfAgy, _ := agyServers["slaprf"].(map[string]any)
+	agyTools, _ := slaprfAgy["tools"].(map[string]any)
+	uiCtrlTool, _ := agyTools["ui_control"].(map[string]any)
+	if uiCtrlTool["eager"] != true {
+		t.Fatalf("expected ui_control eager=true in Antigravity mcp_config.json, got %+v", slaprfAgy)
+	}
+
 	// Verify Claude Desktop config preserved `preferences` and `filesystem` MCP server while adding `slaprf` stdio command
 	desktopDoc, _, err := readJSONMap(claudeDesktopPath)
 	if err != nil {

@@ -227,7 +227,7 @@ type Client struct {
 	gateID           string
 	uid              string
 	gateName         string
-	bootID           int64
+	bootID           v1BootID
 	hasBootID        bool
 	lastPassSeq      int64
 	hasLastPassSeq   bool
@@ -470,7 +470,7 @@ func (c *Client) snapshotLocked() StatusSnapshot {
 		GateID:          c.gateID,
 		UID:             c.uid,
 		GateName:        c.gateName,
-		BootID:          c.bootID,
+		BootID:          int64(c.bootID),
 		SampleHz:        c.sampleHz,
 		Gain:            c.gain,
 		Capabilities:    capsCopy,

@@ -39,18 +39,18 @@ type DiscoveredDevice struct {
 }
 
 type udpDiscoverReply struct {
-	UID       string `json:"uid"`
-	GateID    string `json:"gateId"`
-	TimerID   string `json:"timerId"`
-	GateName  string `json:"gateName"`
-	TimerName string `json:"timerName"`
-	Version   string `json:"version"`
-	Board     string `json:"board"`
-	NodesMax  int    `json:"nodesMax"`
-	RawMax    int    `json:"rawMax"`
-	BootID    int64  `json:"bootId"`
-	HTTPPort  int    `json:"httpPort"`
-	WSPath    string `json:"wsPath"`
+	UID       string   `json:"uid"`
+	GateID    string   `json:"gateId"`
+	TimerID   string   `json:"timerId"`
+	GateName  string   `json:"gateName"`
+	TimerName string   `json:"timerName"`
+	Version   string   `json:"version"`
+	Board     string   `json:"board"`
+	NodesMax  int      `json:"nodesMax"`
+	RawMax    int      `json:"rawMax"`
+	BootID    v1BootID `json:"bootId"`
+	HTTPPort  int      `json:"httpPort"`
+	WSPath    string   `json:"wsPath"`
 }
 
 // ProbeInfo queries `GET /api/v1/info` (FPVGate v1.9.1+) with seamless fallback to
@@ -114,7 +114,7 @@ func ProbeInfo(ctx context.Context, client *http.Client, host string, port int) 
 						UID:             strings.TrimSpace(v1.UID),
 						GateID:          strings.TrimSpace(v1.GateID),
 						GateName:        strings.TrimSpace(v1.GateName),
-						BootID:          v1.BootID,
+						BootID:          int64(v1.BootID),
 						WSPath:          wsPath,
 						Capabilities:    append([]string(nil), v1.Capabilities...),
 					}, true
@@ -257,7 +257,7 @@ func DiscoverUDP(ctx context.Context, targets []string, wait time.Duration) []Di
 			UID:             strings.TrimSpace(rep.UID),
 			GateID:          gateID,
 			GateName:        gateName,
-			BootID:          rep.BootID,
+			BootID:          int64(rep.BootID),
 			WSPath:          strings.TrimSpace(rep.WSPath),
 		})
 	}

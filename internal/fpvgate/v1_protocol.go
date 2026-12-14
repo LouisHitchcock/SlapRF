@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -104,10 +105,33 @@ type V1RaceSummary struct {
 	ActiveStep any    `json:"activeStep,omitempty"`
 }
 
+// v1BootID accepts the firmware's hex string and the simulator's numeric
+// representation. Keep connection status and discovery results numeric.
+type v1BootID int64
+
+func (id *v1BootID) UnmarshalJSON(data []byte) error {
+	if len(data) > 0 && data[0] == '"' {
+		var hex string
+		if err := json.Unmarshal(data, &hex); err != nil {
+			return err
+		}
+		if len(hex) != 8 {
+			return fmt.Errorf("invalid FPVGate bootId %q: expected eight hex digits", hex)
+		}
+		value, err := strconv.ParseUint(hex, 16, 32)
+		if err != nil {
+			return fmt.Errorf("invalid FPVGate bootId: %w", err)
+		}
+		*id = v1BootID(value)
+		return nil
+	}
+	return json.Unmarshal(data, (*int64)(id))
+}
+
 // V1InfoResponse represents the JSON payload returned by `GET /api/v1/info` (FPVGate v1.9.1+).
 type V1InfoResponse struct {
 	Us            int64         `json:"us"`
-	BootID        int64         `json:"bootId"`
+	BootID        v1BootID      `json:"bootId"`
 	LatestPassSeq int64         `json:"latestPassSeq"`
 	SchemaVersion int           `json:"schemaVersion"`
 	GateID        string        `json:"gateId"`
@@ -125,9 +149,9 @@ type V1InfoResponse struct {
 }
 
 type v1ClockResponse struct {
-	Us            int64 `json:"us"`
-	BootID        int64 `json:"bootId"`
-	LatestPassSeq int64 `json:"latestPassSeq"`
+	Us            int64    `json:"us"`
+	BootID        v1BootID `json:"bootId"`
+	LatestPassSeq int64    `json:"latestPassSeq"`
 }
 
 type v1SlotWriteEntry struct {
@@ -161,7 +185,7 @@ type v1WSSetNodeEntry struct {
 
 type v1PassesReplayResponse struct {
 	LatestSeq int64           `json:"latestSeq"`
-	BootID    int64           `json:"bootId"`
+	BootID    v1BootID        `json:"bootId"`
 	Truncated bool            `json:"truncated"`
 	Passes    []v1PassMessage `json:"passes"`
 }
@@ -174,7 +198,7 @@ type v1EnvelopeHeader struct {
 type v1HelloMessage struct {
 	Type          string   `json:"type"`
 	Us            int64    `json:"us"`
-	BootID        int64    `json:"bootId"`
+	BootID        v1BootID `json:"bootId"`
 	LatestPassSeq int64    `json:"latestPassSeq"`
 	SchemaVersion int      `json:"schemaVersion"`
 	GateID        string   `json:"gateId"`
@@ -192,32 +216,32 @@ type v1HelloMessage struct {
 }
 
 type v1PongMessage struct {
-	Type          string `json:"type"`
-	ID            int64  `json:"id,omitempty"`
-	T             *int64 `json:"t,omitempty"`
-	ClientTs      *int64 `json:"clientTs,omitempty"`
-	Us            *int64 `json:"us,omitempty"`
-	GateUs        *int64 `json:"gateUs,omitempty"`
-	BootID        int64  `json:"bootId"`
-	LatestPassSeq int64  `json:"latestPassSeq"`
+	Type          string   `json:"type"`
+	ID            int64    `json:"id,omitempty"`
+	T             *int64   `json:"t,omitempty"`
+	ClientTs      *int64   `json:"clientTs,omitempty"`
+	Us            *int64   `json:"us,omitempty"`
+	GateUs        *int64   `json:"gateUs,omitempty"`
+	BootID        v1BootID `json:"bootId"`
+	LatestPassSeq int64    `json:"latestPassSeq"`
 }
 
 type v1PassMessage struct {
-	Type         string `json:"type,omitempty"`
-	BootID       int64  `json:"bootId,omitempty"`
-	Seq          int64  `json:"seq,omitempty"`
-	Slot         *int   `json:"slot,omitempty"`
-	Node         *int   `json:"node,omitempty"`
-	FrequencyMHz uint16 `json:"frequencyMhz,omitempty"`
-	FreqMHz      uint16 `json:"freqMhz,omitempty"`
-	Us           int64  `json:"us"`
-	LevelUs      int64  `json:"levelUs,omitempty"`
-	EnterUs      int64  `json:"enterUs,omitempty"`
-	ExitUs       int64  `json:"exitUs,omitempty"`
-	PeakUs       int64  `json:"peakUs,omitempty"`
-	Peak         uint8  `json:"peak"`
-	RawPeak      uint16 `json:"rawPeak,omitempty"`
-	FloorRaw     uint16 `json:"floorRaw,omitempty"`
+	Type         string   `json:"type,omitempty"`
+	BootID       v1BootID `json:"bootId,omitempty"`
+	Seq          int64    `json:"seq,omitempty"`
+	Slot         *int     `json:"slot,omitempty"`
+	Node         *int     `json:"node,omitempty"`
+	FrequencyMHz uint16   `json:"frequencyMhz,omitempty"`
+	FreqMHz      uint16   `json:"freqMhz,omitempty"`
+	Us           int64    `json:"us"`
+	LevelUs      int64    `json:"levelUs,omitempty"`
+	EnterUs      int64    `json:"enterUs,omitempty"`
+	ExitUs       int64    `json:"exitUs,omitempty"`
+	PeakUs       int64    `json:"peakUs,omitempty"`
+	Peak         uint8    `json:"peak"`
+	RawPeak      uint16   `json:"rawPeak,omitempty"`
+	FloorRaw     uint16   `json:"floorRaw,omitempty"`
 }
 
 type v1RssiMessage struct {
@@ -234,7 +258,7 @@ type v1RssiBatchMessage struct {
 	Type        string     `json:"type,omitempty"`
 	Seq         int64      `json:"seq"`
 	SeqStep     int        `json:"seqStep"`
-	BootID      int64      `json:"bootId"`
+	BootID      v1BootID   `json:"bootId"`
 	GateUs      int64      `json:"gateUs"`
 	DtUs        int64      `json:"dtUs"`
 	OffsetUs    []int64    `json:"offsetUs,omitempty"`
@@ -245,16 +269,16 @@ type v1RssiBatchMessage struct {
 }
 
 type v1EdgeMessage struct {
-	Type         string `json:"type,omitempty"`
-	BootID       int64  `json:"bootId,omitempty"`
-	Slot         int    `json:"slot"`
-	FrequencyMHz uint16 `json:"frequencyMhz,omitempty"`
-	Us           int64  `json:"us"`
-	RSSI         uint8  `json:"rssi"`
-	Raw          uint16 `json:"raw,omitempty"`
-	Threshold    uint8  `json:"threshold,omitempty"`
-	Peak         uint8  `json:"peak,omitempty"`
-	RawPeak      uint16 `json:"rawPeak,omitempty"`
+	Type         string   `json:"type,omitempty"`
+	BootID       v1BootID `json:"bootId,omitempty"`
+	Slot         int      `json:"slot"`
+	FrequencyMHz uint16   `json:"frequencyMhz,omitempty"`
+	Us           int64    `json:"us"`
+	RSSI         uint8    `json:"rssi"`
+	Raw          uint16   `json:"raw,omitempty"`
+	Threshold    uint8    `json:"threshold,omitempty"`
+	Peak         uint8    `json:"peak,omitempty"`
+	RawPeak      uint16   `json:"rawPeak,omitempty"`
 }
 
 type v1ScanMessage struct {
@@ -447,7 +471,7 @@ func (c *Client) fetchV1Info(ctx context.Context) (V1InfoResponse, bool, error) 
 	return info, true, nil
 }
 
-func (c *Client) observeBootAndSeqLocked(bootID int64, latestPassSeq int64) (sameBoot bool) {
+func (c *Client) observeBootAndSeqLocked(bootID v1BootID, latestPassSeq int64) (sameBoot bool) {
 	if bootID != 0 && c.hasBootID && c.bootID == bootID {
 		return true
 	}
@@ -566,7 +590,7 @@ func (c *Client) applyV1Info(info V1InfoResponse) (sameBoot bool) {
 	return sameBoot
 }
 
-func (c *Client) recordClockMeasurement(t0, t1 uint64, gateUs int64, bootID int64) {
+func (c *Client) recordClockMeasurement(t0, t1 uint64, gateUs int64, bootID v1BootID) {
 	var rttUs uint64
 	midHostUs := t0
 	if t1 >= t0 {

@@ -108,18 +108,18 @@ type SimGate struct {
 	gateID          string
 	uid             string
 	gateName        string
-	bootID          int64
+	bootID          v1BootID
 	gain            int
 	identifying     bool
 	identifyCount   uint64
 	lastClockPollUs int64
 	hasClockPoll    bool
 
-	latestPassSeq  int64
-	passHistory    []v1PassMessage
-	latestRssiSeq  int64
-	rssiHistory    []simRssiReplayRow
-	pendingBatch   []simRssiReplayRow
+	latestPassSeq int64
+	passHistory   []v1PassMessage
+	latestRssiSeq int64
+	rssiHistory   []simRssiReplayRow
+	pendingBatch  []simRssiReplayRow
 
 	nodes          [domain.MaxPilotSlots]simNodeState
 	mirrorRunning  bool
@@ -188,7 +188,7 @@ func NewSimGate(cfg SimGateConfig) *SimGate {
 	if gateName == "" {
 		gateName = "FPVGate 1"
 	}
-	bootID := cfg.BootID
+	bootID := v1BootID(cfg.BootID)
 	if bootID <= 0 {
 		bootID = 1
 	}

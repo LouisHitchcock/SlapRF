@@ -1997,7 +1997,8 @@ export class Announcer {
       if (speechSynthesis.paused) {
         speechSynthesis.resume();
       }
-      if (hadBrowserUtterance || speechSynthesis.speaking || speechSynthesis.pending) {
+      const usingBrowserSpeech = hadBrowserUtterance || !isPiperVoiceURI(this.activeVoiceURI());
+      if (usingBrowserSpeech && (hadBrowserUtterance || speechSynthesis.speaking || speechSynthesis.pending)) {
         speechSynthesis.cancel();
         this.holdUntil = Date.now() + AFTER_CANCEL_MS;
       }

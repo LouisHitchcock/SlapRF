@@ -1849,4 +1849,214 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       await probeCapabilities();
     }
   });
+
+  it("keeps AI Assistant WebAudio speech playing uninterrupted when Announcer fires countdown & start_horn beeps and preserves post-tool sentences", async () => {
+    const prevSaved = window.localStorage.getItem("slaprf.backend.url");
+    let createdContexts = 0;
+    class RunningTestAudioContext {
+      public state: AudioContextState = "running";
+      public currentTime = 0;
+      public destination = {} as AudioDestinationNode;
+      public sinkId = "";
+      constructor() {
+        createdContexts++;
+      }
+      public async resume(): Promise<void> {
+        this.state = "running";
+      }
+      public async suspend(): Promise<void> {
+        this.state = "suspended";
+      }
+      public async close(): Promise<void> {
+        this.state = "closed";
+      }
+      public async setSinkId(id: string): Promise<void> {
+        this.sinkId = id;
+      }
+      public async decodeAudioData(): Promise<AudioBuffer> {
+        const samples = new Float32Array(2400);
+        samples.fill(0.25);
+        return {
+          length: samples.length,
+          duration: 0.3,
+          sampleRate: 8000,
+          numberOfChannels: 1,
+          getChannelData: () => samples,
+          copyFromChannel: () => {},
+          copyToChannel: () => {},
+        } as unknown as AudioBuffer;
+      }
+      public createBufferSource(): AudioBufferSourceNode {
+        const src = {
+          buffer: null as AudioBuffer | null,
+          onended: null as (() => void) | null,
+          timer: 0,
+          connect: () => src,
+          disconnect: () => {},
+          start: () => {
+            src.timer = window.setTimeout(() => {
+              src.onended?.();
+            }, 180);
+          },
+          stop: () => {
+            if (src.timer) window.clearTimeout(src.timer);
+          },
+        };
+        return src as unknown as AudioBufferSourceNode;
+      }
+      public createOscillator() {
+        const osc = {
+          type: "sine",
+          frequency: { value: 440, setValueAtTime: () => {} },
+          connect: () => osc,
+          start: () => {},
+          stop: () => {},
+        };
+        return osc;
+      }
+      public createGain() {
+        const g = {
+          gain: {
+            value: 1,
+            setValueAtTime: () => {},
+            linearRampToValueAtTime: () => {},
+            exponentialRampToValueAtTime: () => {},
+          },
+          connect: () => g,
+        };
+        return g;
+      }
+      public createBiquadFilter() {
+        const f = {
+          type: "lowpass",
+          frequency: { value: 2000, setValueAtTime: () => {} },
+          connect: () => f,
+        };
+        return f;
+      }
+    }
+    const audioCtxSpy = spyOn(window, "AudioContext");
+    audioCtxSpy.mockImplementation(() => new RunningTestAudioContext() as unknown as AudioContext);
+
+    const store = new AppStore();
+    const announcer = new Announcer(store);
+    announcer.update({ enabled: true });
+    announcer.wakeAudio();
+
+    const spokenSentences: string[] = [];
+    // Build a 320ms 8kHz PCM WAV so WebAudio BufferSource stays actively playing while start_horn fires
+    const pcmSamples = 2560;
+    const wavBuf = new ArrayBuffer(44 + pcmSamples * 2);
+    const dv = new DataView(wavBuf);
+    const writeAscii = (off: number, s: string) => {
+      for (let i = 0; i < s.length; i++) dv.setUint8(off + i, s.charCodeAt(i));
+    };
+    writeAscii(0, "RIFF");
+    dv.setUint32(4, 36 + pcmSamples * 2, true);
+    writeAscii(8, "WAVEfmt ");
+    dv.setUint32(16, 16, true);
+    dv.setUint16(20, 1, true);
+    dv.setUint16(22, 1, true);
+    dv.setUint32(24, 8000, true);
+    dv.setUint32(28, 16000, true);
+    dv.setUint16(32, 2, true);
+    dv.setUint16(34, 16, true);
+    writeAscii(36, "data");
+    dv.setUint32(40, pcmSamples * 2, true);
+
+    const fetchSpy = spyOn(window, "fetch");
+    fetchSpy.mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method || "GET").toUpperCase();
+
+      if (url.endsWith("/v1/capabilities")) {
+        return new Response(JSON.stringify({ portable: true, usbSerial: true, version: "test" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/v1/ai/status")) {
+        return new Response(
+          JSON.stringify({
+            supported: true,
+            available: true,
+            config: { enabled: true, provider: "antigravity", effort: "low", speakReplies: true },
+            providers: [
+              {
+                id: "antigravity",
+                name: "Antigravity",
+                binaryName: "agy",
+                installed: true,
+                loggedIn: true,
+                detail: "Ready",
+              },
+            ],
+            busy: false,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.endsWith("/v1/ai/chat") && method === "POST") {
+        // Simulate pre-tool sentence -> race_control_heat tool -> post-tool sentence -> `done` with shorter post-tool text
+        const sse = [
+          `data: ${JSON.stringify({ type: "start", provider: "antigravity", conversationId: "conv-horn" })}`,
+          `data: ${JSON.stringify({ type: "delta", text: "Switching to the Run tab and starting Heat 2.\n\n" })}`,
+          `data: ${JSON.stringify({ type: "tool_start", provider: "antigravity", tool: "race_control_heat" })}`,
+          `data: ${JSON.stringify({ type: "tool_done", provider: "antigravity", tool: "race_control_heat", durationMs: 40 })}`,
+          `data: ${JSON.stringify({ type: "delta", text: "Heat 2 countdown is underway!" })}`,
+          `data: ${JSON.stringify({ type: "done", text: "Heat 2 countdown is underway!", durationMs: 220 })}`,
+          "",
+        ].join("\n");
+        return new Response(sse, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+      }
+      if (url.endsWith("/v1/ai/tts") && method === "POST") {
+        const body = JSON.parse(String(init?.body || "{}")) as { text?: string };
+        spokenSentences.push(body.text || "");
+        return new Response(new Uint8Array(wavBuf.slice(0)), {
+          status: 200,
+          headers: { "Content-Type": "audio/wav" },
+        });
+      }
+      return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+    }) as typeof window.fetch);
+
+    try {
+      window.localStorage.removeItem("slaprf.backend.url");
+      await probeCapabilities();
+
+      const audioOut = new AiAudioOutputService();
+      const aiSvc = new AiAssistantService(audioOut);
+      await aiSvc.refreshNow(true);
+
+      await aiSvc.sendPrompt("Go to Run and start the next heat", { viaVoice: true });
+      await new Promise<void>((r) => window.setTimeout(r, 40));
+
+      // Both pre-tool AND post-tool sentences must be queued & synthesized (done event never truncates pre-tool text!)
+      expect(spokenSentences).toEqual([
+        "Switching to the Run tab and starting Heat 2.",
+        "Heat 2 countdown is underway!",
+      ]);
+      expect(aiSvc.snapshot.audioOutput.speaking).toBe(true);
+
+      // Fire countdown_start + start_horn (Announcer.clear() + playLongStartBeep()) mid-speech!
+      store.ingestRace(makeRaceState({ lifecycle: "active" }), null, { kind: "countdown_start" });
+      store.ingestRace(makeRaceState({ lifecycle: "active" }), null, { kind: "start_horn" });
+
+      // AI Assistant and Announcer use two separate independent AudioContext instances, and AI speech stays uninterrupted!
+      expect(createdContexts >= 2).toBe(true);
+      expect(aiSvc.snapshot.audioOutput.speaking).toBe(true);
+
+      audioOut.stopSpeaking();
+      announcer.stop();
+    } finally {
+      audioCtxSpy.restore();
+      fetchSpy.restore();
+      if (prevSaved === null) {
+        window.localStorage.removeItem("slaprf.backend.url");
+      } else {
+        window.localStorage.setItem("slaprf.backend.url", prevSaved);
+      }
+      await probeCapabilities();
+    }
+  });
 });

@@ -1029,7 +1029,7 @@ export class AiAssistantService {
         break;
       }
       case "done": {
-        if (ev.text) {
+        if (ev.text && (!assistantMsg.text || ev.text.length >= assistantMsg.text.length)) {
           assistantMsg.text = ev.text;
         }
         if (typeof ev.durationMs === "number") {

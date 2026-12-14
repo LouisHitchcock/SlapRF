@@ -885,6 +885,7 @@ func (m *aiAssistantManager) runAntigravityStream(
 	var finalText strings.Builder
 	sawActiveDelta := make(map[int]bool)
 	gotResult := false
+	needPostToolBreak := false
 	var activeConvID = prevConvID
 
 	sc := newLargeLineScanner(stdout)
@@ -935,6 +936,9 @@ func (m *aiAssistantManager) runAntigravityStream(
 				m.saveConversationID(AIProviderAntigravity, activeConvID)
 			}
 			if su.StepType == "tool" && su.ToolName == "call_mcp_tool" && su.ToolInfo != nil {
+				if finalText.Len() > 0 {
+					needPostToolBreak = true
+				}
 				mcpTool, _ := su.ToolInfo.Parameters["ToolName"].(string)
 				if mcpTool == "" {
 					mcpTool = su.ToolName
@@ -956,13 +960,23 @@ func (m *aiAssistantManager) runAntigravityStream(
 					})
 				}
 			} else if su.StepType == "agent_response" && su.TextDelta != "" {
+				emitDelta := func(chunk string) {
+					if needPostToolBreak {
+						needPostToolBreak = false
+						prev := finalText.String()
+						if len(prev) > 0 && !strings.HasSuffix(prev, "\n") && !strings.HasPrefix(chunk, "\n") {
+							finalText.WriteString("\n\n")
+							emit(aiChatSSEEvent{Type: "delta", Provider: string(AIProviderAntigravity), Text: "\n\n"})
+						}
+					}
+					finalText.WriteString(chunk)
+					emit(aiChatSSEEvent{Type: "delta", Provider: string(AIProviderAntigravity), Text: chunk})
+				}
 				if su.State == "ACTIVE" {
 					sawActiveDelta[su.StepIndex] = true
-					finalText.WriteString(su.TextDelta)
-					emit(aiChatSSEEvent{Type: "delta", Provider: string(AIProviderAntigravity), Text: su.TextDelta})
+					emitDelta(su.TextDelta)
 				} else if su.State == "DONE" && !sawActiveDelta[su.StepIndex] {
-					finalText.WriteString(su.TextDelta)
-					emit(aiChatSSEEvent{Type: "delta", Provider: string(AIProviderAntigravity), Text: su.TextDelta})
+					emitDelta(su.TextDelta)
 				}
 			}
 
@@ -983,9 +997,10 @@ func (m *aiAssistantManager) runAntigravityStream(
 				emit(aiChatSSEEvent{Type: "error", Provider: string(AIProviderAntigravity), Error: errMsg})
 				return
 			}
+			streamedText := strings.TrimSpace(finalText.String())
 			respText := strings.TrimSpace(raw.Result.Response)
-			if respText == "" {
-				respText = strings.TrimSpace(finalText.String())
+			if len(streamedText) > len(respText) {
+				respText = streamedText
 			}
 			emit(aiChatSSEEvent{
 				Type:           "done",
@@ -1096,6 +1111,7 @@ func (m *aiAssistantManager) runClaudeStream(
 	toolByUseID := make(map[string]string)
 	activeSessionID := prevConvID
 	gotResult := false
+	needClaudeToolBreak := false
 
 	sc := newLargeLineScanner(stdout)
 	for sc.Scan() {
@@ -1141,6 +1157,9 @@ func (m *aiAssistantManager) runClaudeStream(
 			for _, block := range raw.Message.Content {
 				switch block.Type {
 				case "tool_use":
+					if finalText.Len() > 0 {
+						needClaudeToolBreak = true
+					}
 					cleanName := strings.TrimPrefix(block.Name, "mcp__slaprf__")
 					if block.ID != "" {
 						toolByUseID[block.ID] = cleanName
@@ -1153,6 +1172,18 @@ func (m *aiAssistantManager) runClaudeStream(
 					})
 				case "text":
 					if block.Text != "" {
+						if needClaudeToolBreak {
+							needClaudeToolBreak = false
+							prev := finalText.String()
+							if len(prev) > 0 && !strings.HasSuffix(prev, "\n") && !strings.HasPrefix(block.Text, "\n") {
+								finalText.WriteString("\n\n")
+								emit(aiChatSSEEvent{
+									Type:     "delta",
+									Provider: string(AIProviderClaude),
+									Text:     "\n\n",
+								})
+							}
+						}
 						finalText.WriteString(block.Text)
 						emit(aiChatSSEEvent{
 							Type:     "delta",
@@ -1194,9 +1225,10 @@ func (m *aiAssistantManager) runClaudeStream(
 				emit(aiChatSSEEvent{Type: "error", Provider: string(AIProviderClaude), Error: errMsg})
 				return
 			}
+			streamedText := strings.TrimSpace(finalText.String())
 			respText := strings.TrimSpace(raw.Result)
-			if respText == "" {
-				respText = strings.TrimSpace(finalText.String())
+			if len(streamedText) > len(respText) {
+				respText = streamedText
 			}
 			emit(aiChatSSEEvent{
 				Type:           "done",

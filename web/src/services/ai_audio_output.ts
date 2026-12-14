@@ -33,8 +33,26 @@ interface FetchedTTSChunk {
 }
 
 function supportsAudioSetSinkId(): boolean {
+  if (typeof window !== "undefined") {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (AudioCtx && typeof (AudioCtx.prototype as { setSinkId?: unknown }).setSinkId === "function") {
+      return true;
+    }
+  }
   if (typeof HTMLMediaElement === "undefined") return false;
   return typeof (HTMLMediaElement.prototype as { setSinkId?: unknown }).setSinkId === "function";
+}
+
+function isNativeHtmlMediaPlay(): boolean {
+  if (typeof HTMLMediaElement === "undefined") return false;
+  if (typeof HTMLMediaElement.prototype.play !== "function") return false;
+  try {
+    return Function.prototype.toString.call(HTMLMediaElement.prototype.play).includes("[native code]");
+  } catch {
+    return false;
+  }
 }
 
 function readStoredSinkId(): string {
@@ -155,11 +173,14 @@ export class AiAudioOutputService {
   private speaking = false;
   private synthesizing = false;
 
+  private playbackCtx: SetSinkIdAudioContext | null = null;
+  private activeSource: AudioBufferSourceNode | null = null;
+  private activeSourceStartCtxTime = 0;
+  private lastAppliedCtxSink: string | null = null;
   private audioEl: SetSinkIdAudioElement | null = null;
+  private lastAppliedMediaSink: string | null = null;
   private activeBlobUrl = "";
   private activeAbort: AbortController | null = null;
-  private offlineCtx: SetSinkIdAudioContext | null = null;
-  private decodeCtx: AudioContext | null = null;
   private activeEnvelope: Float32Array | null = null;
   private offlinePiper: PiperNeuralTts | null = null;
   private deviceListenerAttached = false;
@@ -199,11 +220,18 @@ export class AiAudioOutputService {
   }
 
   /**
-   * Returns instantaneous normalized speech amplitude (`0..1`) at 60 FPS so the WebGL
+   * Returns instantaneous normalized speech amplitude (`0..1`) at 60 FPS so the
    * AI Assistant orb pulses organically in sync with the spoken reply.
    */
   public getOutputLevel(): number {
     if (!this.speaking) return 0;
+    if (this.activeEnvelope && this.playbackCtx && this.activeSource) {
+      const elapsedSec = Math.max(0, this.playbackCtx.currentTime - this.activeSourceStartCtxTime);
+      const idx = Math.floor(elapsedSec * ENVELOPE_HZ);
+      if (idx >= 0 && idx < this.activeEnvelope.length) {
+        return this.activeEnvelope[idx];
+      }
+    }
     if (this.activeEnvelope && this.audioEl && !this.audioEl.paused) {
       const idx = Math.floor((this.audioEl.currentTime || 0) * ENVELOPE_HZ);
       if (idx >= 0 && idx < this.activeEnvelope.length) {
@@ -214,11 +242,35 @@ export class AiAudioOutputService {
     return 0.36 + 0.28 * Math.abs(Math.sin(t * 7.8)) + 0.16 * Math.abs(Math.sin(t * 13.3 + 1.1));
   }
 
+  private ensurePlaybackContext(): SetSinkIdAudioContext | null {
+    if (this.playbackCtx) return this.playbackCtx;
+    if (typeof window === "undefined") return null;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return null;
+    try {
+      this.playbackCtx = new AudioCtx() as SetSinkIdAudioContext;
+      this.lastAppliedCtxSink = null;
+      return this.playbackCtx;
+    } catch {
+      return null;
+    }
+  }
+
   /**
-   * Pre-warms the backend Edge Read-Aloud TLS+WebSocket connection while the user is
-   * speaking into the microphone so first-sentence TTS synthesis has zero handshake delay.
+   * Pre-warms both the dedicated AI Assistant `AudioContext` (unlocking it inside the user's
+   * microphone gesture so multi-sentence replies never hit autoplay blocks) and the backend
+   * Edge Read-Aloud TLS+WebSocket connection.
    */
   public prewarm(): void {
+    const ctx = this.ensurePlaybackContext();
+    if (ctx) {
+      if (ctx.state === "suspended") {
+        void ctx.resume().catch(() => undefined);
+      }
+      void this.applySinkToActiveOutputs();
+    }
     void fetch(resolveBackendUrl("/v1/ai/tts/prewarm"), { method: "POST" }).catch(() => undefined);
   }
 
@@ -309,18 +361,28 @@ export class AiAudioOutputService {
   private async applySinkToActiveOutputs(): Promise<void> {
     if (!supportsAudioSetSinkId()) return;
     const sink = this.resolveEffectiveSinkId();
-    if (this.audioEl && typeof this.audioEl.setSinkId === "function") {
+    if (
+      this.playbackCtx &&
+      typeof this.playbackCtx.setSinkId === "function" &&
+      this.lastAppliedCtxSink !== sink
+    ) {
       try {
-        await this.audioEl.setSinkId(sink);
+        await this.playbackCtx.setSinkId(sink);
+        this.lastAppliedCtxSink = sink;
       } catch {
         // Fallback to default output if selected headset disconnected mid-session
       }
     }
-    if (this.offlineCtx && typeof this.offlineCtx.setSinkId === "function") {
+    if (
+      this.audioEl &&
+      typeof this.audioEl.setSinkId === "function" &&
+      this.lastAppliedMediaSink !== sink
+    ) {
       try {
-        await this.offlineCtx.setSinkId(sink);
+        await this.audioEl.setSinkId(sink);
+        this.lastAppliedMediaSink = sink;
       } catch {
-        // Fallback to default output
+        // Fallback to default output if selected headset disconnected mid-session
       }
     }
   }
@@ -339,6 +401,24 @@ export class AiAudioOutputService {
       this.activeAbort = null;
     }
     this.activeEnvelope = null;
+    if (this.activeSource) {
+      const src = this.activeSource;
+      this.activeSource = null;
+      try {
+        src.onended = null;
+        src.stop();
+        src.disconnect();
+      } catch {
+        // Ignore buffer source stop errors
+      }
+    }
+    if (this.offlinePiper) {
+      try {
+        this.offlinePiper.stop();
+      } catch {
+        // Ignore offline Piper stop errors
+      }
+    }
     if (this.audioEl) {
       try {
         this.audioEl.pause();
@@ -535,54 +615,126 @@ export class AiAudioOutputService {
     }
   }
 
-  private decodeEnvelopeAsync(buf: ArrayBuffer, signal: AbortSignal): void {
-    this.activeEnvelope = null;
-    if (typeof window === "undefined" || buf.byteLength < 64) return;
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-
-    try {
-      if (!this.decodeCtx) {
-        this.decodeCtx = new AudioCtx();
+  private computeAudioEnvelope(decoded: AudioBuffer): Float32Array | null {
+    if (!decoded || decoded.length === 0) return null;
+    const sr = decoded.sampleRate || 24000;
+    const ch0 = decoded.getChannelData(0);
+    const samplesPerBin = Math.max(1, Math.floor(sr / ENVELOPE_HZ));
+    const bins = Math.ceil(ch0.length / samplesPerBin);
+    const env = new Float32Array(bins);
+    let peak = 0.04;
+    for (let b = 0; b < bins; b++) {
+      const start = b * samplesPerBin;
+      const end = Math.min(ch0.length, start + samplesPerBin);
+      let sumSq = 0;
+      for (let i = start; i < end; i++) {
+        sumSq += ch0[i] * ch0[i];
       }
-      const copy = buf.slice(0);
-      void this.decodeCtx
-        .decodeAudioData(copy)
-        .then((decoded) => {
-          if (signal.aborted || decoded.length === 0) return;
-          const sr = decoded.sampleRate || 24000;
-          const ch0 = decoded.getChannelData(0);
-          const samplesPerBin = Math.max(1, Math.floor(sr / ENVELOPE_HZ));
-          const bins = Math.ceil(ch0.length / samplesPerBin);
-          const env = new Float32Array(bins);
-          let peak = 0.04;
-          for (let b = 0; b < bins; b++) {
-            const start = b * samplesPerBin;
-            const end = Math.min(ch0.length, start + samplesPerBin);
-            let sumSq = 0;
-            for (let i = start; i < end; i++) {
-              sumSq += ch0[i] * ch0[i];
-            }
-            const rms = Math.sqrt(sumSq / Math.max(1, end - start));
-            env[b] = rms;
-            if (rms > peak) peak = rms;
-          }
-          for (let b = 0; b < bins; b++) {
-            env[b] = Math.min(1, Math.pow(env[b] / peak, 0.72));
-          }
-          this.activeEnvelope = env;
-        })
-        .catch(() => {
-          // Synthetic test bytes or unsupported codec; cadence fallback remains active
-        });
-    } catch {
-      // Ignore AudioContext limits
+      const rms = Math.sqrt(sumSq / Math.max(1, end - start));
+      env[b] = rms;
+      if (rms > peak) peak = rms;
     }
+    for (let b = 0; b < bins; b++) {
+      env[b] = Math.min(1, Math.pow(env[b] / peak, 0.72));
+    }
+    return env;
   }
 
+  /**
+   * Plays synthesized speech on `AiAudioOutputService`'s dedicated `AudioContext` (`playbackCtx`),
+   * completely separate from `Announcer`'s `AudioContext` (`keepAwake`) and exempt from Chromium's
+   * `HTMLMediaElement` `AudioFocusManager` / `MediaSession` preemption so countdown beeps, start
+   * horns, gate pips, and PA callouts never interrupt or silence the AI Assistant (whether routed
+   * to separate speakers/headphones or mixed concurrently on the same headphone).
+   */
   private async playAudioBytes(buf: ArrayBuffer, mimeType: string, signal: AbortSignal): Promise<void> {
+    if (signal.aborted) return;
+
+    const rawCtx = isNativeHtmlMediaPlay() ? this.ensurePlaybackContext() : null;
+    const ctx =
+      rawCtx && (!this.resolveEffectiveSinkId() || typeof rawCtx.setSinkId === "function")
+        ? rawCtx
+        : null;
+    if (ctx && buf.byteLength >= 32) {
+      await this.applySinkToActiveOutputs();
+      if (signal.aborted) return;
+
+      let decoded: AudioBuffer | null = null;
+      try {
+        decoded = await ctx.decodeAudioData(buf.slice(0));
+      } catch {
+        decoded = null;
+      }
+      if (signal.aborted) return;
+
+      if (decoded && decoded.length > 0) {
+        if (ctx.state !== "running") {
+          await Promise.race([
+            ctx.resume().catch(() => undefined),
+            new Promise<void>((r) => setTimeout(r, 50)),
+          ]);
+        }
+        if (signal.aborted) return;
+
+        if (ctx.state === "running") {
+          this.activeEnvelope = this.computeAudioEnvelope(decoded);
+          const src = ctx.createBufferSource();
+          src.buffer = decoded;
+          src.connect(ctx.destination);
+          this.activeSource = src;
+          this.activeSourceStartCtxTime = ctx.currentTime;
+          this.markSpeechPlaybackStarted();
+          const safetyMs = Math.max(250, Math.ceil((decoded.duration || 0.25) * 1000) + 250);
+
+          await new Promise<void>((resolve) => {
+            let settled = false;
+            let safetyTimer = 0;
+            const finish = () => {
+              if (settled) return;
+              settled = true;
+              if (safetyTimer) {
+                clearTimeout(safetyTimer);
+                safetyTimer = 0;
+              }
+              signal.removeEventListener("abort", finish);
+              src.onended = null;
+              if (this.activeSource === src) {
+                this.activeSource = null;
+              }
+              try {
+                src.stop();
+              } catch {
+                // Already ended
+              }
+              try {
+                src.disconnect();
+              } catch {
+                // Ignore disconnect errors
+              }
+              resolve();
+            };
+            src.onended = finish;
+            signal.addEventListener("abort", finish, { once: true });
+            safetyTimer = window.setTimeout(finish, safetyMs);
+            try {
+              src.start(0);
+            } catch {
+              finish();
+            }
+          });
+          return;
+        }
+      }
+    }
+
+    await this.playAudioBytesViaMediaElementFallback(buf, mimeType, signal);
+  }
+
+  private async playAudioBytesViaMediaElementFallback(
+    buf: ArrayBuffer,
+    mimeType: string,
+    signal: AbortSignal
+  ): Promise<void> {
     if (typeof Audio === "undefined") {
       this.markSpeechPlaybackStarted();
       return;
@@ -590,11 +742,10 @@ export class AiAudioOutputService {
     if (!this.audioEl) {
       this.audioEl = new Audio() as SetSinkIdAudioElement;
       this.audioEl.preload = "auto";
+      this.lastAppliedMediaSink = null;
     }
     await this.applySinkToActiveOutputs();
     if (signal.aborted) return;
-
-    this.decodeEnvelopeAsync(buf, signal);
 
     const blob = new Blob([buf], { type: mimeType });
     const url = URL.createObjectURL(blob);
@@ -664,20 +815,21 @@ export class AiAudioOutputService {
 
   private async playOfflineFallback(text: string, signal: AbortSignal): Promise<void> {
     if (signal.aborted || typeof window === "undefined") return;
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) {
+    const ctx = this.ensurePlaybackContext();
+    if (!ctx) {
       this.markSpeechPlaybackStarted();
       return;
     }
-
-    if (!this.offlineCtx) {
-      this.offlineCtx = new AudioCtx() as SetSinkIdAudioContext;
-    }
     await this.applySinkToActiveOutputs();
-    if (this.offlineCtx.state === "suspended") {
-      await this.offlineCtx.resume().catch(() => undefined);
+    if (ctx.state !== "running") {
+      await Promise.race([
+        ctx.resume().catch(() => undefined),
+        new Promise<void>((r) => setTimeout(r, 50)),
+      ]);
+    }
+    if (ctx.state !== "running") {
+      this.markSpeechPlaybackStarted();
+      return;
     }
     if (!this.offlinePiper) {
       this.offlinePiper = new PiperNeuralTts(() => undefined);
@@ -685,7 +837,7 @@ export class AiAudioOutputService {
     const distinctVoiceUri = this.resolveDistinctOfflineVoiceUri();
     if (!signal.aborted) {
       this.markSpeechPlaybackStarted();
-      await this.offlinePiper.speak(text, distinctVoiceUri, 1.04, 0.95, this.offlineCtx);
+      await this.offlinePiper.speak(text, distinctVoiceUri, 1.04, 0.95, ctx);
     }
   }
 }

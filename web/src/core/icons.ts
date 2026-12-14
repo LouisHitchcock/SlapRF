@@ -322,4 +322,21 @@ export const icons = {
       `<circle cx="5" cy="7" r="2"/><circle cx="5" cy="17" r="2"/><circle cx="12" cy="12" r="2.2"/><circle cx="19" cy="7" r="2"/><circle cx="19" cy="17" r="2"/><path d="m6.7 8.1 3.5 2.6M6.7 15.9l3.5-2.6M13.8 10.7l3.5-2.6M13.8 13.3l3.5 2.6"/>`,
       s
     ),
+  sparkles: (s?: number) =>
+    svg(
+      `<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3Z"/><path d="M19 16l.9 2.1L22 19l-2.1.9L19 22l-.9-2.1L16 19l2.1-.9L19 16Z"/><path d="M5 3l.7 1.8L7.5 5.5 5.7 6.2 5 8l-.7-1.8L2.5 5.5l1.8-.7L5 3Z"/>`,
+      s
+    ),
+  mic: (s?: number) =>
+    svg(
+      `<rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 17v4"/><path d="M8 21h8"/>`,
+      s
+    ),
+  micOff: (s?: number) =>
+    svg(
+      `<line x1="2" y1="2" x2="22" y2="22"/><path d="M18.89 13.23A7.12 7.12 0 0 0 19 10"/><path d="M5 10a7 7 0 0 0 12 5"/><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"/><path d="M9 9v1a3 3 0 0 0 5.12 2.12"/><path d="M12 17v4"/><path d="M8 21h8"/>`,
+      s
+    ),
+  send: (s?: number) =>
+    svg(`<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>`, s),
 };

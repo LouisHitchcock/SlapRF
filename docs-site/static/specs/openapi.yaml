@@ -7957,6 +7957,121 @@ paths:
         "204":
           description: MCP session closed
 
+  /v1/ai/status:
+    get:
+      tags: [AI & MCP]
+      summary: Get In-App AI Assistant support, active configuration, and detected local CLI providers (`agy`, `claude`)
+      operationId: getAiAssistantStatus
+      parameters:
+        - name: refresh
+          in: query
+          required: false
+          description: Pass `1` to re-scan the host `PATH` for `agy` and `claude` binaries.
+          schema:
+            type: string
+            enum: ["0", "1"]
+      responses:
+        "200":
+          description: In-App AI Assistant status snapshot
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+
+  /v1/ai/config:
+    put:
+      tags: [AI & MCP]
+      summary: Update In-App AI Assistant settings (`enabled`, `provider`, `effort`, `speakReplies`)
+      operationId: putAiAssistantConfig
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                enabled:
+                  type: boolean
+                provider:
+                  type: string
+                  enum: [antigravity, claude]
+                model:
+                  type: string
+                effort:
+                  type: string
+                  enum: [low, medium, high]
+                speakReplies:
+                  type: boolean
+      responses:
+        "200":
+          description: Updated In-App AI Assistant status snapshot
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+
+  /v1/ai/chat:
+    post:
+      tags: [AI & MCP]
+      summary: Execute a natural-language SlapRF command via `agy` or `claude` and stream tool calls and reply deltas as SSE
+      operationId: postAiAssistantChat
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [prompt]
+              properties:
+                prompt:
+                  type: string
+                provider:
+                  type: string
+                  enum: [antigravity, claude]
+                resetConversation:
+                  type: boolean
+      responses:
+        "200":
+          description: Server-Sent Events stream (`text/event-stream`) emitting `start`, `tool_start`, `tool_done`, `delta`, `done`, and `error` events
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "409":
+          description: Another AI command is already running
+        "422":
+          description: Selected AI CLI binary is not installed on the host machine
+
+  /v1/ai:reset:
+    post:
+      tags: [AI & MCP]
+      summary: Clear active multi-turn AI conversation IDs and cancel any in-flight command
+      operationId: resetAiAssistantConversation
+      responses:
+        "200":
+          description: Cleared conversation state
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+
+  /v1/ai:cancel:
+    post:
+      tags: [AI & MCP]
+      summary: Cancel any currently running In-App AI Assistant command
+      operationId: cancelAiAssistantCommand
+      responses:
+        "200":
+          description: Cancellation result
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+
 components:
   securitySchemes:
     basicAuth:

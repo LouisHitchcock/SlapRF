@@ -7,6 +7,7 @@ import { getAppTheme, initAppTheme, setAppTheme, subscribeAppTheme } from "./cor
 import { installWakeLock } from "./core/wake_lock";
 import { AppShell } from "./layout/AppShell";
 import { Announcer } from "./services/announcer";
+import { sharedAiAssistantService } from "./services/ai_assistant_service";
 import { ApiClient } from "./services/api_client";
 import {
   clearActiveAuthSession,
@@ -474,6 +475,9 @@ async function bootstrap(): Promise<void> {
     if (!syncPath || syncPath.startsWith("/v1/gatecam")) {
       void sharedGateCamService.refreshNow();
     }
+    if (!syncPath || syncPath.startsWith("/v1/ai")) {
+      void sharedAiAssistantService.refreshNow();
+    }
     if (!syncPath || syncPath.startsWith("/v1/laprf") || syncPath.startsWith("/v1/hardware/mode") || syncPath === "/v1/sim") {
       void sharedLapRFLink.refreshStatus();
     }
@@ -511,6 +515,7 @@ async function bootstrap(): Promise<void> {
   sharedFPVGateLink.subscribe(() => void api.pollStatusNow().catch(() => undefined));
   sharedLapRFEmulatorRelay.start();
   sharedGateCamService.start();
+  sharedAiAssistantService.start();
 
   const initialLost = connectionLostSnapshot();
   if (initialLost.lost) {

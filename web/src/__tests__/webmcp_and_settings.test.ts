@@ -1,7 +1,9 @@
 import { resetRouterStateForTest, Router } from "../core/router";
 import { getAppTheme, setAppTheme } from "../core/theme";
 import { Announcer } from "../services/announcer";
+import { AiAssistantService } from "../services/ai_assistant_service";
 import { ApiClient } from "../services/api_client";
+import { probeCapabilities } from "../services/capabilities";
 import {
   applyRemoteUICommand,
   executeRemoteUIRPC,
@@ -14,8 +16,9 @@ import {
   WebMCPToolDefinition,
 } from "../services/webmcp_bridge";
 import { AppStore } from "../state/store";
+import { AiAssistantDrawer } from "../widgets/AiAssistantDrawer";
 import { McpSettingsCard } from "../widgets/McpSettingsCard";
-import { describe, expect, it, makeMockApiClient, mountHtml } from "./harness";
+import { describe, expect, it, makeMockApiClient, mountHtml, spyOn } from "./harness";
 
 describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
   it("registers the full SlapRF MCP tool catalog on document.modelContext and executes tools end-to-end", async () => {
@@ -286,6 +289,158 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       unregister();
       router.destroyWindowListeners();
       location.hash = prevHash;
+    }
+  });
+
+  it("hides In-App AI Assistant in Browser Demo mode and streams SSE tool calls & replies in Portable mode", async () => {
+    const prevSaved = window.localStorage.getItem("slaprf.backend.url");
+    const fetchSpy = spyOn(window, "fetch");
+    try {
+      window.localStorage.removeItem("slaprf.backend.url");
+      // 1. Browser Demo mode (`portable: false` via 404 on /v1/capabilities)
+      fetchSpy.mockImplementation(async () => new Response("not found", { status: 404 }));
+      const demoCaps = await probeCapabilities();
+      expect(demoCaps.portable).toBe(false);
+
+      const aiSvc = new AiAssistantService();
+      await aiSvc.refreshNow();
+      expect(aiSvc.snapshot.supported).toBe(false);
+
+      const demoSettingsEl = mountHtml(`<div></div>`);
+      const demoCard = new McpSettingsCard(demoSettingsEl, aiSvc);
+      expect(demoSettingsEl.querySelector('[data-testid="inapp-ai-settings-section"]')).toBe(null);
+      demoCard.destroy();
+
+      // 2. Desktop Portable mode (`portable: true`) with Antigravity detected
+      let activeProvider: "antigravity" | "claude" = "antigravity";
+      fetchSpy.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.endsWith("/v1/capabilities")) {
+          return new Response(
+            JSON.stringify({
+              portable: true,
+              version: "v2.5.0",
+              hostname: "race-desk",
+              storageBackend: "bbolt",
+              nativeEngine: true,
+              nativeUsb: true,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        if (url.includes("/v1/ai/status")) {
+          return new Response(
+            JSON.stringify({
+              supported: true,
+              config: { enabled: true, provider: activeProvider, effort: "low", speakReplies: true },
+              providers: [
+                {
+                  id: "antigravity",
+                  name: "Antigravity",
+                  binaryName: "agy",
+                  installed: true,
+                  binaryPath: "/home/pilot/.local/bin/agy",
+                  detail: "Uses your signed-in Google Antigravity account.",
+                },
+                {
+                  id: "claude",
+                  name: "Claude Code",
+                  binaryName: "claude",
+                  installed: false,
+                  detail: "Install Claude Code.",
+                },
+              ],
+              busy: false,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        if (url.endsWith("/v1/ai/config") && init?.method === "PUT") {
+          const patch = JSON.parse(String(init.body || "{}")) as { provider?: "antigravity" | "claude" };
+          if (patch.provider) activeProvider = patch.provider;
+          return new Response(
+            JSON.stringify({
+              supported: true,
+              config: { enabled: true, provider: activeProvider, effort: "low", speakReplies: true },
+              providers: [
+                {
+                  id: "antigravity",
+                  name: "Antigravity",
+                  binaryName: "agy",
+                  installed: true,
+                  binaryPath: "/home/pilot/.local/bin/agy",
+                  detail: "Uses your signed-in Google Antigravity account.",
+                },
+                {
+                  id: "claude",
+                  name: "Claude Code",
+                  binaryName: "claude",
+                  installed: false,
+                  detail: "Install Claude Code.",
+                },
+              ],
+              busy: false,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        if (url.endsWith("/v1/ai/chat") && init?.method === "POST") {
+          const sse = [
+            `data: {"type":"start","provider":"antigravity"}`,
+            `data: {"type":"tool_start","provider":"antigravity","tool":"race_manage_session"}`,
+            `data: {"type":"tool_done","provider":"antigravity","tool":"race_manage_session","durationMs":180}`,
+            `data: {"type":"delta","provider":"antigravity","text":"Created your 6-pilot Double Elimination race."}`,
+            `data: {"type":"done","provider":"antigravity","conversationId":"conv-7","text":"Created your 6-pilot Double Elimination race.","durationMs":620}`,
+            "",
+          ].join("\n\n");
+          return new Response(sse, {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream; charset=utf-8" },
+          });
+        }
+        return new Response("not found", { status: 404 });
+      });
+
+      const portCaps = await probeCapabilities();
+      expect(portCaps.portable).toBe(true);
+      await aiSvc.refreshNow();
+      expect(aiSvc.snapshot.supported).toBe(true);
+      expect(aiSvc.snapshot.config.enabled).toBe(true);
+
+      const hostRoot = mountHtml(`<div data-card></div><div data-drawer></div>`);
+      const portableSettingsEl = hostRoot.querySelector<HTMLElement>("[data-card]")!;
+      const drawerEl = hostRoot.querySelector<HTMLElement>("[data-drawer]")!;
+
+      const portableCard = new McpSettingsCard(portableSettingsEl, aiSvc);
+      expect(portableSettingsEl.querySelector('[data-testid="inapp-ai-settings-section"]') !== null).toBe(true);
+      expect(
+        portableSettingsEl.querySelector('[data-testid="ai-provider-badge-antigravity"]')?.textContent
+      ).toBe("Detected");
+      expect(portableSettingsEl.querySelector('[data-testid="ai-provider-badge-claude"]')?.textContent).toBe(
+        "Not found"
+      );
+
+      // Test AiAssistantDrawer open + SSE prompt streaming
+      const drawer = new AiAssistantDrawer(drawerEl, aiSvc);
+      expect(drawerEl.hidden).toBe(true);
+      aiSvc.openDrawer();
+      expect(drawerEl.hidden).toBe(false);
+
+      await aiSvc.sendPrompt("Create a 6-pilot Double Elimination race");
+      expect(aiSvc.snapshot.activeConversationId).toBe("conv-7");
+      expect(drawerEl.textContent?.includes("race_manage_session")).toBe(true);
+      expect(drawerEl.textContent?.includes("Created your 6-pilot Double Elimination race.")).toBe(true);
+
+      drawer.destroy();
+      portableCard.destroy();
+    } finally {
+      fetchSpy.restore();
+      if (prevSaved === null) {
+        window.localStorage.removeItem("slaprf.backend.url");
+      } else {
+        window.localStorage.setItem("slaprf.backend.url", prevSaved);
+      }
+      await probeCapabilities();
     }
   });
 });

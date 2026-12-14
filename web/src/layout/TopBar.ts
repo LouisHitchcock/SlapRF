@@ -34,6 +34,7 @@ import {
 } from "../core/router";
 import { AppTheme, getAppTheme, setAppTheme, subscribeAppTheme } from "../core/theme";
 import { Announcer } from "../services/announcer";
+import { sharedAiAssistantService } from "../services/ai_assistant_service";
 import { ApiClient } from "../services/api_client";
 import {
   capabilitiesSnapshot,
@@ -134,6 +135,7 @@ export class TopBar extends Component {
     this.onDispose(sharedRHLink.subscribe(() => this.render()));
     this.onDispose(sharedFPVGateLink.subscribe(() => this.render()));
     this.onDispose(sharedLapRFEmulatorRelay.subscribe(() => this.render()));
+    this.onDispose(sharedAiAssistantService.subscribe(() => this.render()));
     this.onDispose(subscribeCapabilities(() => this.render()));
     this.onDispose(
       onRacesTopBarContextChange(() => {
@@ -189,7 +191,7 @@ export class TopBar extends Component {
     } else if (target instanceof HTMLElement) {
       if (
         target.closest(
-          ".sidebar, .topbar, .custom-select-popover, .mgp-page-backdrop, .lap-editor-backdrop, .lap-ed-table-wrap, .table-scroll, .rc-panel-body, .rc-mobile-laps-scroll, .gc-pass-list, .gatecam-stack, [data-mre-carousel], [data-mre-stepper], [data-rc-topleft-track], .races-page:not(.is-configure-page) .races-page-stack, .practice-mobile-analytics-wrap, .practice-mobile-review-wrap, .practice-mobile-ai-wrap"
+          ".sidebar, .topbar, .ai-drawer, .ai-drawer-feed, .custom-select-popover, .mgp-page-backdrop, .lap-editor-backdrop, .lap-ed-table-wrap, .table-scroll, .rc-panel-body, .rc-mobile-laps-scroll, .gc-pass-list, .gatecam-stack, [data-mre-carousel], [data-mre-stepper], [data-rc-topleft-track], .races-page:not(.is-configure-page) .races-page-stack, .practice-mobile-analytics-wrap, .practice-mobile-review-wrap, .practice-mobile-ai-wrap"
         )
       ) {
         return;
@@ -409,6 +411,16 @@ export class TopBar extends Component {
       case "announcer":
         this.announcer.toggleEnabledFromGesture();
         break;
+      case "toggle-ai-drawer":
+        sharedAiAssistantService.toggleDrawer();
+        break;
+      case "ai-voice-quick":
+        if (sharedAiAssistantService.snapshot.listening) {
+          sharedAiAssistantService.stopVoiceListening();
+        } else {
+          sharedAiAssistantService.openDrawer({ startVoice: true });
+        }
+        break;
       case "pack":
         void this.api.simulatePack();
         break;
@@ -462,10 +474,12 @@ export class TopBar extends Component {
         : "";
 
     const appTheme = getAppTheme();
+    const aiSnap = sharedAiAssistantService.snapshot;
+    const showAiBtn = Boolean(caps.portable && !lockedOut && aiSnap.supported && aiSnap.config.enabled);
     const isBleMode = hwMode === "slaprf_ble";
     const isNetMode = hwMode === "slaprf_net";
     const pairedBleHub = isBleMode ? getPairedBluetoothHub() : null;
-    const sig = `${meta.id}:${appTheme}:${hwMode}:${sim ? 1 : 0}:${caps.demoMode ? 1 : 0}:${caps.portable ? 1 : 0}:${lockedOut ? 1 : 0}:${caps.remoteBackend ? 1 : 0}:${caps.backendBaseUrl}:${caps.localDetectedUrl ?? ""}:${emulEnabled ? 1 : 0}:${voiceOn ? 1 : 0}:${emulConnected ? 1 : 0}:${this.scopeMenuOpen ? 1 : 0}:${this.crumbMenuOpen ? 1 : 0}:${usbOn ? 1 : 0}:${activeLabel}:${usbFp}:${usbBusy}:${pairedBleHub?.fp ?? ""}:${led.color}:${led.shortLabel}:${led.detail}:${sbCollapsed ? 1 : 0}:${rCtx.tab}:${rCtx.raceId ?? ""}:${rCtx.raceName}:${rCtx.activeStage}:${rCtx.totalStages}:${rCtx.stageTitle}:${rCtx.live ? 1 : 0}:${rCtx.inRun ? 1 : 0}:${rCtx.liveHeatLabel ?? ""}:${pCtx.tab}:${pCtx.sessionId ?? ""}:${pCtx.sessionName}:${pCtx.active ? 1 : 0}:${pCtx.pane ?? ""}:${tCtx.watching ? 1 : 0}:${tCtx.videoId}:${tCtx.videoTitle}:${aTopCtx.mode}:${aScope ? `${aScope.kind}:${aScope.id}:${aScope.name}:${aScope.live ? 1 : 0}` : ""}:${scopePopoverCounts}`;
+    const sig = `${meta.id}:${appTheme}:${hwMode}:${sim ? 1 : 0}:${caps.demoMode ? 1 : 0}:${caps.portable ? 1 : 0}:${lockedOut ? 1 : 0}:${caps.remoteBackend ? 1 : 0}:${caps.backendBaseUrl}:${caps.localDetectedUrl ?? ""}:${emulEnabled ? 1 : 0}:${voiceOn ? 1 : 0}:${emulConnected ? 1 : 0}:${showAiBtn ? 1 : 0}:${aiSnap.config.provider}:${aiSnap.drawerOpen ? 1 : 0}:${aiSnap.busy ? 1 : 0}:${aiSnap.listening ? 1 : 0}:${aiSnap.voiceSupported ? 1 : 0}:${this.scopeMenuOpen ? 1 : 0}:${this.crumbMenuOpen ? 1 : 0}:${usbOn ? 1 : 0}:${activeLabel}:${usbFp}:${usbBusy}:${pairedBleHub?.fp ?? ""}:${led.color}:${led.shortLabel}:${led.detail}:${sbCollapsed ? 1 : 0}:${rCtx.tab}:${rCtx.raceId ?? ""}:${rCtx.raceName}:${rCtx.activeStage}:${rCtx.totalStages}:${rCtx.stageTitle}:${rCtx.live ? 1 : 0}:${rCtx.inRun ? 1 : 0}:${rCtx.liveHeatLabel ?? ""}:${pCtx.tab}:${pCtx.sessionId ?? ""}:${pCtx.sessionName}:${pCtx.active ? 1 : 0}:${pCtx.pane ?? ""}:${tCtx.watching ? 1 : 0}:${tCtx.videoId}:${tCtx.videoTitle}:${aTopCtx.mode}:${aScope ? `${aScope.kind}:${aScope.id}:${aScope.name}:${aScope.live ? 1 : 0}` : ""}:${scopePopoverCounts}`;
     this.el.classList.toggle("has-subpage-back", isSubPage);
     this.el.closest(".app")?.classList.toggle("is-mobile-subpage", isSubPage);
     if (sig === this.lastSig) return;
@@ -531,6 +545,34 @@ export class TopBar extends Component {
         <button class="btn ${voiceOn ? "btn-armed" : "btn-ghost"}" data-action="announcer" title="${voiceOn ? "Mute" : "Enable"} race announcer &amp; start horn" aria-label="${voiceOn ? "Mute" : "Enable"} race announcer">
           ${voiceOn ? icons.speaker(19) : icons.speakerOff(19)}<span class="topbar-btn-label">Announcer</span>
         </button>`;
+    }
+    if (showAiBtn) {
+      const provName = aiSnap.config.provider === "claude" ? "Claude Code" : "Antigravity";
+      actions += `
+        <div class="topbar-ai-pill ${aiSnap.drawerOpen ? "is-open" : ""} ${aiSnap.busy ? "is-busy" : ""} ${aiSnap.listening ? "is-listening" : ""}" data-testid="topbar-ai-pill">
+          <button
+            type="button"
+            class="topbar-ai-main-btn"
+            data-action="toggle-ai-drawer"
+            data-testid="topbar-ai-toggle"
+            aria-expanded="${aiSnap.drawerOpen ? "true" : "false"}"
+            title="${aiSnap.drawerOpen ? "Hide" : "Open"} SlapRF AI (${provName} · Ctrl+K)"
+            aria-label="${aiSnap.drawerOpen ? "Hide" : "Open"} SlapRF AI"
+          >
+            ${aiSnap.busy ? '<span class="ai-tool-spinner" aria-hidden="true"></span>' : icons.sparkles(16)}<span class="topbar-btn-label">AI</span>
+          </button>${
+            aiSnap.voiceSupported
+              ? `<button
+                   type="button"
+                   class="topbar-ai-mic-btn ${aiSnap.listening ? "is-listening" : ""}"
+                   data-action="ai-voice-quick"
+                   data-testid="topbar-ai-mic"
+                   title="${aiSnap.listening ? "Stop listening" : "Speak a command to SlapRF AI"}"
+                   aria-label="${aiSnap.listening ? "Stop listening" : "Speak a command to SlapRF AI"}"
+                 >${icons.mic(14)}</button>`
+              : ""
+          }
+        </div>`;
     }
 
     const isExternalTimer =

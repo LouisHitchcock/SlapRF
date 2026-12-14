@@ -348,7 +348,7 @@ func (h *streamHub) clientCount() int {
 }
 
 func (h *streamHub) broadcastStateSync(method, path string) {
-	if path == "/v1/ui/command" || strings.HasPrefix(path, "/v1/logs") {
+	if path == "/v1/ui/command" || path == "/v1/ai/chat" || strings.HasPrefix(path, "/v1/logs") {
 		return
 	}
 	h.broadcastEnvelope("state_sync", map[string]string{

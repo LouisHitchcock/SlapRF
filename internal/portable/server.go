@@ -138,6 +138,7 @@ type Server struct {
 	gatecamSrv *gatecam.Server
 	stream     *streamHub
 	mcpSrv     *mcp.Server
+	aiMgr      *aiAssistantManager
 
 	usbTransport     *slaprfusb.Transport
 	usbMgr           *slaprf.Manager
@@ -399,6 +400,7 @@ func NewServer(cfg Config) *Server {
 	s.gatecamSrv = gcSrv
 
 	s.stream = newStreamHub(simEngine, realEngine, sim.IsRunning, appLogger, gcSrv)
+	s.aiMgr = newAIAssistantManager(store, appLogger)
 
 	sharedTimers := slaprf.NewKnownTimerRegistry(store)
 	s.usbTransport = slaprfusb.NewTransport(slaprfusb.Config{
@@ -801,6 +803,9 @@ func (s *Server) Close() {
 	if s.mcpSrv != nil {
 		s.mcpSrv.Close()
 	}
+	if s.aiMgr != nil {
+		s.aiMgr.close()
+	}
 	if s.gatecamSrv != nil {
 		s.gatecamSrv.Close()
 	}
@@ -860,6 +865,13 @@ func (s *Server) RegisterAPIRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/firmware:read", s.handleFirmwareRead)
 	mux.HandleFunc("POST /v1/firmware:flash", s.handleFirmwareFlash)
 	mux.HandleFunc("POST /v1/firmware:erase", s.handleFirmwareErase)
+
+	// Built-in AI Race Director & Voice Assistant (Antigravity `agy` & Claude Code `claude`)
+	mux.HandleFunc("GET /v1/ai/status", s.handleAIStatus)
+	mux.HandleFunc("PUT /v1/ai/config", s.handleAIConfig)
+	mux.HandleFunc("POST /v1/ai/chat", s.handleAIChatStream)
+	mux.HandleFunc("POST /v1/ai:reset", s.handleAIReset)
+	mux.HandleFunc("POST /v1/ai:cancel", s.handleAICancel)
 
 	// SlapRF Bluetooth LE Hub
 	mux.HandleFunc("GET /v1/slaprf/bluetooth/ports", s.handleBluetoothPorts)

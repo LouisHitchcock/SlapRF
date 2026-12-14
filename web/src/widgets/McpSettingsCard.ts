@@ -2,6 +2,12 @@ import { Component } from "../core/component";
 import { esc } from "../core/format";
 import { icons } from "../core/icons";
 import {
+  AIAssistantSnapshot,
+  AIProviderID,
+  AiAssistantService,
+  sharedAiAssistantService,
+} from "../services/ai_assistant_service";
+import {
   capabilitiesSnapshot,
   subscribeCapabilities,
 } from "../services/capabilities";
@@ -45,20 +51,68 @@ function fallbackExecCopy(text: string): boolean {
 }
 
 /**
- * Settings card for AI Agent control via Chrome WebMCP (free, built into Chrome) and
- * Native MCP (`/mcp` Streamable HTTP & `slaprf mcp` stdio for Claude, Gemini CLI, and ChatGPT).
+ * Settings card for In-App AI & Voice control (`agy` / `claude`), Chrome WebMCP,
+ * and Native MCP (`/mcp` Streamable HTTP & `slaprf mcp` stdio).
  */
 export class McpSettingsCard extends Component {
+  private readonly aiSvc: AiAssistantService;
   private activeTab: McpSetupTab = "chrome";
   private copiedKey = "";
   private copyResetTimer: number | null = null;
   private status: WebMCPStatus = webMCPStatusSnapshot();
+  private aiSnap: AIAssistantSnapshot;
+  private rescanning = false;
 
-  constructor(el: HTMLElement) {
+  constructor(el: HTMLElement, aiSvc: AiAssistantService = sharedAiAssistantService) {
     super(el);
+    this.aiSvc = aiSvc;
+    this.aiSnap = aiSvc.snapshot;
+
+    this.listen(el, "change", (e) => {
+      const target = e.target as HTMLElement;
+      const toggleIn = target.closest<HTMLInputElement>("input[data-ai-settings-toggle]");
+      if (toggleIn) {
+        const key = toggleIn.dataset.aiSettingsToggle;
+        if (key === "enabled") {
+          void this.aiSvc.updateConfig({ enabled: toggleIn.checked });
+        } else if (key === "speakReplies") {
+          void this.aiSvc.updateConfig({ speakReplies: toggleIn.checked });
+        }
+      }
+    });
 
     this.listen(el, "click", (e) => {
       const target = e.target as HTMLElement;
+
+      const provCard = target.closest<HTMLButtonElement>("button[data-ai-select-provider]");
+      if (provCard) {
+        const next = provCard.dataset.aiSelectProvider as AIProviderID;
+        if (next === "antigravity" || next === "claude") {
+          void this.aiSvc.updateConfig({ provider: next });
+        }
+        return;
+      }
+
+      const aiActBtn = target.closest<HTMLButtonElement>("button[data-ai-settings-action]");
+      if (aiActBtn) {
+        const act = aiActBtn.dataset.aiSettingsAction;
+        if (act === "open-drawer") {
+          if (!this.aiSnap.config.enabled) {
+            void this.aiSvc.updateConfig({ enabled: true }).then(() => this.aiSvc.openDrawer());
+          } else {
+            this.aiSvc.openDrawer();
+          }
+        } else if (act === "rescan" && !this.rescanning) {
+          this.rescanning = true;
+          this.render();
+          void this.aiSvc.refreshNow(true).finally(() => {
+            this.rescanning = false;
+            this.render();
+          });
+        }
+        return;
+      }
+
       const tabBtn = target.closest<HTMLButtonElement>("button[data-mcp-tab]");
       if (tabBtn) {
         const next = tabBtn.dataset.mcpTab as McpSetupTab;
@@ -102,6 +156,12 @@ export class McpSettingsCard extends Component {
       })
     );
     this.onDispose(
+      this.aiSvc.subscribe((next) => {
+        this.aiSnap = next;
+        this.render();
+      })
+    );
+    this.onDispose(
       subscribeCapabilities(() => {
         this.render();
       })
@@ -135,6 +195,120 @@ export class McpSettingsCard extends Component {
       </div>`;
   }
 
+  private renderInAppAiSection(): string {
+    const snap = this.aiSnap;
+    const providers =
+      snap.providers.length > 0
+        ? snap.providers
+        : [
+            {
+              id: "antigravity" as AIProviderID,
+              name: "Antigravity",
+              binaryName: "agy",
+              installed: false,
+              detail: "Install the Antigravity CLI (agy) and sign in once to use Google Antigravity.",
+            },
+            {
+              id: "claude" as AIProviderID,
+              name: "Claude Code",
+              binaryName: "claude",
+              installed: false,
+              detail: "Install Claude Code (claude) and sign in with a Claude Pro or Max account.",
+            },
+          ];
+
+    const cardsHtml = providers
+      .map((p) => {
+        const selected = snap.config.provider === p.id;
+        const badgeHtml = p.installed
+          ? `<span class="badge badge-good" data-testid="ai-provider-badge-${esc(p.id)}">Detected</span>`
+          : `<span class="badge" data-testid="ai-provider-badge-${esc(p.id)}">Not found</span>`;
+        const binMeta = p.installed && p.binaryPath
+          ? `<div class="mcp-ai-provider-path mono">${esc(p.binaryPath)}${p.version ? ` (${esc(p.version)})` : ""}</div>`
+          : "";
+        return `
+          <button
+            type="button"
+            class="mcp-ai-provider-card ${selected ? "is-selected" : ""}"
+            data-ai-select-provider="${esc(p.id)}"
+            data-testid="ai-provider-option-${esc(p.id)}"
+            aria-pressed="${selected ? "true" : "false"}"
+          >
+            <div class="mcp-ai-provider-top">
+              <div class="mcp-ai-provider-title">
+                <span class="mcp-ai-radio ${selected ? "is-checked" : ""}" aria-hidden="true"></span>
+                <span>${esc(p.name)}</span>
+                <code class="mono mcp-ai-bin-tag">${esc(p.binaryName)}</code>
+              </div>
+              ${badgeHtml}
+            </div>
+            <div class="mcp-ai-provider-detail">${esc(p.detail)}</div>
+            ${binMeta}
+          </button>`;
+      })
+      .join("");
+
+    return `
+      <div class="mcp-inapp-ai-section" data-testid="inapp-ai-settings-section">
+        <div class="option-row">
+          <div>
+            <div class="option-title">In-App AI &amp; Voice Assistant</div>
+            <div class="option-sub">Show the AI and microphone button (<code class="mono">Ctrl+K</code>) in the top bar to control SlapRF directly using your local Antigravity or Claude Code CLI.</div>
+          </div>
+          <div class="option-actions mcp-inapp-ai-actions">
+            ${
+              snap.config.enabled
+                ? `<button type="button" class="btn btn-sm" data-ai-settings-action="open-drawer" data-testid="open-ai-drawer-btn">${icons.sparkles(14)}<span>Open AI</span></button>`
+                : ""
+            }
+            <label class="switch switch-lg">
+              <input
+                type="checkbox"
+                data-ai-settings-toggle="enabled"
+                data-testid="inapp-ai-enable-toggle"
+                ${snap.config.enabled ? "checked" : ""}
+              />
+              <span></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="mcp-ai-providers-head">
+          <span class="mcp-ai-providers-label">Backend AI provider</span>
+          <button
+            type="button"
+            class="btn btn-ghost btn-sm mcp-ai-rescan-btn"
+            data-ai-settings-action="rescan"
+            ${this.rescanning ? "disabled" : ""}
+          >
+            ${icons.reset(13)}<span>${this.rescanning ? "Scanning..." : "Re-scan CLIs"}</span>
+          </button>
+        </div>
+
+        <div class="mcp-ai-providers-grid">
+          ${cardsHtml}
+        </div>
+
+        <div class="option-row mcp-ai-voice-row">
+          <div>
+            <div class="option-title">Speak replies on voice commands</div>
+            <div class="option-sub">Read short AI confirmations aloud through the Race Announcer voice when you use the microphone.</div>
+          </div>
+          <label class="switch">
+            <input
+              type="checkbox"
+              data-ai-settings-toggle="speakReplies"
+              data-testid="inapp-ai-speak-toggle"
+              ${snap.config.speakReplies ? "checked" : ""}
+            />
+            <span></span>
+          </label>
+        </div>
+      </div>
+
+      <div class="mcp-setup-divider"></div>`;
+  }
+
   private renderTabBody(endpointUrl: string, authEnabled: boolean): string {
     const authNote = authEnabled
       ? `<div class="note mcp-auth-note">Basic authentication is active on this server. Add an <code class="mono">Authorization: Basic &lt;base64(user:pass)&gt;</code> header (or pass <code class="mono">-auth user:pass</code> to <code class="mono">slaprf mcp</code>).</div>`
@@ -144,7 +318,7 @@ export class McpSettingsCard extends Component {
       case "chrome": {
         return `
           <div class="mcp-tab-body">
-            <p class="option-sub">Use Gemini in Chrome to control SlapRF in this tab with zero subscription cost.</p>
+            <p class="option-sub">Control SlapRF in this browser tab with Chrome WebMCP at zero subscription cost.</p>
             <ol class="steps mcp-steps">
               <li>
                 <div class="step-body">
@@ -157,8 +331,8 @@ export class McpSettingsCard extends Component {
               </li>
               <li>
                 <div class="step-body">
-                  <div class="option-title">Open Gemini in Chrome and speak or type commands</div>
-                  <div class="note">Keep this SlapRF tab open, click the Gemini button in Chrome's top-right toolbar, and ask: <code class="mono">"Set pilot 1 to OneEye on R1 and start practice."</code></div>
+                  <div class="option-title">Open a WebMCP assistant in Chrome</div>
+                  <div class="note">Use Gemini in Chrome (as WebMCP preview rolls out) or install Google's free <strong>Model Context Tool Inspector</strong> Chrome extension with a free Google AI Studio API key, then ask: <code class="mono">"Set pilot 1 to OneEye on R1 and start practice."</code></div>
                 </div>
               </li>
             </ol>
@@ -183,7 +357,7 @@ export class McpSettingsCard extends Component {
         );
         return `
           <div class="mcp-tab-body">
-            <p class="option-sub">Connect Claude Code over Streamable HTTP or attach Claude Desktop with the <code class="mono">slaprf mcp</code> bridge.</p>
+            <p class="option-sub">Connect Claude Code over Streamable HTTP or attach Claude Desktop (including the free plan) with the <code class="mono">slaprf mcp</code> bridge.</p>
             ${this.renderSnippetBlock("claude-cli", "Claude Code CLI (Streamable HTTP)", claudeCliCmd)}
             ${this.renderSnippetBlock("claude-desktop", "Claude Desktop (claude_desktop_config.json)", claudeDesktopJson)}
             ${authNote}
@@ -191,6 +365,9 @@ export class McpSettingsCard extends Component {
       }
 
       case "gemini": {
+        const agyCmd = authEnabled
+          ? `agy mcp add -H "Authorization: Basic <BASE64_USER_PASS>" slaprf ${endpointUrl}`
+          : `agy mcp add slaprf ${endpointUrl}`;
         const geminiConfig: Record<string, unknown> = {
           httpUrl: endpointUrl,
         };
@@ -210,7 +387,8 @@ export class McpSettingsCard extends Component {
         );
         return `
           <div class="mcp-tab-body">
-            <p class="option-sub">Add SlapRF to <code class="mono">~/.gemini/settings.json</code> for Gemini CLI or Antigravity.</p>
+            <p class="option-sub">Register SlapRF in Google Antigravity (<code class="mono">agy</code>) or add it to <code class="mono">~/.gemini/settings.json</code> for Gemini CLI.</p>
+            ${this.renderSnippetBlock("agy-cli", "Google Antigravity CLI", agyCmd)}
             ${this.renderSnippetBlock("gemini-json", "Gemini CLI (~/.gemini/settings.json)", geminiJson)}
             ${authNote}
           </div>`;
@@ -234,6 +412,7 @@ export class McpSettingsCard extends Component {
     const endpointUrl = resolvePublicMcpEndpointUrl();
     const authEnabled = Boolean(caps.portable && caps.authRequired);
     const toolCount = this.status.registeredCount || this.status.catalogCount || 39;
+    const showInAppAi = Boolean(caps.portable && this.aiSnap.supported);
 
     const webMcpBadge = this.status.available
       ? `<span class="badge badge-good" data-testid="webmcp-status-badge">Active (${this.status.registeredCount} tools)</span>`
@@ -245,18 +424,20 @@ export class McpSettingsCard extends Component {
 
     const nativeSub = caps.portable
       ? `Listening on <code class="mono">${esc(endpointUrl)}</code> and <code class="mono">slaprf mcp</code>.`
-      : `Browser Demo mode supports Chrome WebMCP directly. Run SlapRF Portable to expose <code class="mono">${esc(endpointUrl)}</code> to desktop AI apps.`;
+      : `Browser Demo mode supports Chrome WebMCP directly. Run SlapRF Portable to use the In-App AI Assistant or expose <code class="mono">${esc(endpointUrl)}</code> to desktop AI apps.`;
 
     this.el.innerHTML = `
       <div class="card mcp-settings-card" data-testid="mcp-settings-card">
+        ${showInAppAi ? this.renderInAppAiSection() : ""}
+
         <div class="mcp-status-grid">
           <div class="mcp-status-row">
             <div class="mcp-status-meta">
-              <div class="option-title">Browser WebMCP (Gemini in Chrome)</div>
+              <div class="option-title">Browser WebMCP (Chrome 146+)</div>
               <div class="note">${
                 this.status.available
                   ? `Registered ${this.status.registeredCount} tools on <code class="mono">${esc(this.status.scope)}.modelContext</code>.`
-                  : `Exposes all ${toolCount} SlapRF tools directly inside Chrome so Gemini in Chrome can control the app for free.`
+                  : `Exposes all ${toolCount} SlapRF tools directly inside Chrome so WebMCP assistants can control this tab for free.`
               }</div>
             </div>
             <div class="mcp-status-right">${webMcpBadge}</div>
@@ -275,9 +456,9 @@ export class McpSettingsCard extends Component {
 
         <div class="mcp-tabs-bar">
           <div class="segmented" role="tablist" aria-label="AI client setup instructions">
-            <button type="button" role="tab" data-mcp-tab="chrome" class="${this.activeTab === "chrome" ? "is-active" : ""}">Chrome Gemini</button>
+            <button type="button" role="tab" data-mcp-tab="chrome" class="${this.activeTab === "chrome" ? "is-active" : ""}">Chrome WebMCP</button>
             <button type="button" role="tab" data-mcp-tab="claude" class="${this.activeTab === "claude" ? "is-active" : ""}">Claude</button>
-            <button type="button" role="tab" data-mcp-tab="gemini" class="${this.activeTab === "gemini" ? "is-active" : ""}">Gemini CLI</button>
+            <button type="button" role="tab" data-mcp-tab="gemini" class="${this.activeTab === "gemini" ? "is-active" : ""}">Antigravity / Gemini</button>
             <button type="button" role="tab" data-mcp-tab="chatgpt" class="${this.activeTab === "chatgpt" ? "is-active" : ""}">ChatGPT / HTTP</button>
           </div>
         </div>

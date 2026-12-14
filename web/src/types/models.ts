@@ -1588,6 +1588,18 @@ export interface FilteredDetection {
 }
 
 export interface StreamEnvelope {
-  type: "connected" | "telemetry" | "crossing" | "filtered" | "lap" | "config" | "race" | "practice" | "ml_status";
+  type:
+    | "connected"
+    | "telemetry"
+    | "crossing"
+    | "filtered"
+    | "lap"
+    | "config"
+    | "race"
+    | "practice"
+    | "ml_status"
+    | "ui_command"
+    | "ui_rpc_request"
+    | "state_sync";
   payload?: unknown;
 }

@@ -16,6 +16,7 @@ export interface ApiTransport {
   connectStream(onEnvelope: (msg: StreamEnvelope) => void): void;
   disconnectStream(): void;
   isStreamConnected?(): boolean;
+  sendStreamMessage?(msg: unknown): boolean;
   setSimRunning(running: boolean): Promise<void> | void;
   pushHubChannels(): void;
   exportSimStateJson(): Promise<string>;

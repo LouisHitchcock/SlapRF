@@ -68,6 +68,10 @@ func main() {
 			Log:        appLogger.StdLogger(),
 		})
 		pSrv.RegisterAPIRoutes(mux)
+		if mcpSrv := pSrv.MCPServer(); mcpSrv != nil {
+			mux.Handle("/mcp", mcpSrv)
+			mux.Handle("/mcp/", mcpSrv)
+		}
 	}
 	mux.HandleFunc("/dist/app.js", func(w http.ResponseWriter, _ *http.Request) {
 		js, err := devbundle.BundleTypeScript(absWeb)

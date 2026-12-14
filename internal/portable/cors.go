@@ -56,6 +56,10 @@ func isVersionedAPIPath(p string) bool {
 	return p == "/v1" || strings.HasPrefix(p, "/v1/")
 }
 
+func isMCPPath(p string) bool {
+	return p == "/mcp" || strings.HasPrefix(p, "/mcp/")
+}
+
 type httpStatusRecorder struct {
 	http.ResponseWriter
 	status int
@@ -77,7 +81,7 @@ func (s *Server) withCORSAndPNA(next http.Handler) http.Handler {
 		origin := strings.TrimSpace(r.Header.Get("Origin"))
 		if origin != "" {
 			if !s.isAllowedOrigin(r) {
-				if isVersionedAPIPath(r.URL.Path) {
+				if isVersionedAPIPath(r.URL.Path) || isMCPPath(r.URL.Path) {
 					http.Error(w, "forbidden origin", http.StatusForbidden)
 					return
 				}
@@ -85,8 +89,8 @@ func (s *Server) withCORSAndPNA(next http.Handler) http.Handler {
 				w.Header().Set("Access-Control-Allow-Origin", origin)
 				w.Header().Set("Vary", "Origin")
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With")
-				w.Header().Set("Access-Control-Expose-Headers", "Location")
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Accept, Authorization, X-Requested-With, Mcp-Session-Id, Last-Event-ID")
+				w.Header().Set("Access-Control-Expose-Headers", "Location, Mcp-Session-Id")
 				if strings.EqualFold(r.Header.Get("Access-Control-Request-Private-Network"), "true") {
 					w.Header().Set("Access-Control-Allow-Private-Network", "true")
 				}
@@ -97,7 +101,7 @@ func (s *Server) withCORSAndPNA(next http.Handler) http.Handler {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		if isVersionedAPIPath(r.URL.Path) &&
+		if (isVersionedAPIPath(r.URL.Path) || isMCPPath(r.URL.Path)) &&
 			r.URL.Path != "/v1/capabilities" &&
 			r.URL.Path != "/v1/auth/sessions" {
 			if !s.isRequestAuthenticated(r) {
@@ -125,6 +129,9 @@ func (s *Server) withCORSAndPNA(next http.Handler) http.Handler {
 				s.appLog.Warnf("%s %s %s -> %d (%s)", httpTag, r.Method, r.URL.Path, rec.status, dur)
 			case r.Method != http.MethodGet && r.Method != http.MethodHead:
 				s.appLog.Debugf("%s %s %s -> %d (%s)", httpTag, r.Method, r.URL.Path, rec.status, dur)
+				if s.stream != nil {
+					s.stream.broadcastStateSync(r.Method, r.URL.Path)
+				}
 			}
 			return
 		}

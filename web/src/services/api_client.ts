@@ -110,7 +110,14 @@ export class ApiClient {
   private simMode = false;
   private readonly provisionedUsbKeys = new Set<string>();
   private hubRefreshTimer: number | null = null;
+  private stateSyncTimer: number | null = null;
+  private stateSyncInFlight = false;
+  private stateSyncRerun = false;
+  private lastStateSyncPath = "";
   private viewingRaceId = "";
+  public onUICommand: ((payload: unknown) => void) | null = null;
+  public onUIRpcRequest: ((payload: { requestId: string; method: string; params?: Record<string, unknown> }) => Promise<unknown>) | null = null;
+  public onStateSync: ((path: string) => void) | null = null;
 
   public setViewingRaceId(raceId: string): void {
     this.viewingRaceId = raceId.trim();
@@ -2430,7 +2437,86 @@ export class ApiClient {
           }
           break;
         }
+        case "ui_command": {
+          this.onUICommand?.(msg.payload);
+          break;
+        }
+        case "state_sync": {
+          const p = (msg.payload as { path?: string } | null | undefined)?.path ?? "";
+          this.scheduleImmediateStateSync(p);
+          break;
+        }
+        case "ui_rpc_request": {
+          const req = msg.payload as { requestId?: string; method?: string; params?: Record<string, unknown> } | null | undefined;
+          if (!req || !req.requestId || !req.method) break;
+          const requestId = req.requestId;
+          const method = req.method;
+          void (async () => {
+            if (!this.onUIRpcRequest) {
+              this.transport.sendStreamMessage?.({
+                type: "ui_rpc_response",
+                payload: { requestId, ok: false, error: "UI RPC handler is not attached in this tab." },
+              });
+              return;
+            }
+            try {
+              const result = await this.onUIRpcRequest({ requestId, method, params: req.params });
+              this.transport.sendStreamMessage?.({
+                type: "ui_rpc_response",
+                payload: { requestId, ok: true, result },
+              });
+            } catch (err) {
+              const errMsg = err instanceof Error ? err.message : String(err);
+              this.transport.sendStreamMessage?.({
+                type: "ui_rpc_response",
+                payload: { requestId, ok: false, error: errMsg },
+              });
+            }
+          })();
+          break;
+        }
       }
     });
+  }
+
+  /**
+   * Coalesces incoming `"state_sync"` push notifications from `/v1/ws/stream` (or WASM `onStream`)
+   * so any external AI / MCP / REST mutation reflects in the open browser tab immediately (`~12 ms`)
+   * without waiting for the 2-second `pollStatus()` interval or issuing overlapping fetches.
+   */
+  private scheduleImmediateStateSync(path: string): void {
+    if (path) {
+      this.lastStateSyncPath = path;
+    }
+    if (this.stateSyncTimer !== null) {
+      return;
+    }
+    this.stateSyncTimer = window.setTimeout(() => {
+      this.stateSyncTimer = null;
+      void this.runImmediateStateSync();
+    }, 12);
+  }
+
+  private async runImmediateStateSync(): Promise<void> {
+    if (this.stateSyncInFlight) {
+      this.stateSyncRerun = true;
+      return;
+    }
+    this.stateSyncInFlight = true;
+    try {
+      do {
+        this.stateSyncRerun = false;
+        const syncPath = this.lastStateSyncPath;
+        this.lastStateSyncPath = "";
+        await this.pollStatus();
+        await this.refresh().catch(() => undefined);
+        if (!this.backendMode) {
+          await this.persistBrowserEnginesIfDemo();
+        }
+        this.onStateSync?.(syncPath);
+      } while (this.stateSyncRerun);
+    } finally {
+      this.stateSyncInFlight = false;
+    }
   }
 }

@@ -41,6 +41,7 @@ import {
   isBackendRawWebSerialPort,
   isUnknownEspBoardError,
   readIdentityOverWebSerial,
+  resolveFlasherSerialPort,
 } from "../services/esptool_flasher";
 import { createBackendPortHandle, isSimulatedUsbMode, pickUsbPort } from "../services/sim_serial_port";
 import { recordKnownTimerReadout, usbPool } from "../services/timer_console";
@@ -917,6 +918,320 @@ export class TimerFlasher extends Component {
     this.progress = null;
     this.slideDir = "none";
     this.render();
+  }
+
+  /**
+   * Non-interactive remote board auto-detection driven by MCP (`POST /v1/firmware:detect`)
+   * inside the open `#/flasher` UI tab. Updates the wizard's Firmware dropdown and status banner live on screen.
+   */
+  public async runRemoteDetect(rawPortName?: string): Promise<Record<string, unknown>> {
+    if (this.busy || this.detectingBoard) {
+      throw new Error("Flasher UI is currently busy with another operation.");
+    }
+    this.deviceKind = "timer";
+    this.step = "identity";
+    this.detectingBoard = true;
+    this.errorMsg = null;
+    this.detectSuccessMsg = null;
+    this.lastSuccessMsg = null;
+    this.slideDir = "none";
+    this.render();
+
+    try {
+      const { port, portName } = await resolveFlasherSerialPort(rawPortName, false);
+      const detected = await detectTimerBoardWithWebSerial(Promise.resolve(port));
+      this.boardSelection = detected.board;
+      storeBoardSelection(detected.board);
+      this.detectSuccessMsg = `Detected ${detected.boardName} (${detected.reason}).`;
+      return {
+        ok: true,
+        portName,
+        detectedBoard: detected,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.errorMsg = msg;
+      throw err instanceof Error ? err : new Error(msg);
+    } finally {
+      this.detectingBoard = false;
+      this.slideDir = "none";
+      this.render();
+    }
+  }
+
+  /**
+   * Non-interactive remote firmware flash driven by MCP (`POST /v1/firmware:flash`)
+   * inside the open `#/flasher` UI tab. Switches the wizard to Step 4 (`Ready to flash`),
+   * renders live `0% -> 100%` progress bars on screen via `esptool-js`, and returns the verified readout.
+   */
+  public async runRemoteFlash(params: {
+    portName?: string;
+    target?: string;
+    board?: string;
+    role?: string;
+    hubLink?: string;
+    timerLabel?: string;
+    keepFingerprint?: boolean;
+    fingerprint?: string;
+    antennaMode?: string;
+  }): Promise<Record<string, unknown>> {
+    if (this.busy || this.detectingBoard) {
+      throw new Error("Flasher UI is currently busy with another operation.");
+    }
+    const rawTarget = (params.target || "").trim().toLowerCase();
+    const isBridgeTarget = rawTarget === "p4_poe_bridge" || rawTarget === "s3_eth_poe_bridge" || rawTarget === "poe_bridge";
+
+    if (isBridgeTarget) {
+      this.deviceKind = "poe_bridge";
+      this.timerLabel = "PoE Bridge";
+      this.step = "flash";
+      this.busy = true;
+      this.errorMsg = null;
+      this.lastSuccessMsg = null;
+      this.slideDir = "none";
+      this.progress = {
+        stage: "connecting",
+        percent: 1,
+        detail: "Preparing PoE Bridge USB serial port…",
+      };
+      this.render();
+
+      const onProgress = (p: FlashProgress) => {
+        this.progress = p;
+        this.slideDir = "none";
+        if (!this.updateProgressInPlace("PoE Bridge")) {
+          this.render();
+        }
+      };
+
+      try {
+        const { port, portName } = await resolveFlasherSerialPort(params.portName, true);
+        let explicitBytes: Uint8Array | null = null;
+        if (rawTarget === "s3_eth_poe_bridge") {
+          explicitBytes = (await fetchPoeBridgeFirmwareBin("esp32s3")).bytes;
+        } else if (rawTarget === "p4_poe_bridge") {
+          explicitBytes = (await fetchPoeBridgeFirmwareBin("esp32p4")).bytes;
+        }
+        const verified = await flashPoeBridgeWithEsptool(port, explicitBytes, onProgress);
+        this.flashedNodes.add("poe_bridge");
+        const ipPart = verified?.ip && verified.ip !== "0.0.0.0" ? ` · IP ${verified.ip}:5480` : "";
+        this.lastSuccessMsg = verified
+          ? `PoE Bridge flashed (${verified.board} · ${verified.fw}${ipPart}). Connect over Ethernet on Network → SlapRF (Network).`
+          : "PoE Bridge flashed. Connect your Hub and PoE Ethernet cable, then connect on Network → SlapRF (Network).";
+        return {
+          ok: true,
+          portName,
+          target: verified?.board && /S3/i.test(verified.board) ? "s3_eth_poe_bridge" : "p4_poe_bridge",
+          verified,
+          message: this.lastSuccessMsg,
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.errorMsg = msg;
+        throw err instanceof Error ? err : new Error(msg);
+      } finally {
+        this.busy = false;
+        this.progress = null;
+        this.slideDir = "none";
+        this.render();
+      }
+    }
+
+    const nextRole: "hub" | "spoke" = (params.role || "").trim().toLowerCase() === "spoke" ? "spoke" : "hub";
+    const nextLink: HubLink = nextRole === "hub" && (params.hubLink || "").trim().toLowerCase() === "ble" ? "ble" : "usb";
+    const rawBoard = (params.board || "").trim().toLowerCase();
+    const parsedBoard: BoardSelection =
+      rawBoard === "xiao_c5" ||
+      rawBoard === "waveshare_c5_zero" ||
+      rawBoard === "waveshare_c5_wifi6_kit" ||
+      rawBoard === "waveshare_c5_mini_kit" ||
+      rawBoard === "waveshare_c5_pico"
+        ? rawBoard
+        : "auto";
+    const explicitFP = /^[0-9a-f]{8}$/i.test((params.fingerprint || "").trim())
+      ? params.fingerprint!.trim().toUpperCase()
+      : undefined;
+    const rawAnt = (params.antennaMode || "").trim().toLowerCase();
+    const explicitAnt: AntennaMode | undefined =
+      rawAnt === "external" || rawAnt === "ufl" || rawAnt === "ipex"
+        ? "external"
+        : rawAnt === "onboard" || rawAnt === "ceramic"
+          ? "ceramic"
+          : undefined;
+
+    this.deviceKind = "timer";
+    this.timerRole = nextRole;
+    this.hubLink = nextLink;
+    this.boardSelection = parsedBoard;
+    if (explicitAnt) {
+      this.antennaMode = explicitAnt;
+      storeAntennaMode(explicitAnt);
+    }
+    const cleanLabel = this.normalizeLabelForRole(
+      (params.timerLabel || "").trim() || (nextRole === "hub" ? "H1" : this.suggestSpokeLabel()),
+      nextRole
+    );
+    this.timerLabel = cleanLabel;
+    this.keepFingerprint = explicitFP ? false : params.keepFingerprint !== false;
+    this.step = "flash";
+    this.busy = true;
+    this.errorMsg = null;
+    this.lastSuccessMsg = null;
+    this.slideDir = "none";
+    this.progress = {
+      stage: "connecting",
+      percent: 1,
+      detail: `Preparing USB port to flash ${cleanLabel}…`,
+    };
+    this.render();
+
+    const bleHub = this.role === "hub" && nextLink === "ble";
+    const label = `${this.role === "hub" ? (bleHub ? "Bluetooth Hub" : "Hub") : "Spoke"} "${cleanLabel}"`;
+    const onProgress = (p: FlashProgress) => {
+      this.progress = p;
+      this.slideDir = "none";
+      if (!this.updateProgressInPlace(cleanLabel)) {
+        this.render();
+      }
+    };
+
+    try {
+      const { port: flashedPort, portName } = await resolveFlasherSerialPort(params.portName, false);
+      let autoDetectedLabel = "";
+      let resolvedBoardId: TimerBoard = this.resolvedBoard;
+
+      const written =
+        this.boardSelection === "auto"
+          ? await flashXiaoC5WithEsptool(
+              flashedPort,
+              async (detected, existing) => {
+                const targetBoard = detected.board;
+                resolvedBoardId = targetBoard;
+                autoDetectedLabel = detected.boardName;
+                const targetBleOk = this.bleImageAvailableForBoard(targetBoard);
+                const targetLink: HubLink =
+                  this.role === "hub" && this.hubLink === "ble" && targetBleOk !== false ? "ble" : "usb";
+                const targetSpec = getTimerBoardSpec(targetBoard);
+                let targetAnt: AntennaMode = "ceramic";
+                if (targetSpec.hasAntennaSwitch) {
+                  const existingAnt = existing?.status?.ant ?? existing?.antennaMode;
+                  targetAnt =
+                    explicitAnt ?? (existingAnt === "external" ? "external" : this.antennaMode === "external" ? "external" : "ceramic");
+                  this.antennaMode = targetAnt;
+                  storeAntennaMode(targetAnt);
+                }
+                const { bytes } = await this.api.fetchFirmwareImage(
+                  this.role,
+                  cleanLabel,
+                  explicitFP,
+                  targetLink,
+                  targetBoard,
+                  targetAnt
+                );
+                return { bytes, boardName: detected.boardName };
+              },
+              label,
+              onProgress,
+              this.keepFingerprint,
+              true
+            )
+          : await flashXiaoC5WithEsptool(
+              flashedPort,
+              async (detected) => {
+                const explicitBoard = this.boardSelection as TimerBoard;
+                resolvedBoardId = explicitBoard;
+                if (explicitBoard === "waveshare_c5_wifi6_kit" && detected.flashMB > 0 && detected.flashMB < 16) {
+                  throw new Error(
+                    `Connected board has ${detected.flashMB} MB flash (${detected.boardName}), which cannot run Waveshare ESP32-C5-WIFI6-KIT (16 MB) firmware.`
+                  );
+                }
+                const targetLink: HubLink =
+                  this.role === "hub" && this.hubLink === "ble" && this.bleImageAvailableForBoard(explicitBoard) !== false
+                    ? "ble"
+                    : "usb";
+                const { bytes } = await this.api.fetchFirmwareImage(
+                  this.role,
+                  cleanLabel,
+                  explicitFP,
+                  targetLink,
+                  explicitBoard,
+                  explicitAnt ?? this.effectiveAntennaMode
+                );
+                return { bytes, boardName: getTimerBoardSpec(explicitBoard).name };
+              },
+              label,
+              onProgress,
+              this.keepFingerprint
+            );
+
+      if (written) {
+        recordKnownTimerReadout(written);
+        this.onReadout?.(written);
+      }
+      if (!this.store.simulatorRunning) {
+        await this.api.provisionTimer(this.role, cleanLabel, written?.fingerprint ?? "");
+      }
+      this.flashedNodes.add(this.role === "hub" ? "hub" : `spoke:${cleanLabel.toUpperCase()}`);
+
+      let autoConnectedHub = false;
+      if (
+        this.role === "hub" &&
+        !bleHub &&
+        !this.store.simulatorRunning &&
+        capabilitiesSnapshot().portable &&
+        isBackendRawWebSerialPort(flashedPort) &&
+        !usbPool.slots.some((s) => s.connected)
+      ) {
+        const slot0 = usbPool.slots[0];
+        if (slot0) {
+          await slot0
+            .connectWithPort(createBackendPortHandle(flashedPort.portName), false, 2400)
+            .catch(() => undefined);
+          autoConnectedHub = slot0.connected;
+        }
+      }
+
+      const fpNote = written?.fingerprintKept
+        ? `kept its fingerprint ${written.fingerprint}`
+        : `got new fingerprint ${written?.fingerprint ?? ""}`;
+      const verified = written?.verified;
+      const verifyNote = verified
+        ? ` Read back OK: ${verified.timerLabel || cleanLabel} · ${verified.role === "hub" ? "Hub" : "Spoke"} · ${verified.firmwareVersion}.`
+        : " The board did not answer the readback yet.";
+      const readyNote = autoConnectedHub
+        ? " Hub H1 is now connected over USB and ready to time laps."
+        : bleHub
+          ? " Connect to it from the SlapRF app over Bluetooth."
+          : "";
+      const autoPrefix = autoDetectedLabel ? `Auto-detected ${autoDetectedLabel} · ` : "";
+      this.lastSuccessMsg = `${autoPrefix}${label} flashed (${fpNote}).${verifyNote}${readyNote}`;
+
+      return {
+        ok: true,
+        portName,
+        target: "timer",
+        board: resolvedBoardId,
+        role: this.role,
+        hubLink: bleHub ? "ble" : "usb",
+        timerLabel: cleanLabel,
+        fingerprint: written?.fingerprint ?? "",
+        fingerprintKept: Boolean(written?.fingerprintKept),
+        firmwareVersion: written?.firmwareVersion || LATEST_FIRMWARE_VERSION,
+        detectedBoard: written?.detectedBoard ?? null,
+        verified: verified ?? null,
+        autoConnectedHub,
+        message: this.lastSuccessMsg,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.errorMsg = msg;
+      throw err instanceof Error ? err : new Error(msg);
+    } finally {
+      this.busy = false;
+      this.progress = null;
+      this.slideDir = "none";
+      this.render();
+    }
   }
 
   private async flashUsb(): Promise<void> {

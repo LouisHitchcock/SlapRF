@@ -88,6 +88,10 @@ export class LapRFEmulatorRelay {
     this.syncConnectionState();
   }
 
+  public async refreshNow(): Promise<void> {
+    await this.pollBackend();
+  }
+
   public setEnabled(enabled: boolean): void {
     if (enabled === this.enabled && capabilitiesSnapshot().portable) {
       void this.pushConfig(enabled);

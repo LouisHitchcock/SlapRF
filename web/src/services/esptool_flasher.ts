@@ -493,6 +493,88 @@ export async function acquireEspSerialPort(): Promise<WebSerialPort> {
 }
 
 /**
+ * Resolves a USB serial port non-interactively (zero modal picker) for AI/MCP-driven Flasher UI actions:
+ * - In SlapRF Server mode (`capabilitiesSnapshot().portable`), queries `/v1/slaprf/usb/ports?all=1`
+ *   and opens `BackendRawWebSerialPort` over `/v1/ws/slaprf/usb-raw` (zero browser user-gesture prompt).
+ * - In standalone WebSerial mode, inspects already-granted `navigator.serial.getPorts()`.
+ */
+export async function resolveFlasherSerialPort(
+  rawPortName?: string,
+  allowNonEspressif = false
+): Promise<{ port: WebSerialPort; portName: string }> {
+  const want = (rawPortName || "").trim();
+  const isAuto = !want || /^auto(:espressif)?$/i.test(want);
+
+  if (capabilitiesSnapshot().portable && !isStandaloneWebSerialMode()) {
+    const ports = await fetchBackendUsbPorts(true);
+    if (!isAuto) {
+      const exact = ports.find((p) => p.name.toLowerCase() === want.toLowerCase());
+      const desc: BackendUsbPortDescriptor = exact ?? {
+        name: want,
+        isEspressif: !allowNonEspressif,
+      };
+      return { port: new BackendRawWebSerialPort(desc), portName: desc.name };
+    }
+    const espPorts = ports.filter((p) => p.isEspressif);
+    if (!allowNonEspressif) {
+      if (espPorts.length === 1) {
+        return { port: new BackendRawWebSerialPort(espPorts[0]), portName: espPorts[0].name };
+      }
+      if (espPorts.length > 1) {
+        throw new Error(
+          `${espPorts.length} Espressif USB ports detected (${espPorts.map((p) => p.name).join(", ")}); specify portName explicitly.`
+        );
+      }
+    }
+    if (ports.length === 1) {
+      return { port: new BackendRawWebSerialPort(ports[0]), portName: ports[0].name };
+    }
+    if (espPorts.length === 1) {
+      return { port: new BackendRawWebSerialPort(espPorts[0]), portName: espPorts[0].name };
+    }
+    if (ports.length === 0) {
+      throw new Error("No USB serial ports detected. Plug in your ESP32 board over USB-C and try again.");
+    }
+    throw new Error(
+      `${ports.length} USB serial ports detected (${ports.map((p) => p.name).join(", ")}); specify portName explicitly.`
+    );
+  }
+
+  const port = await grantedEspPort();
+  return { port, portName: "webserial" };
+}
+
+/**
+ * Reads running SlapRF timer identity (`SLAPRF02` + `STATUS?`) or PoE Bridge status (`STATUS?`)
+ * on an already-resolved `WebSerialPort`, pausing and resuming any active Server Hub USB slot cleanly.
+ */
+export async function readDeviceOnSerialPort(
+  port: WebSerialPort
+): Promise<
+  | { kind: "timer"; timer: TimerReadout }
+  | { kind: "poe_bridge"; bridge: PoeBridgeReadout }
+  | { kind: "unrecognized"; detail: string }
+> {
+  const hold = await pauseServerConnection();
+  try {
+    const timer = await readIdentityWithRetry(port, 2, true).catch(() => null);
+    if (timer) {
+      return { kind: "timer", timer };
+    }
+    const bridge = await readPoeBridgeStatusOverWebSerial(port, 1200).catch(() => null);
+    if (bridge) {
+      return { kind: "poe_bridge", bridge };
+    }
+    return {
+      kind: "unrecognized",
+      detail: "No running SlapRF timer or PoE Bridge answered on this USB port (board may be blank or running other firmware).",
+    };
+  } finally {
+    void resumeServerConnection(hold);
+  }
+}
+
+/**
  * Opens the serial port picker for an ESP32-P4 PoE Ethernet Bridge (typically CH343P `0x1A86:0x55D3`
  * or native Espressif USB `0x303A`).
  */

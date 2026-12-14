@@ -84,6 +84,7 @@ export interface RuntimeCapabilities {
   multigpProxy: boolean;
   authRequired?: boolean;
   authenticated?: boolean;
+  mcpEndpoint?: boolean;
   /** Non-null when running in Demo Mode and a local Go server was auto-detected on `127.0.0.1:8090`. */
   localDetectedUrl: string | null;
 }

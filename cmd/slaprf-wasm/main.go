@@ -12,6 +12,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -25,6 +26,7 @@ import (
 	"slaprf/internal/domain"
 	"slaprf/internal/ingest"
 	"slaprf/internal/laprf"
+	"slaprf/internal/mcp"
 	"slaprf/internal/tracker"
 )
 
@@ -34,6 +36,7 @@ type wasmStreamSubscriber struct {
 	mu          sync.RWMutex
 	engine      *tracker.Engine
 	appLog      *applog.Logger
+	mcpEvents   *mcp.EventBroker
 	callback    js.Value
 	telemetryCb js.Value
 
@@ -119,6 +122,9 @@ func (w *wasmStreamSubscriber) send(eventType string, payload any) {
 }
 
 func (w *wasmStreamSubscriber) OnTelemetryFrame(frame domain.TimerTelemetryFrame) {
+	if w.mcpEvents != nil {
+		w.mcpEvents.PublishTelemetryFrame(true, frame)
+	}
 	w.mu.RLock()
 	binaryTelemetry := !w.telemetryCb.IsUndefined() && !w.telemetryCb.IsNull()
 	w.mu.RUnlock()
@@ -143,28 +149,45 @@ func (w *wasmStreamSubscriber) OnGateCrossing(ev domain.GateCrossingEvent) {
 		w.appLog.Debugf("[SIM][Crossing] %s (slot=%d) crossed gate #%d %q (peak=%.1f dBm, hold=%.0f ms, eventId=%d)",
 			ev.Callsign, ev.SlotIndex, ev.GateID, ev.GateName, ev.PeakRSSIDbm, ev.HoldMs, ev.EventID)
 	}
+	if w.mcpEvents != nil {
+		w.mcpEvents.PublishEngineEvent(true, "crossing", fmt.Sprintf("%s crossed gate #%d %q", ev.Callsign, ev.GateID, ev.GateName), ev)
+	}
 	w.send("crossing", ev)
 }
 
 func (w *wasmStreamSubscriber) OnDetectionFiltered(det domain.FilteredDetection) {
 	w.appLog.Debugf("[SIM][Filter] Rejected detection for %s (slot=%d) at gate #%d: reason=%s peak=%.1f dBm (%s)",
 		det.Callsign, det.SlotIndex, det.GateID, det.Reason, det.PeakRSSIDbm, det.Detail)
+	if w.mcpEvents != nil {
+		w.mcpEvents.PublishEngineEvent(true, "filtered", fmt.Sprintf("filtered %s at gate #%d: %s", det.Callsign, det.GateID, det.Reason), det)
+	}
 	w.send("filtered", det)
 }
 
 func (w *wasmStreamSubscriber) OnLapCompleted(lap domain.LapRecord, summaries []domain.PilotTrackSummary) {
 	w.appLog.Infof("[SIM][Lap] %s (slot=%d) completed lap #%d in %.3fs (lapId=%d, best=%v)",
 		lap.Callsign, lap.SlotIndex, lap.LapNumber, lap.LapTimeSec, lap.LapID, lap.IsBestLap)
-	w.send("lap", map[string]any{
+	payload := map[string]any{
 		"lap":       lap,
 		"summaries": summaries,
-	})
+	}
+	if w.mcpEvents != nil {
+		w.mcpEvents.PublishEngineEvent(true, "lap", fmt.Sprintf("%s lap #%d in %.3fs", lap.Callsign, lap.LapNumber, lap.LapTimeSec), payload)
+	}
+	w.send("lap", payload)
 }
 
 func (w *wasmStreamSubscriber) OnConfigUpdated(pilots []domain.PilotSlot, gates []domain.TrackGate) {
 	var timers []domain.DetectedTimer
 	if w.engine != nil {
 		timers = w.engine.DetectedTimersSnapshot()
+	}
+	if w.mcpEvents != nil {
+		w.mcpEvents.PublishEngineEvent(true, "config", "pilots/gates/timers config updated", map[string]any{
+			"pilotCount": len(pilots),
+			"gateCount":  len(gates),
+			"timerCount": len(timers),
+		})
 	}
 	w.send("config", map[string]any{
 		"pilots": pilots,
@@ -177,6 +200,16 @@ func (w *wasmStreamSubscriber) OnRaceUpdated(state domain.RaceTournamentState, e
 	if announcement != nil && announcement.Kind != "countdown_prompt" {
 		w.appLog.Infof("[SIM][RaceEvent] kind=%s race=%q (id=%s, heat=%q, pilot=%q) %s",
 			announcement.Kind, state.Config.EventName, state.RaceID, announcement.HeatID, announcement.Callsign, announcement.Text)
+		if w.mcpEvents != nil {
+			w.mcpEvents.PublishEngineEvent(true, "race", announcement.Text, map[string]any{
+				"raceId":       state.RaceID,
+				"activeHeatId": state.ActiveHeatID,
+				"lifecycle":    state.Lifecycle,
+				"announcement": announcement,
+			})
+		}
+	} else if w.mcpEvents != nil {
+		w.mcpEvents.NotifyLiveRace()
 	}
 	var serverTsUs uint64
 	if w.engine != nil {
@@ -191,6 +224,13 @@ func (w *wasmStreamSubscriber) OnRaceUpdated(state domain.RaceTournamentState, e
 }
 
 func (w *wasmStreamSubscriber) OnPracticeUpdated(state domain.PracticeManagerState) {
+	if w.mcpEvents != nil {
+		w.mcpEvents.PublishEngineEvent(true, "practice", "practice state updated", map[string]any{
+			"activeSessionId":   state.ActiveSessionID,
+			"selectedSessionId": state.SelectedSessionID,
+			"sessionCount":      len(state.Sessions),
+		})
+	}
 	w.send("practice", state)
 }
 
@@ -329,8 +369,34 @@ func main() {
 				sim.SetRunning(true)
 			}
 		},
+		OnUICommand: func(cmd api.UICommandRequest) int {
+			simStreamSub.send("ui_command", cmd)
+			return 1
+		},
 	})
-	handler := srv.Handler()
+	coreAPIMux := http.NewServeMux()
+	srv.RegisterRoutes(coreAPIMux)
+	wasmMCPSrv := mcp.NewServer(mcp.Config{
+		Version:      "wasm",
+		AppLog:       appLogger,
+		APIMux:       coreAPIMux,
+		IsSimRunning: func() bool { return true },
+		OnMutatingCall: func(method, path string) {
+			if path != "/v1/ui/command" && !strings.HasPrefix(path, "/v1/logs") {
+				simStreamSub.send("state_sync", map[string]string{
+					"method": method,
+					"path":   path,
+				})
+			}
+		},
+	})
+	simStreamSub.mcpEvents = wasmMCPSrv.Events()
+
+	rootMux := http.NewServeMux()
+	srv.RegisterRoutes(rootMux)
+	rootMux.Handle("/mcp", wasmMCPSrv)
+	rootMux.Handle("/mcp/", wasmMCPSrv)
+	handler := http.Handler(rootMux)
 	appLogger.Infof("[WASM] SlapRF Browser Engine ready (in-memory log buffer, maxLines=%d, simRunning=true)", wasmLogRingLines)
 
 	// Advance live heat countdowns and race timers natively inside WASM at 10 Hz so the UI

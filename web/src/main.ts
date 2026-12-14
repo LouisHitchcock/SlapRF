@@ -36,6 +36,12 @@ import { installOffline } from "./services/offline";
 import { sharedFPVGateLink } from "./services/fpvgate_hardware_link";
 import { sharedRHLink } from "./services/rh_hardware_link";
 import { installSlaprfCurlBridge } from "./services/test_curl";
+import {
+  applyRemoteUICommand,
+  executeRemoteUIRPC,
+  UICommandPayload,
+} from "./services/ui_remote_control";
+import { WebMCPBridge } from "./services/webmcp_bridge";
 import { AppStore } from "./state/store";
 
 const MIN_BOOT_LOADER_MS = 2200;
@@ -455,6 +461,30 @@ async function bootstrap(): Promise<void> {
   const router = new Router();
   // Lives for the whole app so lap calls happen whichever view is open.
   const announcer = new Announcer(store);
+  api.onUICommand = (payload) => {
+    applyRemoteUICommand(payload as UICommandPayload, { store, announcer });
+  };
+  api.onUIRpcRequest = async (req) => {
+    return await executeRemoteUIRPC(req);
+  };
+  api.onStateSync = (syncPath) => {
+    if (!syncPath || syncPath.startsWith("/v1/laprf-emulator") || syncPath.startsWith("/v1/hardware/mode") || syncPath === "/v1/sim") {
+      void sharedLapRFEmulatorRelay.refreshNow();
+    }
+    if (!syncPath || syncPath.startsWith("/v1/gatecam")) {
+      void sharedGateCamService.refreshNow();
+    }
+    if (!syncPath || syncPath.startsWith("/v1/laprf") || syncPath.startsWith("/v1/hardware/mode") || syncPath === "/v1/sim") {
+      void sharedLapRFLink.refreshStatus();
+    }
+    if (!syncPath || syncPath.startsWith("/v1/rotorhazard") || syncPath.startsWith("/v1/hardware/mode") || syncPath === "/v1/sim") {
+      void sharedRHLink.refreshStatus();
+    }
+    if (!syncPath || syncPath.startsWith("/v1/fpvgate") || syncPath.startsWith("/v1/hardware/mode") || syncPath === "/v1/sim") {
+      void sharedFPVGateLink.refreshStatus();
+    }
+  };
+  const webMcpBridge = new WebMCPBridge(api);
   displacedCleanup = () => {
     try {
       if ("speechSynthesis" in window) speechSynthesis.cancel();
@@ -467,6 +497,7 @@ async function bootstrap(): Promise<void> {
   const connLostOverlay = bindConnectionLostOverlay(api);
 
   await api.initialize();
+  webMcpBridge.start();
   await Promise.allSettled([
     sharedLapRFLink.refreshStatus(),
     sharedRHLink.refreshStatus(),

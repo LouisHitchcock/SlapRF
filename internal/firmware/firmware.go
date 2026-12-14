@@ -94,6 +94,22 @@ func ParseTimerBoard(s string) TimerBoard {
 	}
 }
 
+// BoardDisplayName returns the human-readable hardware board name for a TimerBoard.
+func BoardDisplayName(board TimerBoard) string {
+	switch ParseTimerBoard(string(board)) {
+	case BoardWaveshareC5Zero:
+		return "Waveshare ESP32-C5-Zero"
+	case BoardWaveshareC5Wifi6Kit:
+		return "Waveshare ESP32-C5-WIFI6-KIT"
+	case BoardWaveshareC5MiniKit:
+		return "Waveshare ESP32-C5-MINI-KIT"
+	case BoardWaveshareC5Pico:
+		return "Waveshare ESP32-C5-Pico"
+	default:
+		return "Seeed Studio XIAO ESP32-C5"
+	}
+}
+
 // HubLink is how a Hub timer talks to the host: over the USB cable (default image) or over
 // Bluetooth LE (dedicated BLE image). Spokes always use the USB image.
 type HubLink string

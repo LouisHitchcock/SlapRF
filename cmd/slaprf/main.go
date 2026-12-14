@@ -35,6 +35,10 @@ var embeddedSite embed.FS
 var version = "dev"
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "mcp" {
+		os.Exit(runMCPSubcommand(os.Args[2:]))
+	}
+
 	const defaultAddr = "127.0.0.1:8090"
 
 	var pureBrowser bool
@@ -184,6 +188,7 @@ func main() {
 			fmt.Printf("  Log file:    %s (level: %s; -log-level debug for detailed diagnostics)\n", pSrv.LogPath(), pSrv.AppLog().Level().String())
 		}
 		fmt.Printf("  Hardware:    Native Go USB (SlapRF timers), LapRF 8-Way, RotorHazard, LapRF Emulator :5403, MultiGP\n")
+		fmt.Printf("  AI / MCP:    %s/mcp (Streamable HTTP) or `slaprf mcp` (stdio)\n", strings.TrimRight(appURL, "/"))
 		if *noAuth {
 			fmt.Printf("  Auth:        Disabled via -no-auth\n")
 		}

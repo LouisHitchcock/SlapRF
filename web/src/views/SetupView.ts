@@ -18,6 +18,7 @@ import {
 import { DiagnosticsSettings } from "../widgets/DiagnosticsSettings";
 import { GateCamSettingsCard } from "../widgets/GateCamSettingsCard";
 import { LapRFEmulatorCard } from "../widgets/LapRFEmulatorCard";
+import { McpSettingsCard } from "../widgets/McpSettingsCard";
 
 /** Settings page: label/description on the left, controls on the right. */
 export class SetupView extends Component {
@@ -35,6 +36,14 @@ export class SetupView extends Component {
             <p>Choose between standalone Demo mode and a SlapRF Server backend, or toggle track simulation.</p>
           </div>
           <div class="settings-cards" data-slot="source"></div>
+        </section>
+
+        <section class="settings-section" data-section-anchor="ai-mcp" data-slot="ai-mcp-section">
+          <div class="settings-intro">
+            <h2>AI &amp; MCP control</h2>
+            <p>Control pilots, channels, practice sessions, race heats, hardware links, and USB firmware flashing with natural language via Gemini in Chrome, Claude, Gemini CLI, or ChatGPT.</p>
+          </div>
+          <div class="settings-cards" data-slot="ai-mcp"></div>
         </section>
 
         <section class="settings-section" data-section-anchor="multigp" data-slot="multigp-section">
@@ -95,6 +104,7 @@ export class SetupView extends Component {
       </div>`;
 
     this.adopt(new DataSourceCard(this.slot("source"), store, api));
+    this.adopt(new McpSettingsCard(this.slot("ai-mcp")));
     this.adopt(new MultiGPSettingsCard(this.slot("multigp"), store, api));
     this.adopt(new AnnouncerSettings(this.slot("announcer"), announcer));
     this.adopt(new GateCamSettingsCard(this.slot("gatecam")));

@@ -3054,6 +3054,108 @@ html[data-theme="light"] .bar-time {
   gap: 10px;
   max-width: 420px;
 }
+
+/* AI & MCP Settings Card */
+.mcp-settings-card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.mcp-status-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.mcp-status-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+.mcp-status-row + .mcp-status-row {
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+.mcp-status-meta {
+  min-width: 0;
+  flex: 1;
+}
+.mcp-status-meta .note {
+  margin-top: 3px;
+  line-height: 1.5;
+}
+.mcp-status-right {
+  flex-shrink: 0;
+  padding-top: 1px;
+}
+.mcp-setup-divider {
+  height: 1px;
+  background: var(--border);
+}
+.mcp-tabs-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.mcp-tabs-bar .segmented {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+.mcp-tab-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.mcp-steps {
+  margin-top: 4px;
+}
+.mcp-step-actions {
+  margin-top: 8px;
+}
+.mcp-snippet {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.mcp-snippet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 10px 7px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-3);
+}
+.mcp-snippet-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+.mcp-snippet-pre {
+  margin: 0;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text);
+  overflow-x: auto;
+  white-space: pre;
+}
+.mcp-auth-note {
+  padding: 8px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  line-height: 1.5;
+}
+@media (max-width: 600px) {
+  .mcp-status-row {
+    flex-direction: column;
+    gap: 8px;
+  }
+}
 .poe-netcfg-field {
   display: flex;
   flex-direction: column;

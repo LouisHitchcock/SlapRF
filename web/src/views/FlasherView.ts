@@ -18,11 +18,14 @@ import {
   eraseXiaoC5WithEsptool,
   flasherUsesWebSerial,
   hasBrowserWebSerial,
+  readDeviceOnSerialPort,
   readIdentityOverWebSerial,
   readXiaoC5WithWebSerial,
+  resolveFlasherSerialPort,
 } from "../services/esptool_flasher";
 import { isSimulatedUsbMode, pickUsbPort } from "../services/sim_serial_port";
 import { sharedTimerConsole, usbPool } from "../services/timer_console";
+import { registerActiveFlasherView } from "../services/ui_remote_control";
 import { AppStore } from "../state/store";
 import { TimerFlasher } from "../widgets/TimerFlasher";
 
@@ -112,6 +115,38 @@ class TimerReaderPanel extends Component {
     this.readout = info;
     this.errorMsg = null;
     this.render();
+  }
+
+  public async runRemoteRead(rawPortName?: string): Promise<Record<string, unknown>> {
+    if (this.busy) {
+      throw new Error("Flasher Reader is currently busy.");
+    }
+    this.busy = true;
+    this.errorMsg = null;
+    this.progressText = "Reading USB board configuration…";
+    this.render();
+
+    try {
+      const { port, portName } = await resolveFlasherSerialPort(rawPortName, true);
+      const res = await readDeviceOnSerialPort(port);
+      if (res.kind === "timer") {
+        this.readout = res.timer;
+        this.onRead?.(res.timer);
+      }
+      return {
+        ok: true,
+        portName,
+        ...res,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.errorMsg = msg;
+      throw err instanceof Error ? err : new Error(msg);
+    } finally {
+      this.busy = false;
+      this.progressText = null;
+      this.render();
+    }
   }
 
   private async readFromUsb(): Promise<void> {
@@ -501,6 +536,47 @@ class TimerEraserPanel extends Component {
     }
   }
 
+  public async runRemoteErase(rawPortName?: string): Promise<Record<string, unknown>> {
+    if (this.busy) {
+      throw new Error("Flasher Eraser is currently busy.");
+    }
+    this.busy = true;
+    this.errorMsg = null;
+    this.lastSuccessMsg = null;
+    this.progress = {
+      stage: "connecting",
+      percent: 2,
+      detail: "Preparing USB port to erase…",
+    };
+    this.render();
+
+    const onProgress = (p: FlashProgress) => {
+      this.progress = p;
+      if (!this.updateProgressInPlace()) {
+        this.render();
+      }
+    };
+
+    try {
+      const { port, portName } = await resolveFlasherSerialPort(rawPortName, false);
+      await eraseXiaoC5WithEsptool(port, onProgress);
+      this.lastSuccessMsg = "Timer wiped: bootloader, partition table, NVS, and firmware erased to factory blank.";
+      return {
+        ok: true,
+        portName,
+        message: this.lastSuccessMsg,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.errorMsg = msg;
+      throw err instanceof Error ? err : new Error(msg);
+    } finally {
+      this.busy = false;
+      this.progress = null;
+      this.render();
+    }
+  }
+
   private updateProgressInPlace(): boolean {
     if (!this.progress) return false;
     const headEl = this.el.querySelector<HTMLElement>("[data-eraser-head]");
@@ -614,6 +690,10 @@ class TimerEraserPanel extends Component {
  * belong to the SlapRF Server on the Network and Debug pages.
  */
 export class FlasherView extends Component {
+  private readonly flasher: TimerFlasher;
+  private readonly readerPanel: TimerReaderPanel;
+  private readonly eraserPanel: TimerEraserPanel;
+
   constructor(el: HTMLElement, store: AppStore, api: ApiClient) {
     super(el);
 
@@ -644,16 +724,44 @@ export class FlasherView extends Component {
         </section>
       </div>`;
 
-    let readerPanel: TimerReaderPanel | null = null;
-    const flasher = new TimerFlasher(this.slot("flasher"), store, api, (written) => {
-      readerPanel?.setReadout(written);
+    let readerRef: TimerReaderPanel | null = null;
+    this.flasher = new TimerFlasher(this.slot("flasher"), store, api, (written) => {
+      readerRef?.setReadout(written);
     });
-    readerPanel = new TimerReaderPanel(this.slot("reader"), api, (readout) => {
-      flasher.applyReadout(readout);
+    this.readerPanel = new TimerReaderPanel(this.slot("reader"), api, (readout) => {
+      this.flasher.applyReadout(readout);
     });
-    const eraserPanel = new TimerEraserPanel(this.slot("eraser"));
-    this.adopt(flasher);
-    this.adopt(readerPanel);
-    this.adopt(eraserPanel);
+    readerRef = this.readerPanel;
+    this.eraserPanel = new TimerEraserPanel(this.slot("eraser"));
+    this.adopt(this.flasher);
+    this.adopt(this.readerPanel);
+    this.adopt(this.eraserPanel);
+
+    this.onDispose(registerActiveFlasherView(this));
+  }
+
+  public focusSection(anchor: "reader" | "writer" | "eraser"): void {
+    const sec = this.el.querySelector<HTMLElement>(`[data-section-anchor='${anchor}']`);
+    sec?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  public async runRemoteRead(params: { portName?: string }): Promise<unknown> {
+    this.focusSection("reader");
+    return await this.readerPanel.runRemoteRead(params.portName);
+  }
+
+  public async runRemoteDetect(params: { portName?: string }): Promise<unknown> {
+    this.focusSection("writer");
+    return await this.flasher.runRemoteDetect(params.portName);
+  }
+
+  public async runRemoteFlash(params: Record<string, unknown>): Promise<unknown> {
+    this.focusSection("writer");
+    return await this.flasher.runRemoteFlash(params as Parameters<TimerFlasher["runRemoteFlash"]>[0]);
+  }
+
+  public async runRemoteErase(params: { portName?: string }): Promise<unknown> {
+    this.focusSection("eraser");
+    return await this.eraserPanel.runRemoteErase(params.portName);
   }
 }

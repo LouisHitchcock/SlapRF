@@ -84,12 +84,13 @@ type ServerHooks struct {
 	OnStorageReset    func()
 	OnStorageImport   func()
 	OnLogLevelChanged func(level string)
+	OnUICommand       func(cmd UICommandRequest) int
 }
 
 // StreamEnvelope wraps a typed real-time message sent to the TypeScript SPA
 // (delivered in-process by the WASM bridge's `onStream` callback or over `/v1/ws/stream`).
 type StreamEnvelope struct {
-	Type    string      `json:"type"` // "telemetry" | "crossing" | "filtered" | "lap" | "config" | "race" | "practice"
+	Type    string      `json:"type"` // "telemetry" | "crossing" | "filtered" | "lap" | "config" | "race" | "practice" | "ml_status" | "ui_command"
 	Payload interface{} `json:"payload"`
 }
 
@@ -389,6 +390,9 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/logs/config", s.handleGetLogsConfig)
 	mux.HandleFunc("PUT /v1/logs/config", s.handlePutLogsConfig)
 	mux.HandleFunc("POST /v1/logs:clear", s.handleLogsClear)
+
+	// Remote UI Navigation, Announcer & Theme Broadcast (`/v1/ui/command` -> `/v1/ws/stream` `"ui_command"`)
+	mux.HandleFunc("POST /v1/ui/command", s.handlePostUICommand)
 }
 
 // Handler builds the HTTP multiplexer for the application's `/v1/*` routes.

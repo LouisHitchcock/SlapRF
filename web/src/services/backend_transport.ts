@@ -49,6 +49,18 @@ export class BackendHttpTransport implements ApiTransport {
     return Boolean(this.ws && this.ws.readyState === WebSocket.OPEN);
   }
 
+  public sendStreamMessage(msg: unknown): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+    try {
+      this.ws.send(JSON.stringify(msg));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private verifyServerReachable(): void {
     if (this.paused || this.checkingReachability) return;
     this.checkingReachability = true;

@@ -7712,6 +7712,251 @@ paths:
               example:
                 error: "invalid simulator pilot speed or noise level"
 
+  /v1/ui/command:
+    post:
+      tags: [System]
+      summary: Broadcast a remote UI navigation, announcer, PA speech, or theme command to open browser tabs
+      operationId: postUICommand
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action:
+                  type: string
+                  enum: [navigate, configure_announcer, speak, set_theme]
+                view:
+                  type: string
+                sessionId:
+                  type: string
+                tab:
+                  type: string
+                stage:
+                  type: integer
+                slotIndex:
+                  type: integer
+                section:
+                  type: string
+                videoId:
+                  type: string
+                onlyIfNotIn:
+                  type: array
+                  items:
+                    type: string
+                announcer:
+                  type: object
+                  additionalProperties: true
+                text:
+                  type: string
+                theme:
+                  type: string
+                  enum: [dark, light, auto]
+      responses:
+        "200":
+          description: UI command accepted and broadcast over `/v1/ws/stream`
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+
+  /v1/firmware/images:
+    get:
+      tags: [Firmware Flasher]
+      summary: List supported ESP32-C5 timer boards, PoE Ethernet bridges, and staged `.bin` firmware images
+      operationId: listFirmwareImages
+      responses:
+        "200":
+          description: Firmware image catalog
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+
+  /v1/firmware:detect:
+    post:
+      tags: [Firmware Flasher]
+      summary: Auto-detect the connected ESP32-C5 board variant in the open SlapRF `#/flasher` UI tab
+      operationId: detectFirmwareBoard
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                portName:
+                  type: string
+      responses:
+        "200":
+          description: Detected hardware board metadata
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "409":
+          description: No SlapRF browser tab is currently open on `/v1/ws/stream`
+
+  /v1/firmware:read:
+    post:
+      tags: [Firmware Flasher]
+      summary: Read live `SLAPRF02` configuration and `STATUS?` identity via the open SlapRF `#/flasher` UI tab
+      operationId: readFirmwareIdentity
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                portName:
+                  type: string
+      responses:
+        "200":
+          description: Live board identity readout
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "409":
+          description: No SlapRF browser tab is currently open on `/v1/ws/stream`
+
+  /v1/firmware:flash:
+    post:
+      tags: [Firmware Flasher]
+      summary: Patch `SLAPRF02` config and flash firmware live in the open SlapRF `#/flasher` UI tab (`esptool-js`)
+      operationId: flashFirmwareOverUI
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [confirm]
+              properties:
+                confirm:
+                  type: boolean
+                portName:
+                  type: string
+                target:
+                  type: string
+                  enum: [auto, timer, p4_poe_bridge, s3_eth_poe_bridge]
+                board:
+                  type: string
+                  enum: [auto, xiao_c5, waveshare_c5_zero, waveshare_c5_wifi6_kit, waveshare_c5_mini_kit, waveshare_c5_pico]
+                role:
+                  type: string
+                  enum: [hub, spoke]
+                hubLink:
+                  type: string
+                  enum: [usb, ble]
+                timerLabel:
+                  type: string
+                keepFingerprint:
+                  type: boolean
+                fingerprint:
+                  type: string
+                antennaMode:
+                  type: string
+                  enum: [onboard, ceramic, external]
+                hubGroup:
+                  type: integer
+                frequenciesMHz:
+                  type: array
+                  items:
+                    type: integer
+      responses:
+        "200":
+          description: Firmware flashed and verified in the open Flasher UI tab
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "409":
+          description: No SlapRF browser tab is currently open on `/v1/ws/stream`
+
+  /v1/firmware:erase:
+    post:
+      tags: [Firmware Flasher]
+      summary: Erase the entire SPI flash of a USB-connected ESP32 board in the open SlapRF `#/flasher` UI tab
+      operationId: eraseFirmwareOverUI
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [confirm]
+              properties:
+                confirm:
+                  type: boolean
+                portName:
+                  type: string
+      responses:
+        "200":
+          description: Board SPI flash erased in the open Flasher UI tab
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "409":
+          description: No SlapRF browser tab is currently open on `/v1/ws/stream`
+
+  /mcp:
+    post:
+      tags: [AI & MCP]
+      summary: Execute a Model Context Protocol (MCP 2025-06-18) JSON-RPC 2.0 request over Streamable HTTP
+      operationId: postMcpStreamableHttp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        "200":
+          description: JSON-RPC 2.0 response payload (with `Mcp-Session-Id` response header)
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "202":
+          description: JSON-RPC 2.0 notification accepted
+    get:
+      tags: [AI & MCP]
+      summary: Open an MCP Server-Sent Events (SSE) stream for live resource and diagnostic log notifications
+      operationId: getMcpSseStream
+      responses:
+        "200":
+          description: Server-Sent Events stream (`text/event-stream`)
+    delete:
+      tags: [AI & MCP]
+      summary: Close an active MCP Streamable HTTP session identified by `Mcp-Session-Id`
+      operationId: deleteMcpSession
+      responses:
+        "204":
+          description: MCP session closed
+
 components:
   securitySchemes:
     basicAuth:

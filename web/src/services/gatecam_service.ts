@@ -52,6 +52,11 @@ export class GateCamService {
     void this.syncFromServer();
   }
 
+  public async refreshNow(): Promise<void> {
+    this.syncedOnce = false;
+    await this.syncFromServer();
+  }
+
   public async setEnabled(next: boolean): Promise<void> {
     this.enabled = next;
     try {

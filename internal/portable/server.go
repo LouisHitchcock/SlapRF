@@ -30,6 +30,7 @@ import (
 	"slaprf/internal/gatecam"
 	"slaprf/internal/ingest"
 	"slaprf/internal/laprf"
+	"slaprf/internal/mcp"
 	"slaprf/internal/ml"
 	"slaprf/internal/rotorhazard"
 	"slaprf/internal/serialport"
@@ -70,6 +71,7 @@ type CapabilitiesResponse struct {
 	MultigpProxy        bool     `json:"multigpProxy"`
 	AuthRequired        bool     `json:"authRequired"`
 	Authenticated       bool     `json:"authenticated"`
+	McpEndpoint         bool     `json:"mcpEndpoint"`
 }
 
 // DiscoveredLapRFDevice describes a LAN host listening on the LapRF TCP port.
@@ -135,6 +137,7 @@ type Server struct {
 	apiSrv     *api.Server
 	gatecamSrv *gatecam.Server
 	stream     *streamHub
+	mcpSrv     *mcp.Server
 
 	usbTransport     *slaprfusb.Transport
 	usbMgr           *slaprf.Manager
@@ -524,6 +527,9 @@ func NewServer(cfg Config) *Server {
 				s.persistWorker.MarkDirty()
 			}
 			reconcileRealHardwareLinks(sim.IsRunning(), false)
+			if s.stream != nil {
+				s.stream.broadcastStateSync("MUTATION", "/v1/state")
+			}
 		},
 		OnModeChanged: func(simRunning bool) {
 			if s.persistWorker != nil {
@@ -533,6 +539,9 @@ func NewServer(cfg Config) *Server {
 				s.ingestRawHubStream(simHubRx, simEngine, sim.BuildHubHelloStream())
 			}
 			reconcileRealHardwareLinks(simRunning, true)
+			if s.stream != nil {
+				s.stream.broadcastStateSync("PATCH", "/v1/sim")
+			}
 		},
 		OnTimingStarted: func() {
 			if !sim.IsRunning() && domain.IsSlapRFMode(realEngine.TimingHardwareMode()) {
@@ -567,6 +576,9 @@ func NewServer(cfg Config) *Server {
 			if !sim.IsRunning() && domain.IsSlapRFMode(realEngine.TimingHardwareMode()) {
 				s.activeSlapRFManager().RebindConnectedTimers()
 			}
+			if s.stream != nil {
+				s.stream.broadcastStateSync("POST", "/v1/storage:reset")
+			}
 		},
 		OnStorageImport: func() {
 			if s.persistWorker != nil {
@@ -578,13 +590,51 @@ func NewServer(cfg Config) *Server {
 			if !sim.IsRunning() && domain.IsSlapRFMode(realEngine.TimingHardwareMode()) {
 				s.activeSlapRFManager().RebindConnectedTimers()
 			}
+			if s.stream != nil {
+				s.stream.broadcastStateSync("PUT", "/v1/storage")
+			}
 		},
 		OnLogLevelChanged: func(level string) {
 			if s.store != nil {
 				_ = s.store.PutJSON(storage.KeyLogLevel, level)
 			}
 		},
+		OnUICommand: func(cmd api.UICommandRequest) int {
+			if s.stream == nil {
+				return 0
+			}
+			return s.stream.broadcastEnvelope("ui_command", cmd)
+		},
 	})
+
+	// Build internal `/v1/*` mux and attach native MCP server (`POST`/`GET`/`DELETE /mcp` + `stdio`)
+	coreAPIMux := http.NewServeMux()
+	s.RegisterAPIRoutes(coreAPIMux)
+	s.mcpSrv = mcp.NewServer(mcp.Config{
+		Version:      cfg.Version,
+		AppLog:       appLogger,
+		APIMux:       coreAPIMux,
+		IsSimRunning: sim.IsRunning,
+		OnMutatingCall: func(method, path string) {
+			if s.stream != nil {
+				s.stream.broadcastStateSync(method, path)
+			}
+		},
+	})
+	s.stream.mcpEvents = s.mcpSrv.Events()
+	for _, pair := range []struct {
+		tr  string
+		mgr *slaprf.Manager
+	}{
+		{"usb", s.usbMgr},
+		{"bluetooth", s.bleMgr},
+		{"network", s.netMgr},
+	} {
+		trName := pair.tr
+		pair.mgr.Subscribe(func(ev slaprf.Event) {
+			s.mcpSrv.Events().PublishHardwareEvent(trName, ev.Type, fmt.Sprintf("%s %s (slot %d)", trName, ev.Type, ev.SlotIndex), ev)
+		})
+	}
 
 	// Restore persisted hardware links & LapRF emulator listener
 	reconcileSlapRFLinks(initialSimMode, realEngine.TimingHardwareMode(), true)
@@ -695,6 +745,11 @@ func (s *Server) AppLog() *applog.Logger {
 	return s.appLog
 }
 
+// MCPServer returns the server's Model Context Protocol (MCP) instance for `stdio` or HTTP serving.
+func (s *Server) MCPServer() *mcp.Server {
+	return s.mcpSrv
+}
+
 func (s *Server) activeSlapRFManager() *slaprf.Manager {
 	if s.realEngine != nil {
 		switch s.realEngine.TimingHardwareMode() {
@@ -742,6 +797,9 @@ func (s *Server) Close() {
 	}
 	if s.stream != nil {
 		s.stream.close()
+	}
+	if s.mcpSrv != nil {
+		s.mcpSrv.Close()
 	}
 	if s.gatecamSrv != nil {
 		s.gatecamSrv.Close()
@@ -795,6 +853,13 @@ func (s *Server) RegisterAPIRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /v1/sim/slaprf/hub-usb", s.handleSimHubUSB)
 	mux.HandleFunc("GET /v1/ws/slaprf/usb", s.handleUSBWS)
 	mux.HandleFunc("GET /v1/ws/slaprf/usb-raw", s.handleUSBRawWS)
+
+	// Pure-Go ESP32-C5 / ESP32-P4 / ESP32-S3 ROM bootloader firmware catalog, detection, readout, flash & erase
+	mux.HandleFunc("GET /v1/firmware/images", s.handleFirmwareImages)
+	mux.HandleFunc("POST /v1/firmware:detect", s.handleFirmwareDetect)
+	mux.HandleFunc("POST /v1/firmware:read", s.handleFirmwareRead)
+	mux.HandleFunc("POST /v1/firmware:flash", s.handleFirmwareFlash)
+	mux.HandleFunc("POST /v1/firmware:erase", s.handleFirmwareErase)
 
 	// SlapRF Bluetooth LE Hub
 	mux.HandleFunc("GET /v1/slaprf/bluetooth/ports", s.handleBluetoothPorts)
@@ -867,10 +932,14 @@ func (s *Server) RegisterAPIRoutes(mux *http.ServeMux) {
 	}
 }
 
-// Handler returns a complete http.Handler with CORS/Private-Network-Access support, `/v1/*`, and embedded SPA.
+// Handler returns a complete http.Handler with CORS/Private-Network-Access support, `/v1/*`, `/mcp`, and embedded SPA.
 func (s *Server) Handler() http.Handler {
 	apiMux := http.NewServeMux()
 	s.RegisterAPIRoutes(apiMux)
+	if s.mcpSrv != nil {
+		apiMux.Handle("/mcp", s.mcpSrv)
+		apiMux.Handle("/mcp/", s.mcpSrv)
+	}
 
 	if s.cfg.StaticFS == nil {
 		return s.withCORSAndPNA(apiMux)
@@ -911,7 +980,7 @@ func (s *Server) Handler() http.Handler {
 	})
 
 	combined := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if isVersionedAPIPath(r.URL.Path) {
+		if isVersionedAPIPath(r.URL.Path) || isMCPPath(r.URL.Path) {
 			apiMux.ServeHTTP(w, r)
 			return
 		}
@@ -988,6 +1057,7 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 		MultigpProxy:        true,
 		AuthRequired:        s.isAuthEnabled(),
 		Authenticated:       s.isRequestAuthenticated(r),
+		McpEndpoint:         s.mcpSrv != nil,
 	}
 	writeJSONNoStore(w, http.StatusOK, resp)
 }

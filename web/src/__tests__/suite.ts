@@ -18,6 +18,7 @@ import "./slaprf_ble.test";
 import "./capabilities_and_backend_transport.test";
 import "./theme_and_ui_controls.test";
 import "./gatecam_benchmark_viewer.test";
+import "./webmcp_and_settings.test";
 
 let reported = false;
 

@@ -1,0 +1,815 @@
+package mcp_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"slaprf/internal/mcp"
+	"slaprf/internal/portable"
+
+	"github.com/coder/websocket"
+)
+
+type rpcReq struct {
+	JSONRPC string `json:"jsonrpc"`
+	ID      int    `json:"id,omitempty"`
+	Method  string `json:"method"`
+	Params  any    `json:"params,omitempty"`
+}
+
+type rpcResp struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      int             `json:"id"`
+	Result  json.RawMessage `json:"result"`
+	Error   *struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+func newTestPortableServer(t *testing.T) (*portable.Server, *httptest.Server) {
+	t.Helper()
+	dir := t.TempDir()
+	pSrv := portable.NewServer(portable.Config{
+		Version:  "0.0.16-test",
+		DBPath:   filepath.Join(dir, "slaprf.db"),
+		LogPath:  filepath.Join(dir, "slaprf.log"),
+		LogLevel: "debug",
+	})
+	ts := httptest.NewServer(pSrv.Handler())
+	t.Cleanup(func() {
+		pSrv.Close()
+		ts.CloseClientConnections()
+		ts.Close()
+	})
+	return pSrv, ts
+}
+
+func postMCP(t *testing.T, baseURL string, sessionID string, auth string, id int, method string, params any) (rpcResp, string, int) {
+	t.Helper()
+	raw, err := json.Marshal(rpcReq{
+		JSONRPC: "2.0",
+		ID:      id,
+		Method:  method,
+		Params:  params,
+	})
+	if err != nil {
+		t.Fatalf("marshal rpcReq: %v", err)
+	}
+	req, err := http.NewRequest(http.MethodPost, baseURL+"/mcp", bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if sessionID != "" {
+		req.Header.Set(mcp.SessionHeader, sessionID)
+	}
+	if auth != "" {
+		req.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(auth)))
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST /mcp (%s): %v", method, err)
+	}
+	defer resp.Body.Close()
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	gotSID := resp.Header.Get(mcp.SessionHeader)
+	var out rpcResp
+	if resp.StatusCode == http.StatusOK && len(bytes.TrimSpace(bodyBytes)) > 0 {
+		if err := json.Unmarshal(bodyBytes, &out); err != nil {
+			t.Fatalf("unmarshal rpcResp (%s, status=%d, body=%s): %v", method, resp.StatusCode, string(bodyBytes), err)
+		}
+	}
+	return out, gotSID, resp.StatusCode
+}
+
+func callTool(t *testing.T, baseURL string, sessionID string, id int, name string, args map[string]any) (map[string]any, bool, string) {
+	t.Helper()
+	resp, _, code := postMCP(t, baseURL, sessionID, "", id, "tools/call", map[string]any{
+		"name":      name,
+		"arguments": args,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("tools/call %s HTTP status=%d", name, code)
+	}
+	if resp.Error != nil {
+		t.Fatalf("tools/call %s RPC error: %+v", name, resp.Error)
+	}
+	var res mcp.CallToolResult
+	if err := json.Unmarshal(resp.Result, &res); err != nil {
+		t.Fatalf("unmarshal CallToolResult (%s): %v", name, err)
+	}
+	txt := ""
+	if len(res.Content) > 0 {
+		txt = res.Content[0].Text
+	}
+	var parsed map[string]any
+	if !res.IsError && txt != "" {
+		_ = json.Unmarshal([]byte(txt), &parsed)
+	}
+	return parsed, res.IsError, txt
+}
+
+func TestOpenAPIIndexMatchesSpec(t *testing.T) {
+	_, ts := newTestPortableServer(t)
+	_, sid, code := postMCP(t, ts.URL, "", "", 1, "initialize", map[string]any{
+		"protocolVersion": mcp.LatestProtocolVersion,
+		"clientInfo":      map[string]any{"name": "test", "version": "1.0"},
+	})
+	if code != http.StatusOK || sid == "" {
+		t.Fatalf("initialize failed: status=%d sid=%q", code, sid)
+	}
+
+	rawSpec, err := os.ReadFile(filepath.Join("..", "..", "docs-site", "static", "specs", "openapi.yaml"))
+	if err != nil {
+		t.Fatalf("read openapi.yaml: %v", err)
+	}
+	// Count HTTP methods under paths: in openapi.yaml
+	lines := strings.Split(string(rawSpec), "\n")
+	inPaths := false
+	specOps := 0
+	for _, line := range lines {
+		clean := strings.TrimRight(line, "\r")
+		if clean == "paths:" {
+			inPaths = true
+			continue
+		}
+		if inPaths && len(clean) > 0 && clean[0] != ' ' && clean[0] != '#' {
+			break
+		}
+		if !inPaths {
+			continue
+		}
+		if strings.HasPrefix(clean, "    ") && !strings.HasPrefix(clean, "      ") && strings.HasSuffix(strings.TrimSpace(clean), ":") {
+			switch strings.TrimSuffix(strings.TrimSpace(clean), ":") {
+			case "get", "post", "put", "patch", "delete":
+				specOps++
+			}
+		}
+	}
+
+	searchRes, isErr, _ := callTool(t, ts.URL, sid, 2, "slaprf_api_search", map[string]any{"limit": 250})
+	if isErr {
+		t.Fatalf("slaprf_api_search failed")
+	}
+	gotTotal := int(searchRes["totalCatalogOperations"].(float64))
+	if gotTotal != specOps {
+		t.Fatalf("embedded OpenAPI index has %d operations, but docs-site/static/specs/openapi.yaml has %d; re-run `go run ./internal/mcp/gen_openapi_index.go`", gotTotal, specOps)
+	}
+}
+
+func TestMCPInitializeCatalogAndDomainWorkflows(t *testing.T) {
+	_, ts := newTestPortableServer(t)
+
+	initResp, sid, code := postMCP(t, ts.URL, "", "", 1, "initialize", map[string]any{
+		"protocolVersion": mcp.LatestProtocolVersion,
+		"clientInfo":      map[string]any{"name": "agy-test", "version": "2.0"},
+	})
+	if code != http.StatusOK || initResp.Error != nil || sid == "" {
+		t.Fatalf("initialize failed: code=%d sid=%q err=%v", code, sid, initResp.Error)
+	}
+
+	toolsResp, _, _ := postMCP(t, ts.URL, sid, "", 2, "tools/list", map[string]any{})
+	var tl struct {
+		Tools []mcp.Tool `json:"tools"`
+	}
+	if err := json.Unmarshal(toolsResp.Result, &tl); err != nil {
+		t.Fatalf("unmarshal tools/list: %v", err)
+	}
+	if len(tl.Tools) < 30 {
+		t.Fatalf("expected >= 30 tools, got %d", len(tl.Tools))
+	}
+	for _, tool := range tl.Tools {
+		if tool.Name == "" || tool.Description == "" || tool.InputSchema["type"] != "object" {
+			t.Fatalf("invalid tool metadata: %+v", tool)
+		}
+	}
+
+	resListResp, _, _ := postMCP(t, ts.URL, sid, "", 3, "resources/list", map[string]any{})
+	var rl struct {
+		Resources []mcp.Resource `json:"resources"`
+	}
+	if err := json.Unmarshal(resListResp.Result, &rl); err != nil || len(rl.Resources) != 8 {
+		t.Fatalf("expected 8 MCP resources, got %d (err=%v)", len(rl.Resources), err)
+	}
+
+	promptResp, _, _ := postMCP(t, ts.URL, sid, "", 4, "prompts/get", map[string]any{
+		"name":      "race-director",
+		"arguments": map[string]string{"eventName": "Friday Night Whoops"},
+	})
+	if promptResp.Error != nil || !strings.Contains(string(promptResp.Result), "Friday Night Whoops") {
+		t.Fatalf("unexpected prompts/get response: %s", string(promptResp.Result))
+	}
+
+	// 1. Overview
+	ov, isErr, _ := callTool(t, ts.URL, sid, 5, "system_get_overview", nil)
+	if isErr || ov["version"] != "0.0.16-test" {
+		t.Fatalf("system_get_overview unexpected: %+v", ov)
+	}
+
+	// 2. Create & channel-assign pilot using F4 shorthand (5800 MHz)
+	upRes, isErr, txt := callTool(t, ts.URL, sid, 6, "pilots_upsert", map[string]any{
+		"callsign":    "NOVA",
+		"channelCode": "F4",
+	})
+	if isErr {
+		t.Fatalf("pilots_upsert failed: %s", txt)
+	}
+	foundNova := false
+	for _, item := range upRes["pilots"].([]any) {
+		pm := item.(map[string]any)
+		if pm["callsign"] == "NOVA" && int(pm["frequencyMhz"].(float64)) == 5800 {
+			foundNova = true
+		}
+	}
+	if !foundNova {
+		t.Fatalf("expected NOVA on F4 (5800 MHz), got: %s", txt)
+	}
+
+	// 3. Create & start a practice session
+	_, isErr, txt = callTool(t, ts.URL, sid, 7, "practice_manage_session", map[string]any{
+		"action": "create",
+		"name":   "MCP Warmup",
+		"tags":   []string{"mcp", "warmup"},
+	})
+	if isErr {
+		t.Fatalf("practice create failed: %s", txt)
+	}
+	ctrlRes, isErr, txt := callTool(t, ts.URL, sid, 8, "practice_control_session", map[string]any{
+		"action": "start",
+	})
+	if isErr || ctrlRes["raceArmed"] != true {
+		t.Fatalf("practice start did not arm timing: %s", txt)
+	}
+
+	// 4.Destructive guard check on storage_manage reset
+	_, isErr, errTxt := callTool(t, ts.URL, sid, 9, "storage_manage", map[string]any{
+		"action": "reset",
+	})
+	if !isErr || !strings.Contains(errTxt, "confirm: true") {
+		t.Fatalf("expected confirm guard error on storage_manage reset, got isErr=%v txt=%q", isErr, errTxt)
+	}
+
+	// 5. Verbatim REST escape hatch (GET /v1/version works; /v1/ws/stream is blocked with guidance)
+	apiRes, isErr, txt := callTool(t, ts.URL, sid, 10, "slaprf_api_call", map[string]any{
+		"method": "GET",
+		"path":   "/v1/version",
+	})
+	if isErr || int(apiRes["status"].(float64)) != 200 {
+		t.Fatalf("slaprf_api_call GET /v1/version failed: %s", txt)
+	}
+	_, isErr, wsErrTxt := callTool(t, ts.URL, sid, 11, "slaprf_api_call", map[string]any{
+		"method": "GET",
+		"path":   "/v1/ws/stream",
+	})
+	if !isErr || !strings.Contains(wsErrTxt, "events_wait") {
+		t.Fatalf("expected helpful WebSocket guidance error, got isErr=%v txt=%q", isErr, wsErrTxt)
+	}
+
+	// 6. Switch to SIM workspace and verify [MCP] and [SIM][MCP] audit lines in slaprf.log
+	_, isErr, txt = callTool(t, ts.URL, sid, 12, "sim_control", map[string]any{
+		"action":  "configure",
+		"running": true,
+	})
+	if isErr {
+		t.Fatalf("sim_control enable failed: %s", txt)
+	}
+	_, isErr, _ = callTool(t, ts.URL, sid, 13, "system_get_overview", nil)
+	if isErr {
+		t.Fatalf("sim overview failed")
+	}
+
+	logsRes, isErr, txt := callTool(t, ts.URL, sid, 14, "logs_manage", map[string]any{
+		"action":   "read",
+		"tail":     200,
+		"contains": "[MCP]",
+	})
+	if isErr {
+		t.Fatalf("logs_manage read failed: %s", txt)
+	}
+	joinedLogs := strings.Join(toStrings(logsRes["lines"]), "\n")
+	if !strings.Contains(joinedLogs, "[MCP] Tool call: pilots_upsert") {
+		t.Fatalf("missing real [MCP] audit log in slaprf.log:\n%s", joinedLogs)
+	}
+	if !strings.Contains(joinedLogs, "[SIM][MCP] Tool call: system_get_overview") {
+		t.Fatalf("missing [SIM][MCP] audit log in slaprf.log:\n%s", joinedLogs)
+	}
+}
+
+func TestMCPAsyncAPIEventsWaitPollAndRFSample(t *testing.T) {
+	_, ts := newTestPortableServer(t)
+	_, sid, _ := postMCP(t, ts.URL, "", "", 1, "initialize", map[string]any{
+		"protocolVersion": mcp.LatestProtocolVersion,
+	})
+
+	// Enable simulator at 20x speed, plug in simulated Hub H1 USB cable, and start practice
+	_, isErr, txt := callTool(t, ts.URL, sid, 2, "sim_control", map[string]any{
+		"action":          "configure",
+		"running":         true,
+		"speedMultiplier": 20,
+	})
+	if isErr {
+		t.Fatalf("sim_control failed: %s", txt)
+	}
+	_, isErr, txt = callTool(t, ts.URL, sid, 3, "sim_hardware_manage", map[string]any{
+		"target":    "hub_usb",
+		"action":    "set",
+		"connected": true,
+	})
+	if isErr {
+		t.Fatalf("sim_hardware_manage hub_usb failed: %s", txt)
+	}
+	_, isErr, txt = callTool(t, ts.URL, sid, 4, "practice_control_session", map[string]any{
+		"action":         "start",
+		"preemptOngoing": true,
+	})
+	if isErr {
+		t.Fatalf("practice start failed: %s", txt)
+	}
+
+	// Sample 50 Hz RF telemetry for 250 ms
+	rfRes, isErr, txt := callTool(t, ts.URL, sid, 5, "telemetry_sample_rf", map[string]any{
+		"durationMs": 250,
+	})
+	if isErr {
+		t.Fatalf("telemetry_sample_rf failed: %s", txt)
+	}
+	timersArr, _ := rfRes["timers"].([]any)
+	if len(timersArr) == 0 {
+		t.Fatalf("expected live simulated timer telemetry frames, got: %s", txt)
+	}
+
+	// Wait for at least 1 crossing or lap event via events_wait
+	waitRes, isErr, txt := callTool(t, ts.URL, sid, 6, "events_wait", map[string]any{
+		"timeoutMs":  8000,
+		"stopCount":  1,
+		"eventTypes": []string{"crossing", "lap"},
+		"workspace":  "sim",
+	})
+	if isErr {
+		t.Fatalf("events_wait failed: %s", txt)
+	}
+	if int(waitRes["matchedCount"].(float64)) < 1 {
+		t.Fatalf("expected >= 1 crossing/lap event before timeout, got: %s", txt)
+	}
+
+	// Verify events_poll cursor returns buffered events
+	pollRes, isErr, txt := callTool(t, ts.URL, sid, 7, "events_poll", map[string]any{
+		"sinceSeq":  0,
+		"workspace": "sim",
+	})
+	if isErr || int(pollRes["count"].(float64)) == 0 {
+		t.Fatalf("expected buffered sim events in events_poll, got: %s", txt)
+	}
+}
+
+func TestMCPSSEPushStdioBridgeAndBasicAuth(t *testing.T) {
+	_, ts := newTestPortableServer(t)
+
+	_, sid, _ := postMCP(t, ts.URL, "", "", 1, "initialize", map[string]any{
+		"protocolVersion": mcp.LatestProtocolVersion,
+	})
+	_, _, subCode := postMCP(t, ts.URL, sid, "", 2, "resources/subscribe", map[string]any{
+		"uri": mcp.ResLivePractice,
+	})
+	if subCode != http.StatusOK {
+		t.Fatalf("resources/subscribe status=%d", subCode)
+	}
+
+	// Open GET /mcp SSE stream
+	sseCtx, sseCancel := context.WithCancel(context.Background())
+	defer sseCancel()
+	sseReq, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, ts.URL+"/mcp", nil)
+	sseReq.Header.Set("Accept", "text/event-stream")
+	sseReq.Header.Set(mcp.SessionHeader, sid)
+	sseResp, err := http.DefaultClient.Do(sseReq)
+	if err != nil {
+		t.Fatalf("GET /mcp SSE failed: %v", err)
+	}
+	defer sseResp.Body.Close()
+	if sseResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /mcp SSE status=%d", sseResp.StatusCode)
+	}
+
+	notifCh := make(chan string, 4)
+	go func() {
+		sc := bufio.NewScanner(sseResp.Body)
+		for sc.Scan() {
+			line := sc.Text()
+			if strings.HasPrefix(line, "data:") {
+				select {
+				case notifCh <- strings.TrimSpace(strings.TrimPrefix(line, "data:")):
+				default:
+				}
+			}
+		}
+	}()
+
+	// Trigger a practice update and verify SSE pushes notifications/resources/updated
+	_, isErr, txt := callTool(t, ts.URL, sid, 3, "practice_manage_session", map[string]any{
+		"action": "create",
+		"name":   "SSE Trigger Session",
+	})
+	if isErr {
+		t.Fatalf("practice create failed: %s", txt)
+	}
+
+	select {
+	case data := <-notifCh:
+		if !strings.Contains(data, "notifications/resources/updated") || !strings.Contains(data, mcp.ResLivePractice) {
+			t.Fatalf("unexpected SSE notification payload: %s", data)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for notifications/resources/updated on GET /mcp SSE stream")
+	}
+	sseCancel()
+
+	// Verify ProbeLiveServer + BridgeStdioToHTTP against the live HTTP server
+	if !mcp.ProbeLiveServer(context.Background(), ts.URL, "") {
+		t.Fatalf("expected ProbeLiveServer(%s) == true", ts.URL)
+	}
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	bridgeCtx, bridgeCancel := context.WithCancel(context.Background())
+	defer bridgeCancel()
+	go func() {
+		_ = mcp.BridgeStdioToHTTP(bridgeCtx, ts.URL, "", inR, outW)
+		_ = outW.Close()
+	}()
+
+	go func() {
+		_, _ = inW.Write([]byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}` + "\n"))
+		_, _ = inW.Write([]byte(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"system_get_overview","arguments":{}}}` + "\n"))
+		_ = inW.Close()
+	}()
+
+	outScanner := bufio.NewScanner(outR)
+	var stdioLines []string
+	for outScanner.Scan() {
+		stdioLines = append(stdioLines, outScanner.Text())
+		if len(stdioLines) >= 2 {
+			break
+		}
+	}
+	if len(stdioLines) < 2 || !strings.Contains(stdioLines[1], "0.0.16-test") {
+		t.Fatalf("expected 2 JSON-RPC responses over stdio bridge, got: %v", stdioLines)
+	}
+	bridgeCancel()
+
+	// Enable HTTP Basic Auth via PUT /v1/auth/config and verify /mcp enforces 401 without credentials
+	authBody, _ := json.Marshal(map[string]any{
+		"enabled":  true,
+		"username": "director",
+		"password": "secret-password",
+	})
+	authReq, _ := http.NewRequest(http.MethodPut, ts.URL+"/v1/auth/config", bytes.NewReader(authBody))
+	authReq.Header.Set("Content-Type", "application/json")
+	authHttpResp, err := http.DefaultClient.Do(authReq)
+	if err != nil || authHttpResp.StatusCode != http.StatusOK {
+		t.Fatalf("enable Basic Auth failed: err=%v resp=%v", err, authHttpResp)
+	}
+	_ = authHttpResp.Body.Close()
+
+	_, _, unauthCode := postMCP(t, ts.URL, "", "", 99, "ping", map[string]any{})
+	if unauthCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 Unauthorized on unauthenticated /mcp request, got %d", unauthCode)
+	}
+	authPingResp, _, authCode := postMCP(t, ts.URL, "", "director:secret-password", 100, "ping", map[string]any{})
+	if authCode != http.StatusOK || authPingResp.Error != nil {
+		t.Fatalf("expected 200 OK on authenticated /mcp request, got code=%d err=%v", authCode, authPingResp.Error)
+	}
+}
+
+func TestMCPModernToolsUIFirmwareMLAndGateCam(t *testing.T) {
+	_, ts := newTestPortableServer(t)
+	_, sid, _ := postMCP(t, ts.URL, "", "", 1, "initialize", map[string]any{
+		"protocolVersion": mcp.LatestProtocolVersion,
+	})
+
+	// Connect a mock browser WebSocket client to /v1/ws/stream to verify ui_control delivery
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/v1/ws/stream"
+	wsCtx, wsCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer wsCancel()
+	wsConn, _, err := websocket.Dial(wsCtx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("Dial /v1/ws/stream failed: %v", err)
+	}
+	defer func() { _ = wsConn.CloseNow() }()
+
+	uiCh := make(chan map[string]any, 16)
+	syncCh := make(chan map[string]any, 16)
+	go func() {
+		for {
+			msgType, raw, rErr := wsConn.Read(wsCtx)
+			if rErr != nil {
+				return
+			}
+			if msgType != websocket.MessageText {
+				continue
+			}
+			var env map[string]any
+			if json.Unmarshal(raw, &env) != nil {
+				continue
+			}
+			switch env["type"] {
+			case "ui_command":
+				if p, ok := env["payload"].(map[string]any); ok {
+					select {
+					case uiCh <- p:
+					default:
+					}
+				}
+			case "state_sync":
+				if p, ok := env["payload"].(map[string]any); ok {
+					select {
+					case syncCh <- p:
+					default:
+					}
+				}
+			case "ui_rpc_request":
+				p, _ := env["payload"].(map[string]any)
+				reqID, _ := p["requestId"].(string)
+				method, _ := p["method"].(string)
+				reply := map[string]any{
+					"type": "ui_rpc_response",
+					"payload": map[string]any{
+						"requestId": reqID,
+						"ok":        true,
+						"result": map[string]any{
+							"ok":        true,
+							"handledBy": "open_browser_tab",
+							"method":    method,
+						},
+					},
+				}
+				if enc, err := json.Marshal(reply); err == nil {
+					_ = wsConn.Write(wsCtx, websocket.MessageText, enc)
+				}
+			}
+		}
+	}()
+
+	// 1. ui_control: navigate to settings#ai-mcp
+	uiRes, isErr, txt := callTool(t, ts.URL, sid, 2, "ui_control", map[string]any{
+		"action":  "navigate",
+		"view":    "settings",
+		"section": "ai-mcp",
+	})
+	if isErr {
+		t.Fatalf("ui_control navigate failed: %s", txt)
+	}
+	if int(uiRes["deliveredClients"].(float64)) != 1 {
+		t.Fatalf("expected deliveredClients=1, got %v", uiRes["deliveredClients"])
+	}
+	select {
+	case cmd := <-uiCh:
+		if cmd["action"] != "navigate" || cmd["view"] != "setup" || cmd["section"] != "ai-mcp" {
+			t.Fatalf("unexpected ui_command payload: %+v", cmd)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for ui_command over /v1/ws/stream")
+	}
+
+	// 1b. Live screen-follow + immediate 0 ms state_sync when Claude mutates practice
+	_, isErr, txt = callTool(t, ts.URL, sid, 200, "practice_manage_session", map[string]any{
+		"action": "create",
+		"name":   "Live Follow Pack",
+	})
+	if isErr {
+		t.Fatalf("practice_manage_session create failed: %s", txt)
+	}
+	select {
+	case followCmd := <-uiCh:
+		if followCmd["action"] != "navigate" || followCmd["view"] != "practice" {
+			t.Fatalf("expected automatic live screen follow to practice, got %+v", followCmd)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for automatic live screen follow ui_command")
+	}
+	select {
+	case syncEvt := <-syncCh:
+		if syncEvt == nil {
+			t.Fatalf("expected non-nil state_sync payload")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for immediate 0 ms state_sync over /v1/ws/stream")
+	}
+
+	// 2. firmware_manage: open-tab UI RPC roundtrip + error when zero browser tabs are open
+	fwList, isErr, txt := callTool(t, ts.URL, sid, 3, "firmware_manage", map[string]any{
+		"action": "list_images",
+	})
+	if isErr {
+		t.Fatalf("firmware_manage list_images failed: %s", txt)
+	}
+	imgs, _ := fwList["images"].([]any)
+	if len(imgs) < 10 {
+		t.Fatalf("expected >= 10 catalog firmware images, got %d", len(imgs))
+	}
+	if int(fwList["openUiTabs"].(float64)) != 1 {
+		t.Fatalf("expected openUiTabs=1 while browser tab is connected, got %v", fwList["openUiTabs"])
+	}
+
+	// With the open browser tab connected, detect_board & flash_timer drive the tab over ui_rpc_request -> ui_rpc_response
+	detRes, isErr, txt := callTool(t, ts.URL, sid, 301, "firmware_manage", map[string]any{
+		"action": "detect_board",
+	})
+	if isErr || detRes["handledBy"] != "open_browser_tab" || detRes["method"] != "flasher.detect" {
+		t.Fatalf("expected detect_board to execute via open browser tab UI RPC, got isErr=%v txt=%s", isErr, txt)
+	}
+	flashTabRes, isErr, txt := callTool(t, ts.URL, sid, 302, "firmware_manage", map[string]any{
+		"action":     "flash_timer",
+		"role":       "hub",
+		"timerLabel": "H1",
+		"confirm":    true,
+	})
+	if isErr || flashTabRes["handledBy"] != "open_browser_tab" || flashTabRes["method"] != "flasher.flash" {
+		t.Fatalf("expected flash_timer to execute via open browser tab UI RPC, got isErr=%v txt=%s", isErr, txt)
+	}
+
+	_, isErr, errTxt := callTool(t, ts.URL, sid, 4, "firmware_manage", map[string]any{
+		"action": "flash_timer",
+		"role":   "hub",
+	})
+	if !isErr || !strings.Contains(errTxt, "confirm: true") {
+		t.Fatalf("expected confirm: true guard on firmware_manage flash_timer, got isErr=%v txt=%q", isErr, errTxt)
+	}
+
+	// Close the browser tab WebSocket and verify real-hardware firmware_manage requires an open SlapRF UI tab
+	_ = wsConn.Close(websocket.StatusNormalClosure, "tab closed")
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		chk, _, _ := callTool(t, ts.URL, sid, 303, "firmware_manage", map[string]any{"action": "list_images"})
+		if int(chk["openUiTabs"].(float64)) == 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	_, isErr, noTabTxt := callTool(t, ts.URL, sid, 304, "firmware_manage", map[string]any{
+		"action": "detect_board",
+	})
+	if !isErr || !strings.Contains(noTabTxt, "no SlapRF browser tab is open") {
+		t.Fatalf("expected clear open-tab requirement error when tab is closed, got isErr=%v txt=%q", isErr, noTabTxt)
+	}
+
+	// Switch to simulation workspace and flash simulated board #1
+	_, isErr, txt = callTool(t, ts.URL, sid, 5, "sim_control", map[string]any{
+		"action":  "configure",
+		"running": true,
+	})
+	if isErr {
+		t.Fatalf("sim_control failed: %s", txt)
+	}
+	simFlash, isErr, txt := callTool(t, ts.URL, sid, 6, "firmware_manage", map[string]any{
+		"action":     "flash_timer",
+		"simTimerId": 1,
+		"role":       "hub",
+		"hubLink":    "ble",
+		"timerLabel": "H1",
+		"confirm":    true,
+	})
+	if isErr || simFlash["ok"] != true {
+		t.Fatalf("simulated firmware_manage flash_timer failed: %s", txt)
+	}
+
+	// 3. ml_manage: status, configure ('ai'), & pack_loop_configure
+	mlSt, isErr, txt := callTool(t, ts.URL, sid, 7, "ml_manage", map[string]any{
+		"action": "status",
+	})
+	mlCfg, _ := mlSt["config"].(map[string]any)
+	if isErr || mlCfg == nil || mlCfg["detectorMode"] == nil {
+		t.Fatalf("ml_manage status failed: %s", txt)
+	}
+	mlUpd, isErr, txt := callTool(t, ts.URL, sid, 8, "ml_manage", map[string]any{
+		"action":       "configure",
+		"detectorMode": "ai",
+	})
+	mlUpdCfg, _ := mlUpd["config"].(map[string]any)
+	if isErr || mlUpdCfg["detectorMode"] != "ai" {
+		t.Fatalf("ml_manage configure failed: %s", txt)
+	}
+	_, isErr, txt = callTool(t, ts.URL, sid, 9, "ml_manage", map[string]any{
+		"action": "pack_loop_configure",
+		"payload": map[string]any{
+			"enabled":      true,
+			"quietSeconds": 15,
+			"minLaps":      3,
+		},
+	})
+	if isErr {
+		t.Fatalf("ml_manage pack_loop_configure failed: %s", txt)
+	}
+
+	// 4. gatecam_manage: state & list_passes
+	gcSt, isErr, txt := callTool(t, ts.URL, sid, 10, "gatecam_manage", map[string]any{
+		"action": "state",
+	})
+	if isErr || gcSt == nil {
+		t.Fatalf("gatecam_manage state failed: %s", txt)
+	}
+
+	// 5. slaprf_hardware_manage ('network') & external_hardware_manage ('fpvgate')
+	_, isErr, txt = callTool(t, ts.URL, sid, 11, "slaprf_hardware_manage", map[string]any{
+		"transport": "network",
+		"action":    "status",
+	})
+	if isErr {
+		t.Fatalf("slaprf_hardware_manage network status failed: %s", txt)
+	}
+	_, isErr, txt = callTool(t, ts.URL, sid, 12, "external_hardware_manage", map[string]any{
+		"system": "fpvgate",
+		"action": "status",
+	})
+	if isErr {
+		t.Fatalf("external_hardware_manage fpvgate status failed: %s", txt)
+	}
+}
+
+func TestMCPRaceConfigureAutoGeneratesBracketAndChecksInRoster(t *testing.T) {
+	_, ts := newTestPortableServer(t)
+	_, sid, _ := postMCP(t, ts.URL, "", "", 1, "initialize", map[string]any{
+		"protocolVersion": mcp.LatestProtocolVersion,
+	})
+
+	// Exact sequence an LLM uses when asked:
+	// "Create a new race with 6 pilots, double elimination with chase the ace finals"
+	// (calling configure WITHOUT passing generate: true, then adding 2 extra pilots).
+	_, isErr, txt := callTool(t, ts.URL, sid, 2, "race_manage_session", map[string]any{
+		"action": "create",
+		"name":   "6-Pilot Double Elim",
+	})
+	if isErr {
+		t.Fatalf("race create failed: %s", txt)
+	}
+	cfgRes, isErr, txt := callTool(t, ts.URL, sid, 3, "race_manage_session", map[string]any{
+		"action": "configure",
+		"config": map[string]any{
+			"mainFormat":   "double_elimination",
+			"finalsFormat": "chase_the_ace",
+		},
+	})
+	if isErr {
+		t.Fatalf("race configure failed: %s", txt)
+	}
+	raceSum, _ := cfgRes["race"].(map[string]any)
+	if raceSum == nil || raceSum["generated"] != true || raceSum["templateId"] != "double_elimination" {
+		t.Fatalf("expected configure without explicit generate to auto-generate double_elimination bracket, got: %s", txt)
+	}
+	if int(raceSum["checkedInCount"].(float64)) != 8 {
+		t.Fatalf("expected existing 8 directory pilots auto-checked-in when checkedInCount==0, got: %s", txt)
+	}
+
+	// Unchecking slots 7 & 8 leaves an exact 6-pilot Double Elimination + Chase the Ace bracket
+	for _, sl := range []int{7, 8} {
+		_, isErr, txt = callTool(t, ts.URL, sid, 30+sl, "race_manage_roster", map[string]any{
+			"action":    "update_pilot",
+			"slotIndex": sl,
+			"checkedIn": false,
+		})
+		if isErr {
+			t.Fatalf("uncheck slot %d failed: %s", sl, txt)
+		}
+	}
+	p6Res, isErr, txt := callTool(t, ts.URL, sid, 5, "race_manage_session", map[string]any{
+		"action": "configure",
+		"config": map[string]any{
+			"mainFormat":   "double_elimination",
+			"finalsFormat": "chase_the_ace",
+		},
+	})
+	if isErr {
+		t.Fatalf("re-configure for 6 pilots failed: %s", txt)
+	}
+	finalRace, _ := p6Res["race"].(map[string]any)
+	if int(finalRace["checkedInCount"].(float64)) != 6 || int(finalRace["heatCount"].(float64)) < 5 {
+		t.Fatalf("expected 6 checked-in pilots and >= 5 generated double-elim heats, got: %s", txt)
+	}
+}
+
+func toStrings(v any) []string {
+	arr, ok := v.([]any)
+	if !ok {
+		if sArr, ok2 := v.([]string); ok2 {
+			return sArr
+		}
+		return nil
+	}
+	out := make([]string, 0, len(arr))
+	for _, item := range arr {
+		if s, isStr := item.(string); isStr {
+			out = append(out, s)
+		}
+	}
+	return out
+}

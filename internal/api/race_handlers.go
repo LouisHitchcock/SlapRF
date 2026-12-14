@@ -1247,6 +1247,37 @@ func (s *Server) handleRaceSessionCustomAction(w http.ResponseWriter, r *http.Re
 		return
 	}
 
+	if customVerb == "applyTemplate" {
+		var tplBody struct {
+			TemplateID    string `json:"templateId"`
+			PilotsPerHeat int    `json:"pilotsPerHeat,omitempty"`
+			TargetLaps    int    `json:"targetLaps,omitempty"`
+			TimeLimitSec  int    `json:"timeLimitSec,omitempty"`
+		}
+		if err := decodeJSONBody(r, &tplBody); err != nil {
+			writeErrorJSON(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		action := "apply_template"
+		if strings.EqualFold(strings.TrimSpace(tplBody.TemplateID), "custom") {
+			action = "start_custom"
+		}
+		if _, err := eng.BracketEditAction(tracker.BracketEditPayload{
+			Action:        action,
+			RaceID:        targetRaceID,
+			TemplateID:    tplBody.TemplateID,
+			PilotsPerHeat: tplBody.PilotsPerHeat,
+			TargetLaps:    tplBody.TargetLaps,
+			TimeLimitSec:  tplBody.TimeLimitSec,
+		}); err != nil {
+			writeEngineError(w, err)
+			return
+		}
+		s.logUserAction("Race", "Applied template %q to race id=%s", tplBody.TemplateID, targetRaceID)
+		writeJSON(w, http.StatusOK, s.buildFullStateResponse())
+		return
+	}
+
 	var body struct {
 		Reason         string `json:"reason,omitempty"`
 		PreemptOngoing bool   `json:"preemptOngoing,omitempty"`
@@ -1476,10 +1507,10 @@ func (s *Server) handlePatchRaceSessionPilot(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, s.buildFullStateResponse())
 }
 
-// handleRaceSessionStageCustomAction serves `POST /v1/race/sessions/{sessionId}/stages/{stageRef}:{control|advance}`.
+// handleRaceSessionStageCustomAction serves `POST /v1/race/sessions/{sessionId}/stages/{stageRef}:{activate|pause|resume|complete|reopen|advance|addQualifyingRound|applyFinalsTemplate|control}`.
 func (s *Server) handleRaceSessionStageCustomAction(w http.ResponseWriter, r *http.Request) {
 	rawID := r.PathValue("sessionId")
-	stageRef, customVerb, ok := cutCustomActionPathValue(w, r, "stageRef", "")
+	stageRef, customVerb, ok := cutCustomActionPathValue(w, r, "stageRef", "GET, PATCH, DELETE")
 	if !ok {
 		return
 	}
@@ -1488,8 +1519,40 @@ func (s *Server) handleRaceSessionStageCustomAction(w http.ResponseWriter, r *ht
 	if !ok {
 		return
 	}
+	found, _ := findRaceSessionSnapshot(eng, rawID)
+	stageID, stageIndex := parseStageRefToIDAndIndex(found, stageRef)
+
+	runStageControlVerb := func(stageAction string) {
+		if err := decodeOptionalJSONBody(r, &struct{}{}); err != nil {
+			writeErrorJSON(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if _, err := eng.EventAction(tracker.EventActionPayload{
+			Action:      "stage_control",
+			RaceID:      targetRaceID,
+			StageIndex:  stageIndex,
+			StageID:     stageID,
+			StageAction: stageAction,
+		}); err != nil {
+			writeEngineError(w, err)
+			return
+		}
+		s.logUserAction("Race", "Stage action=%s stage=%s in race id=%s", stageAction, stageRef, targetRaceID)
+		writeJSON(w, http.StatusOK, s.buildFullStateResponse())
+	}
 
 	switch customVerb {
+	case "activate":
+		runStageControlVerb("activate_stage")
+	case "pause":
+		runStageControlVerb("pause_stage")
+	case "resume":
+		runStageControlVerb("resume_stage")
+	case "complete":
+		runStageControlVerb("complete_stage_early")
+	case "reopen":
+		runStageControlVerb("reopen_stage_early")
+
 	case "advance":
 		if err := decodeOptionalJSONBody(r, &struct{}{}); err != nil {
 			writeErrorJSON(w, http.StatusBadRequest, err.Error())
@@ -1502,6 +1565,52 @@ func (s *Server) handleRaceSessionStageCustomAction(w http.ResponseWriter, r *ht
 		s.logUserAction("Race", "Advanced stage in race id=%s", targetRaceID)
 		writeJSON(w, http.StatusOK, s.buildFullStateResponse())
 
+	case "addQualifyingRound":
+		if err := decodeOptionalJSONBody(r, &struct{}{}); err != nil {
+			writeErrorJSON(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if _, err := eng.BracketEditAction(tracker.BracketEditPayload{
+			Action:     "add_qualifying_round",
+			RaceID:     targetRaceID,
+			StageID:    stageID,
+			StageIndex: stageIndex,
+		}); err != nil {
+			writeEngineError(w, err)
+			return
+		}
+		s.logUserAction("Race", "Added qualifying round to stage=%s in race id=%s", stageRef, targetRaceID)
+		writeJSON(w, http.StatusOK, s.buildFullStateResponse())
+
+	case "applyFinalsTemplate":
+		var body struct {
+			TemplateID          string              `json:"templateId"`
+			FinalsFormat        domain.FinalsFormat `json:"finalsFormat,omitempty"`
+			AceWinsRequired     int                 `json:"aceWinsRequired,omitempty"`
+			WinnersAdvantageAce *bool               `json:"winnersAdvantageAce,omitempty"`
+			FinalsHeats         int                 `json:"finalsHeats,omitempty"`
+		}
+		if err := decodeJSONBody(r, &body); err != nil {
+			writeErrorJSON(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if _, err := eng.BracketEditAction(tracker.BracketEditPayload{
+			Action:              "set_finals_structure",
+			RaceID:              targetRaceID,
+			StageID:             stageID,
+			StageIndex:          stageIndex,
+			TemplateID:          body.TemplateID,
+			FinalsFormat:        body.FinalsFormat,
+			AceWinsRequired:     body.AceWinsRequired,
+			WinnersAdvantageAce: body.WinnersAdvantageAce,
+			FinalsHeats:         body.FinalsHeats,
+		}); err != nil {
+			writeEngineError(w, err)
+			return
+		}
+		s.logUserAction("Race", "Applied finals template %q to stage=%s in race id=%s", body.TemplateID, stageRef, targetRaceID)
+		writeJSON(w, http.StatusOK, s.buildFullStateResponse())
+
 	case "control":
 		var body struct {
 			StageAction string `json:"stageAction"`
@@ -1511,20 +1620,15 @@ func (s *Server) handleRaceSessionStageCustomAction(w http.ResponseWriter, r *ht
 			writeErrorJSON(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		var stageIndex int
-		stageID := strings.TrimSpace(body.StageID)
-		if stageRef != "" && !strings.EqualFold(stageRef, "current") {
-			if parsed, err := strconv.Atoi(stageRef); err == nil && parsed > 0 {
-				stageIndex = parsed
-			} else if stageID == "" {
-				stageID = stageRef
-			}
+		effStageID := stageID
+		if strings.TrimSpace(body.StageID) != "" {
+			effStageID = strings.TrimSpace(body.StageID)
 		}
 		if _, err := eng.EventAction(tracker.EventActionPayload{
 			Action:      "stage_control",
 			RaceID:      targetRaceID,
 			StageIndex:  stageIndex,
-			StageID:     stageID,
+			StageID:     effStageID,
 			StageAction: body.StageAction,
 		}); err != nil {
 			writeEngineError(w, err)
@@ -1561,15 +1665,11 @@ func (s *Server) handleEditRaceSessionBracket(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusOK, s.buildFullStateResponse())
 }
 
-// handleRaceSessionHeatCustomAction serves `POST /v1/race/sessions/{sessionId}/heats/{heatId}:control`.
+// handleRaceSessionHeatCustomAction serves `POST /v1/race/sessions/{sessionId}/heats/{heatId}:{start|pause|resume|stop|cancel|emergencyStop|reset|restart|confirm|unlock|select|nextHeat|openQualStartPack|control}`.
 func (s *Server) handleRaceSessionHeatCustomAction(w http.ResponseWriter, r *http.Request) {
 	rawID := r.PathValue("sessionId")
-	rawHeatID, customVerb, ok := cutCustomActionPathValue(w, r, "heatId", "")
+	rawHeatID, customVerb, ok := cutCustomActionPathValue(w, r, "heatId", "GET, DELETE")
 	if !ok {
-		return
-	}
-	if customVerb != "control" {
-		writeErrorJSON(w, http.StatusNotFound, fmt.Sprintf("unknown heat custom method %q", customVerb))
 		return
 	}
 	eng := s.activeEngine()
@@ -1577,15 +1677,39 @@ func (s *Server) handleRaceSessionHeatCustomAction(w http.ResponseWriter, r *htt
 	if !ok {
 		return
 	}
+
 	var body struct {
-		Action         string `json:"action"`
+		Action         string `json:"action,omitempty"`
 		HeatID         string `json:"heatId,omitempty"`
 		PreemptOngoing bool   `json:"preemptOngoing,omitempty"`
 	}
-	if err := decodeJSONBody(r, &body); err != nil {
-		writeErrorJSON(w, http.StatusBadRequest, err.Error())
-		return
+	if customVerb == "control" {
+		if err := decodeJSONBody(r, &body); err != nil {
+			writeErrorJSON(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	} else {
+		var mapped string
+		switch customVerb {
+		case "start", "pause", "resume", "stop", "cancel", "reset", "restart", "confirm", "unlock", "select":
+			mapped = customVerb
+		case "emergencyStop":
+			mapped = "emergency_stop"
+		case "nextHeat":
+			mapped = "next_heat"
+		case "openQualStartPack":
+			mapped = "open_qual_start_pack"
+		default:
+			writeErrorJSON(w, http.StatusNotFound, fmt.Sprintf("unknown heat custom method %q", customVerb))
+			return
+		}
+		if err := decodeOptionalJSONBody(r, &body); err != nil {
+			writeErrorJSON(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		body.Action = mapped
 	}
+
 	effectiveHeatID := rawHeatID
 	if strings.EqualFold(effectiveHeatID, "current") {
 		effectiveHeatID = strings.TrimSpace(body.HeatID)

@@ -376,6 +376,7 @@ func main() {
 	})
 	coreAPIMux := http.NewServeMux()
 	srv.RegisterRoutes(coreAPIMux)
+	mcp.RegisterSpecRoutes(coreAPIMux)
 	wasmMCPSrv := mcp.NewServer(mcp.Config{
 		Version:      "wasm",
 		AppLog:       appLogger,

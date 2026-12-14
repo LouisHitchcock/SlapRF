@@ -866,12 +866,13 @@ func (s *Server) RegisterAPIRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/firmware:flash", s.handleFirmwareFlash)
 	mux.HandleFunc("POST /v1/firmware:erase", s.handleFirmwareErase)
 
-	// Built-in AI Race Director & Voice Assistant (Antigravity `agy` & Claude Code `claude`)
+	// Built-in AI Race Director & Voice Assistant (Antigravity `agy` & Claude Code `claude`) + Raw YAML API Specs
 	mux.HandleFunc("GET /v1/ai/status", s.handleAIStatus)
 	mux.HandleFunc("PUT /v1/ai/config", s.handleAIConfig)
 	mux.HandleFunc("POST /v1/ai/chat", s.handleAIChatStream)
 	mux.HandleFunc("POST /v1/ai:reset", s.handleAIReset)
 	mux.HandleFunc("POST /v1/ai:cancel", s.handleAICancel)
+	mcp.RegisterSpecRoutes(mux)
 
 	// SlapRF Bluetooth LE Hub
 	mux.HandleFunc("GET /v1/slaprf/bluetooth/ports", s.handleBluetoothPorts)

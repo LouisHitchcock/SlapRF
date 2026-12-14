@@ -16,6 +16,7 @@ import {
   WebMCPToolDefinition,
 } from "../services/webmcp_bridge";
 import { AppStore } from "../state/store";
+import { Sidebar } from "../layout/Sidebar";
 import { AiAssistantDrawer } from "../widgets/AiAssistantDrawer";
 import { McpSettingsCard } from "../widgets/McpSettingsCard";
 import { describe, expect, it, makeMockApiClient, mountHtml, spyOn } from "./harness";
@@ -241,27 +242,48 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
     }
   });
 
-  it("renders McpSettingsCard with live status badges and switches Chrome, Claude, Gemini CLI, and ChatGPT tabs", () => {
-    const wrap = mountHtml(`<div></div>`);
-    const card = new McpSettingsCard(wrap);
-    expect(wrap.querySelector('[data-testid="mcp-settings-card"]') !== null).toBe(true);
-    expect(wrap.textContent?.includes("chrome://flags/#enable-webmcp-testing")).toBe(true);
+  it("renders McpSettingsCard only in Portable mode without WebMCP or CLI mcp-add snippet tabs", async () => {
+    const prevSaved = window.localStorage.getItem("slaprf.backend.url");
+    const fetchSpy = spyOn(window, "fetch");
+    try {
+      fetchSpy.mockImplementation(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.endsWith("/v1/capabilities")) {
+          return new Response(
+            JSON.stringify({
+              portable: true,
+              version: "v2.5.0",
+              hostname: "race-desk",
+              storageBackend: "bbolt",
+              nativeEngine: true,
+              nativeUsb: true,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        return new Response("not found", { status: 404 });
+      });
+      await probeCapabilities();
 
-    const claudeTab = wrap.querySelector<HTMLButtonElement>('button[data-mcp-tab="claude"]');
-    expect(claudeTab !== null).toBe(true);
-    claudeTab!.click();
-    expect(wrap.textContent?.includes("claude mcp add --transport http slaprf")).toBe(true);
-
-    const geminiTab = wrap.querySelector<HTMLButtonElement>('button[data-mcp-tab="gemini"]');
-    geminiTab!.click();
-    expect(wrap.textContent?.includes("~/.gemini/settings.json")).toBe(true);
-    expect(wrap.textContent?.includes("httpUrl")).toBe(true);
-
-    const chatgptTab = wrap.querySelector<HTMLButtonElement>('button[data-mcp-tab="chatgpt"]');
-    chatgptTab!.click();
-    expect(wrap.textContent?.includes("slaprf mcp")).toBe(true);
-
-    card.destroy();
+      const aiSvc = new AiAssistantService();
+      const wrap = mountHtml(`<div></div>`);
+      const card = new McpSettingsCard(wrap, aiSvc);
+      expect(wrap.querySelector('[data-testid="mcp-settings-card"]') !== null).toBe(true);
+      expect(wrap.querySelector('[data-testid="webmcp-status-badge"]')).toBe(null);
+      expect(wrap.textContent?.includes("chrome://flags/#enable-webmcp-testing")).toBe(false);
+      expect(wrap.textContent?.includes("claude mcp add")).toBe(false);
+      expect(wrap.textContent?.includes("agy mcp add")).toBe(false);
+      expect(wrap.textContent?.includes("slaprf mcp")).toBe(true);
+      card.destroy();
+    } finally {
+      fetchSpy.restore();
+      if (prevSaved === null) {
+        window.localStorage.removeItem("slaprf.backend.url");
+      } else {
+        window.localStorage.setItem("slaprf.backend.url", prevSaved);
+      }
+      await probeCapabilities();
+    }
   });
 
   it("navigates to #/flasher and drives the mounted FlasherView controller on executeRemoteUIRPC", async () => {
@@ -292,9 +314,12 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
     }
   });
 
-  it("hides In-App AI Assistant in Browser Demo mode and streams SSE tool calls & replies in Portable mode", async () => {
+  it("hides AI helper when not signed in, tucks it below Sidebar Theme when signed in, and opens a draggable overlay", async () => {
     const prevSaved = window.localStorage.getItem("slaprf.backend.url");
     const fetchSpy = spyOn(window, "fetch");
+    resetRouterStateForTest();
+    const router = new Router();
+    const store = new AppStore();
     try {
       window.localStorage.removeItem("slaprf.backend.url");
       // 1. Browser Demo mode (`portable: false` via 404 on /v1/capabilities)
@@ -304,15 +329,10 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
 
       const aiSvc = new AiAssistantService();
       await aiSvc.refreshNow();
-      expect(aiSvc.snapshot.supported).toBe(false);
+      expect(aiSvc.snapshot.available).toBe(false);
 
-      const demoSettingsEl = mountHtml(`<div></div>`);
-      const demoCard = new McpSettingsCard(demoSettingsEl, aiSvc);
-      expect(demoSettingsEl.querySelector('[data-testid="inapp-ai-settings-section"]')).toBe(null);
-      demoCard.destroy();
-
-      // 2. Desktop Portable mode (`portable: true`) with Antigravity detected
-      let activeProvider: "antigravity" | "claude" = "antigravity";
+      // 2. Desktop Portable mode (`portable: true`), first with NO provider logged in -> AI helper completely hidden
+      let agyLoggedIn = false;
       fetchSpy.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
         if (url.endsWith("/v1/capabilities")) {
@@ -332,51 +352,26 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
           return new Response(
             JSON.stringify({
               supported: true,
-              config: { enabled: true, provider: activeProvider, effort: "low", speakReplies: true },
+              available: agyLoggedIn,
+              config: { enabled: true, provider: "antigravity", effort: "low", speakReplies: true },
               providers: [
                 {
                   id: "antigravity",
                   name: "Antigravity",
                   binaryName: "agy",
                   installed: true,
+                  loggedIn: agyLoggedIn,
+                  account: agyLoggedIn ? "pilot@slaprf.app" : "",
                   binaryPath: "/home/pilot/.local/bin/agy",
-                  detail: "Uses your signed-in Google Antigravity account.",
+                  detail: agyLoggedIn ? "Signed in as pilot@slaprf.app." : "Not signed in.",
                 },
                 {
                   id: "claude",
                   name: "Claude Code",
                   binaryName: "claude",
-                  installed: false,
-                  detail: "Install Claude Code.",
-                },
-              ],
-              busy: false,
-            }),
-            { status: 200, headers: { "Content-Type": "application/json" } }
-          );
-        }
-        if (url.endsWith("/v1/ai/config") && init?.method === "PUT") {
-          const patch = JSON.parse(String(init.body || "{}")) as { provider?: "antigravity" | "claude" };
-          if (patch.provider) activeProvider = patch.provider;
-          return new Response(
-            JSON.stringify({
-              supported: true,
-              config: { enabled: true, provider: activeProvider, effort: "low", speakReplies: true },
-              providers: [
-                {
-                  id: "antigravity",
-                  name: "Antigravity",
-                  binaryName: "agy",
                   installed: true,
-                  binaryPath: "/home/pilot/.local/bin/agy",
-                  detail: "Uses your signed-in Google Antigravity account.",
-                },
-                {
-                  id: "claude",
-                  name: "Claude Code",
-                  binaryName: "claude",
-                  installed: false,
-                  detail: "Install Claude Code.",
+                  loggedIn: false,
+                  detail: "Not signed in.",
                 },
               ],
               busy: false,
@@ -403,37 +398,67 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
 
       const portCaps = await probeCapabilities();
       expect(portCaps.portable).toBe(true);
-      await aiSvc.refreshNow();
-      expect(aiSvc.snapshot.supported).toBe(true);
-      expect(aiSvc.snapshot.config.enabled).toBe(true);
+      await aiSvc.refreshNow(true);
+      expect(aiSvc.snapshot.available).toBe(false);
 
-      const hostRoot = mountHtml(`<div data-card></div><div data-drawer></div>`);
+      const hostRoot = mountHtml(
+        `<aside class="sidebar" data-sidebar></aside><div data-card></div><div data-drawer></div>`
+      );
+      const sidebarEl = hostRoot.querySelector<HTMLElement>("[data-sidebar]")!;
       const portableSettingsEl = hostRoot.querySelector<HTMLElement>("[data-card]")!;
       const drawerEl = hostRoot.querySelector<HTMLElement>("[data-drawer]")!;
 
+      const sidebar = new Sidebar(sidebarEl, store, router, aiSvc);
       const portableCard = new McpSettingsCard(portableSettingsEl, aiSvc);
-      expect(portableSettingsEl.querySelector('[data-testid="inapp-ai-settings-section"]') !== null).toBe(true);
-      expect(
-        portableSettingsEl.querySelector('[data-testid="ai-provider-badge-antigravity"]')?.textContent
-      ).toBe("Detected");
-      expect(portableSettingsEl.querySelector('[data-testid="ai-provider-badge-claude"]')?.textContent).toBe(
-        "Not found"
-      );
-
-      // Test AiAssistantDrawer open + SSE prompt streaming
       const drawer = new AiAssistantDrawer(drawerEl, aiSvc);
-      expect(drawerEl.hidden).toBe(true);
-      aiSvc.openDrawer();
-      expect(drawerEl.hidden).toBe(false);
 
+      const sidebarDock = sidebarEl.querySelector<HTMLElement>('[data-testid="sidebar-ai-dock"]')!;
+      expect(sidebarDock.hidden).toBe(true);
+      expect(portableSettingsEl.querySelector('[data-testid="inapp-ai-settings-section"]')).toBe(null);
+
+      // 3. Sign into Antigravity -> tucked dock appears right below Theme switcher!
+      agyLoggedIn = true;
+      await aiSvc.refreshNow(true);
+      expect(aiSvc.snapshot.available).toBe(true);
+      expect(sidebarDock.hidden).toBe(false);
+      expect(sidebarDock.previousElementSibling?.hasAttribute("data-theme-toggler-row")).toBe(true);
+      expect(portableSettingsEl.querySelector('[data-testid="inapp-ai-settings-section"]') !== null).toBe(true);
+
+      // Click tucked dock below Theme -> pops out floating overlay & hides tucked dock while open
+      sidebarEl.querySelector<HTMLButtonElement>('[data-testid="sidebar-ai-open"]')!.click();
+      expect(drawerEl.hidden).toBe(false);
+      expect(sidebarDock.hidden).toBe(true);
+
+      // Drag the overlay header across the screen
+      const headEl = drawerEl.querySelector<HTMLElement>("[data-ai-drag-handle]")!;
+      headEl.dispatchEvent(
+        new PointerEvent("pointerdown", { pointerId: 1, button: 0, clientX: 40, clientY: 500, bubbles: true })
+      );
+      headEl.dispatchEvent(
+        new PointerEvent("pointermove", { pointerId: 1, clientX: 220, clientY: 260, bubbles: true })
+      );
+      headEl.dispatchEvent(
+        new PointerEvent("pointerup", { pointerId: 1, clientX: 220, clientY: 260, bubbles: true })
+      );
+      expect(drawerEl.style.left !== "").toBe(true);
+      expect(drawerEl.style.top !== "").toBe(true);
+
+      // Stream SSE tool calls & reply
       await aiSvc.sendPrompt("Create a 6-pilot Double Elimination race");
       expect(aiSvc.snapshot.activeConversationId).toBe("conv-7");
       expect(drawerEl.textContent?.includes("race_manage_session")).toBe(true);
       expect(drawerEl.textContent?.includes("Created your 6-pilot Double Elimination race.")).toBe(true);
 
+      // Dismiss overlay -> tucks itself right back below the Theme switcher!
+      drawerEl.querySelector<HTMLButtonElement>('[data-testid="ai-drawer-dismiss-btn"]')!.click();
+      expect(drawerEl.hidden).toBe(true);
+      expect(sidebarDock.hidden).toBe(false);
+
       drawer.destroy();
       portableCard.destroy();
+      sidebar.destroy();
     } finally {
+      router.destroyWindowListeners();
       fetchSpy.restore();
       if (prevSaved === null) {
         window.localStorage.removeItem("slaprf.backend.url");

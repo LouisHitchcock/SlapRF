@@ -31,9 +31,9 @@ Whenever you add, rename, or modify an endpoint, request/response field, stream 
 - `web/src/services/api_client.ts` & `web/src/state/store.ts`: Normalize incoming arrays/nullables defensively (`hydrate`, `applyStatus`, `connectStream`) so older persisted snapshots or partial `?lite=1` responses never throw at runtime.
 
 ## Layer 4: Interactive API Specs & Parity Tests
-1. **Update Published Specs**:
-   - REST endpoints & schemas: `docs-site/static/specs/openapi.yaml` (OpenAPI `3.1.0`)
-   - `/v1/ws/stream` messages & schemas: `docs-site/static/specs/asyncapi.yaml` (AsyncAPI `3.0.0`)
+1. **Update Canonical Embedded Specs (`internal/specs/`, copied into `docs-site/static/specs/` by `cmd/build-docs`)**:
+   - REST endpoints & schemas: `internal/specs/openapi.yaml` (OpenAPI `3.1.0`)
+   - `/v1/ws/stream` messages & schemas: `internal/specs/asyncapi.yaml` (AsyncAPI `3.0.0`)
 2. **Run Parity & Unit Verification**:
    ```bash
    go test ./internal/api/... ./internal/tracker/... ./internal/storage/... ./web/...

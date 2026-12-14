@@ -1991,6 +1991,15 @@ func (e *Engine) bracketEditBodyLocked(req BracketEditPayload, cfgChangedOut *bo
 		e.syncActiveRaceToEventLocked()
 	}
 
+	switch strings.ToLower(strings.TrimSpace(req.Action)) {
+	case "swap_seats", "swap_pilots", "move_seat", "swap_seat":
+		req.Action = "move_or_swap_seat"
+	case "assign_seat", "set_seat", "assign_pilot_to_seat":
+		req.Action = "assign_pilot_seat"
+	case "set_channel":
+		req.Action = "set_seat_channel"
+	}
+
 	isLayoutOnlyAction := req.Action == "move_rounds" ||
 		req.Action == "move_round" ||
 		req.Action == "move_stages" ||
@@ -3598,9 +3607,12 @@ func (e *Engine) bracketEditBodyLocked(req BracketEditPayload, cfgChangedOut *bo
 			return cloneRaceState(e.raceState), fmt.Errorf("only unstarted heats (Waiting, Ready, or Staged) can have their pilot lineup edited")
 		}
 		fromIdx := findSeatIndex(fromHeat, req.FromSeatIndex)
+		if fromIdx < 0 {
+			return cloneRaceState(e.raceState), fmt.Errorf("fromSeatIndex %d not found in %s (seatIndex is 1-based: 1..%d)", req.FromSeatIndex, fromHeat.ShortLabel, len(fromHeat.Seats))
+		}
 		toIdx := findSeatIndex(toHeat, req.ToSeatIndex)
-		if fromIdx < 0 || toIdx < 0 {
-			return cloneRaceState(e.raceState), fmt.Errorf("seat not found")
+		if toIdx < 0 {
+			return cloneRaceState(e.raceState), fmt.Errorf("toSeatIndex %d not found in %s (seatIndex is 1-based: 1..%d)", req.ToSeatIndex, toHeat.ShortLabel, len(toHeat.Seats))
 		}
 		if req.FromHeatID == req.ToHeatID && fromIdx == toIdx {
 			break
@@ -3943,7 +3955,10 @@ func (e *Engine) bracketEditBodyLocked(req BracketEditPayload, cfgChangedOut *bo
 		cfgChanged = true
 
 	default:
-		return cloneRaceState(e.raceState), fmt.Errorf("unknown bracket edit action %q", req.Action)
+		return cloneRaceState(e.raceState), fmt.Errorf(
+			"unknown bracket edit action %q (valid actions: move_or_swap_seat, assign_pilot_seat, clear_seat, unlock_seat, set_seat_channel, auto_seat_pilot, add_heat, delete_heat, apply_template, update_stage_settings, add_qualifying_round, set_finals_structure, add_round, update_round, duplicate_round, delete_round, connect_rounds, update_connection, disconnect_rounds, set_seat_feeder, reshuffle_round, regenerate_upcoming, add_stage, remove_stage, rename_stage, connect_stages, update_stage_connection, disconnect_stages, open_qual_enqueue, open_qual_dequeue, open_qual_enqueue_all)",
+			req.Action,
+		)
 	}
 
 	e.resolveActiveTournamentLocked()

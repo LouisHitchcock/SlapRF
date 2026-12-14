@@ -21,6 +21,7 @@ import (
 	"slaprf/internal/devbundle"
 	"slaprf/internal/firmware"
 	"slaprf/internal/gatecam"
+	"slaprf/internal/specs"
 	"slaprf/internal/tutorialspec"
 )
 
@@ -40,9 +41,19 @@ func main() {
 	jsDir := filepath.Join(*docsDir, "static", "js")
 	fwDir := filepath.Join(*docsDir, "static", "firmware")
 	modelsDir := filepath.Join(*docsDir, "static", "models")
+	specsDir := filepath.Join(*docsDir, "static", "specs")
 	dataDir := filepath.Join(*docsDir, "data")
 	if err := os.MkdirAll(jsDir, 0o755); err != nil {
 		log.Fatalf("[build-docs] mkdir %s: %v", jsDir, err)
+	}
+	if err := os.MkdirAll(specsDir, 0o755); err != nil {
+		log.Fatalf("[build-docs] mkdir %s: %v", specsDir, err)
+	}
+	if err := os.WriteFile(filepath.Join(specsDir, "openapi.yaml"), []byte(specs.OpenAPIYAML), 0o644); err != nil {
+		log.Fatalf("[build-docs] write openapi.yaml: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(specsDir, "asyncapi.yaml"), []byte(specs.AsyncAPIYAML), 0o644); err != nil {
+		log.Fatalf("[build-docs] write asyncapi.yaml: %v", err)
 	}
 	if err := os.MkdirAll(fwDir, 0o755); err != nil {
 		log.Fatalf("[build-docs] mkdir %s: %v", fwDir, err)

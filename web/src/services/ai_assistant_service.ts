@@ -14,6 +14,8 @@ export interface AIProviderInfo {
   name: string;
   binaryName: string;
   installed: boolean;
+  loggedIn: boolean;
+  account?: string;
   binaryPath?: string;
   version?: string;
   detail: string;
@@ -29,6 +31,7 @@ export interface AIAssistantConfig {
 
 export interface AIAssistantStatusResponse {
   supported: boolean;
+  available?: boolean;
   config: AIAssistantConfig;
   providers: AIProviderInfo[];
   activeConversationId?: string;
@@ -57,6 +60,7 @@ export interface AIChatMessage {
 
 export interface AIAssistantSnapshot {
   supported: boolean;
+  available: boolean;
   loaded: boolean;
   config: AIAssistantConfig;
   providers: AIProviderInfo[];
@@ -193,14 +197,16 @@ export class AiAssistantService {
   public get snapshot(): AIAssistantSnapshot {
     const eligible = this.isRuntimeEligible();
     const supported = eligible && this.serverSupported;
+    const available = supported && this.providers.some((p) => p.installed && p.loggedIn);
     return {
       supported,
+      available,
       loaded: this.loaded,
       config: { ...this.config },
       providers: this.providers.map((p) => ({ ...p })),
       activeConversationId: this.activeConversationId,
       busy: this.clientStreaming || this.serverBusy,
-      drawerOpen: supported && this.drawerOpen,
+      drawerOpen: available && this.config.enabled && this.drawerOpen,
       messages: this.messages,
       voiceSupported: this.isVoiceSupported(),
       listening: this.listening,
@@ -224,7 +230,8 @@ export class AiAssistantService {
   }
 
   public openDrawer(opts?: { startVoice?: boolean }): void {
-    if (!this.snapshot.supported) return;
+    const snap = this.snapshot;
+    if (!snap.available || !snap.config.enabled) return;
     this.drawerOpen = true;
     this.voiceError = "";
     this.emit();
@@ -670,10 +677,16 @@ export class AiAssistantService {
         speakReplies: data.config.speakReplies !== false,
       };
     }
-    this.providers = Array.isArray(data.providers) ? data.providers : [];
+    this.providers = Array.isArray(data.providers)
+      ? data.providers.map((p) => ({
+          ...p,
+          loggedIn: Boolean(p.loggedIn),
+        }))
+      : [];
     this.activeConversationId = data.activeConversationId ?? "";
     this.serverBusy = Boolean(data.busy);
-    if (!this.serverSupported || !this.config.enabled) {
+    const anyLoggedIn = this.providers.some((p) => p.installed && p.loggedIn);
+    if (!this.serverSupported || !anyLoggedIn || !this.config.enabled) {
       this.drawerOpen = false;
     }
     this.emit();

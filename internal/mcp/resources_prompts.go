@@ -115,14 +115,35 @@ func (s *Server) registerAllResources() {
 	})
 
 	s.registerResource(Resource{
+		URI:         ResOpenAPISpec,
+		Name:        "SlapRF OpenAPI 3.1 Full REST Specification",
+		Description: "Full OpenAPI 3.1.0 YAML specification for all /v1/* REST endpoints, parameters, request bodies, and schemas (also served over HTTP at GET /v1/specs/openapi.yaml).",
+		MimeType:    "application/yaml",
+		Reader: func(_ context.Context) (string, string, error) {
+			return "application/yaml", embeddedOpenAPISpec, nil
+		},
+	})
+
+	s.registerResource(Resource{
 		URI:         ResOpenAPIIndex,
 		Name:        "SlapRF OpenAPI 3.1 Endpoint Index",
-		Description: "Complete catalog of all /v1/* REST endpoints (method, path, tag, operationId, summary) callable via slaprf_api_call.",
+		Description: "Compact catalog of all /v1/* REST endpoints (method, path, tag, operationId, summary) callable via slaprf_api_call.",
 		MimeType:    "application/json",
 		Reader: func(_ context.Context) (string, string, error) {
+			slim := make([]OpenAPIOperation, len(embeddedOpenAPIOperations))
+			for i, op := range embeddedOpenAPIOperations {
+				slim[i] = OpenAPIOperation{
+					Method:      op.Method,
+					Path:        op.Path,
+					Tag:         op.Tag,
+					OperationID: op.OperationID,
+					Summary:     op.Summary,
+					SchemaRefs:  op.SchemaRefs,
+				}
+			}
 			b, _ := json.MarshalIndent(map[string]any{
-				"count":      len(embeddedOpenAPIOperations),
-				"operations": embeddedOpenAPIOperations,
+				"count":      len(slim),
+				"operations": slim,
 			}, "", "  ")
 			return "application/json", string(b), nil
 		},
@@ -131,7 +152,7 @@ func (s *Server) registerAllResources() {
 	s.registerResource(Resource{
 		URI:         ResAsyncAPISpec,
 		Name:        "SlapRF AsyncAPI 3.0 Real-Time Stream Specification",
-		Description: "Full AsyncAPI 3.0 YAML specification for /v1/ws/stream and /v1/ws/slaprf/* channels.",
+		Description: "Full AsyncAPI 3.0 YAML specification for /v1/ws/stream and /v1/ws/slaprf/* channels (also served over HTTP at GET /v1/specs/asyncapi.yaml).",
 		MimeType:    "application/yaml",
 		Reader: func(_ context.Context) (string, string, error) {
 			return "application/yaml", embeddedAsyncAPISpec, nil

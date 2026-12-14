@@ -6,7 +6,7 @@
 
 - [ ] Ran `go test ./...` locally (Go and TypeScript unit suites pass).
 - [ ] Reverted any timestamp-only diff in `internal/api/generated/version.json`.
-- [ ] Updated `docs-site/static/specs/openapi.yaml` and `docs-site/static/specs/asyncapi.yaml` (if `/v1` HTTP or WebSocket contracts changed).
+- [ ] Updated `internal/specs/openapi.yaml` and `internal/specs/asyncapi.yaml` (if `/v1` HTTP or WebSocket contracts changed).
 - [ ] Added or updated automated tests covering the change.
 
 ## License Acceptance and CLA (Required)

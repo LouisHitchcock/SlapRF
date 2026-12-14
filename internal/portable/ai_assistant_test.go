@@ -69,7 +69,7 @@ func TestAIAssistantConfigPersistenceAndStreaming(t *testing.T) {
 		args   []string
 	}
 
-	// Inject synthetic installed providers and deterministic stream-json CLI mock
+	// Inject synthetic signed-in providers and deterministic stream-json CLI mock
 	srv.aiMgr.mu.Lock()
 	srv.aiMgr.providers = []AIProviderInfo{
 		{
@@ -77,17 +77,21 @@ func TestAIAssistantConfigPersistenceAndStreaming(t *testing.T) {
 			Name:       "Antigravity",
 			BinaryName: "agy",
 			Installed:  true,
+			LoggedIn:   true,
+			Account:    "pilot@slaprf.app",
 			BinaryPath: "/mock/bin/mock-antigravity",
-			Detail:     "Mock Antigravity CLI",
+			Detail:     "Signed in as pilot@slaprf.app.",
 		},
 		{
 			ID:         AIProviderClaude,
 			Name:       "Claude Code",
 			BinaryName: "claude",
 			Installed:  true,
+			LoggedIn:   true,
+			Account:    "pilot@claude.ai",
 			BinaryPath: "/mock/bin/mock-claude",
 			Version:    "2.1.145",
-			Detail:     "Mock Claude CLI",
+			Detail:     "Signed in as pilot@claude.ai.",
 		},
 	}
 	srv.aiMgr.cfg.Enabled = true
@@ -137,7 +141,7 @@ func TestAIAssistantConfigPersistenceAndStreaming(t *testing.T) {
 	if err := json.NewDecoder(res.Body).Decode(&st); err != nil {
 		t.Fatalf("decode status: %v", err)
 	}
-	if !st.Supported || !st.Config.Enabled || st.Config.Provider != AIProviderAntigravity {
+	if !st.Supported || !st.Available || !st.Config.Enabled || st.Config.Provider != AIProviderAntigravity {
 		t.Fatalf("unexpected initial status: %+v", st)
 	}
 

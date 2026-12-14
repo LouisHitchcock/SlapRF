@@ -41,7 +41,7 @@ export class SetupView extends Component {
         <section class="settings-section" data-section-anchor="ai-mcp" data-slot="ai-mcp-section">
           <div class="settings-intro">
             <h2>AI &amp; MCP control</h2>
-            <p>Control pilots, channels, practice sessions, race heats, hardware links, and USB firmware flashing with natural language via Gemini in Chrome, Claude, Gemini CLI, or ChatGPT.</p>
+            <p>Control pilots, channels, practice sessions, race brackets, hardware links, and USB firmware flashing with natural language via the built-in AI assistant, Claude, Antigravity, Gemini CLI, or ChatGPT.</p>
           </div>
           <div class="settings-cards" data-slot="ai-mcp"></div>
         </section>
@@ -127,6 +127,10 @@ export class SetupView extends Component {
     const mgpSec = this.el.querySelector<HTMLElement>('[data-slot="multigp-section"]');
     if (mgpSec) {
       mgpSec.style.display = sim || caps.portable || lockedOut ? "" : "none";
+    }
+    const aiSec = this.el.querySelector<HTMLElement>('[data-slot="ai-mcp-section"]');
+    if (aiSec) {
+      aiSec.style.display = caps.portable ? "" : "none";
     }
     const emuSec = this.el.querySelector<HTMLElement>('[data-slot="emulator-section"]');
     if (emuSec) {

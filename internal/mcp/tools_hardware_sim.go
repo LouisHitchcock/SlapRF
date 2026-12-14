@@ -673,56 +673,188 @@ func (s *Server) registerHardwareSimAndStreamTools() {
 		},
 	})
 
-	// 34. slaprf_api_search (OpenAPI Operation Discovery)
+	// 34. slaprf_api_search (OpenAPI 3.1 REST & AsyncAPI 3.0 WebSocket Specification Discovery)
 	s.registerTool(Tool{
-		Name:        "slaprf_api_search",
-		Description: fmt.Sprintf("Search all %d SlapRF OpenAPI 3.1 REST operations by keyword, path substring, tag, or HTTP method. Pair with slaprf_api_call to invoke any endpoint directly.", len(embeddedOpenAPIOperations)),
+		Name: "slaprf_api_search",
+		Description: fmt.Sprintf(
+			"Search and read full documentation & schemas across all %d SlapRF OpenAPI 3.1 REST operations (/v1/*) and AsyncAPI 3.0 WebSocket streams (/v1/ws/*). "+
+				"Automatically includes full OpenAPI/AsyncAPI YAML request/response schemas when matchCount <= 8 or includeSchema=true. "+
+				"Full raw specs are also available at GET /v1/specs/openapi.yaml, GET /v1/specs/asyncapi.yaml, slaprf://specs/openapi, and slaprf://specs/asyncapi.",
+			len(embeddedOpenAPIOperations),
+		),
 		InputSchema: objSchema(map[string]any{
-			"query":  propString("Case-insensitive substring matched against path, operationId, tag, and summary"),
-			"tag":    propString("Optional exact or substring OpenAPI tag filter (e.g. 'Race Sessions', 'Logs', 'Storage')"),
-			"method": propEnum("Optional HTTP method filter", "GET", "POST", "PUT", "PATCH", "DELETE"),
-			"limit":  propInt("Maximum results to return (1..200, default 50)"),
+			"spec":          propEnum("Specification to search ('openapi' for REST /v1/*, 'asyncapi' for WebSocket /v1/ws/*, or 'both'; defaults to 'openapi')", "openapi", "asyncapi", "both"),
+			"query":         propString("Case-insensitive substring matched against path/address, operationId/channelId, tag, summary, and YAML schema"),
+			"operationId":   propString("Exact or substring OpenAPI operationId filter (e.g. 'editRaceBracket', 'marshalRaceHeatPilot')"),
+			"schemaName":    propString("Look up an OpenAPI or AsyncAPI component schema by name (e.g. 'BracketEditPayload', 'RaceMarshalPayload', 'RaceSetupConfig', or '*' to list all schema names)"),
+			"tag":           propString("Optional exact or substring OpenAPI tag filter (e.g. 'Race Sessions', 'AI & MCP', 'Logs', 'Storage')"),
+			"method":        propEnum("Optional HTTP method filter", "GET", "POST", "PUT", "PATCH", "DELETE"),
+			"includeSchema": propBool("Include full OpenAPI/AsyncAPI YAML spec blocks and referenced component schemas (defaults to true when matchCount <= 8 or operationId/schemaName is set)"),
+			"limit":         propInt("Maximum results to return (1..250, default 50)"),
 		}),
-		Annotations: roAnnotations("Search OpenAPI Endpoints"),
+		Annotations: roAnnotations("Search OpenAPI & AsyncAPI Specifications"),
 		Handler: func(_ context.Context, args map[string]any) (any, error) {
+			specMode := strings.ToLower(argStr(args, "spec"))
+			if specMode == "" {
+				specMode = "openapi"
+			}
 			q := strings.ToLower(argStr(args, "query"))
+			opIDFilter := strings.ToLower(argStr(args, "operationId"))
+			schemaQuery := strings.TrimSpace(argStr(args, "schemaName"))
 			tagFilter := strings.ToLower(argStr(args, "tag"))
 			methodFilter := strings.ToUpper(argStr(args, "method"))
+			explicitInc, hasExplicitInc := argBool(args, "includeSchema")
 			limit := argInt(args, "limit", 50)
 			if limit <= 0 || limit > 250 {
 				limit = 50
 			}
-			matches := make([]OpenAPIOperation, 0, 32)
-			for _, op := range embeddedOpenAPIOperations {
-				if methodFilter != "" && op.Method != methodFilter {
-					continue
+
+			out := map[string]any{
+				"specLocations": map[string]any{
+					"mcpResources":  []string{ResOpenAPISpec, ResOpenAPIIndex, ResAsyncAPISpec},
+					"httpEndpoints": []string{"/v1/specs/openapi.yaml", "/v1/specs/asyncapi.yaml", "/docs/specs/openapi.yaml", "/docs/specs/asyncapi.yaml"},
+				},
+			}
+
+			resolvedSchemas := make(map[string]string)
+			addOpenAPISchema := func(name string, allowLargeUmbrella bool) {
+				if name == "" {
+					return
 				}
-				if tagFilter != "" && !strings.Contains(strings.ToLower(op.Tag), tagFilter) {
-					continue
+				if !allowLargeUmbrella && (name == "FullStateResponse" || name == "StatusResponse") {
+					return
 				}
-				if q != "" {
-					hay := strings.ToLower(op.Method + " " + op.Path + " " + op.OperationID + " " + op.Tag + " " + op.Summary)
-					if !strings.Contains(hay, q) {
-						continue
-					}
+				if _, already := resolvedSchemas[name]; already {
+					return
 				}
-				matches = append(matches, op)
-				if len(matches) >= limit {
-					break
+				if yamlDef, ok := embeddedOpenAPISchemas[name]; ok {
+					resolvedSchemas[name] = yamlDef
 				}
 			}
-			return map[string]any{
-				"totalCatalogOperations": len(embeddedOpenAPIOperations),
-				"matchCount":             len(matches),
-				"operations":             matches,
-			}, nil
+
+			if schemaQuery != "" {
+				if schemaQuery == "*" {
+					names := make([]string, 0, len(embeddedOpenAPISchemas)+len(embeddedAsyncAPISchemas))
+					for k := range embeddedOpenAPISchemas {
+						names = append(names, k)
+					}
+					out["openApiSchemaNames"] = names
+					asyncNames := make([]string, 0, len(embeddedAsyncAPISchemas))
+					for k := range embeddedAsyncAPISchemas {
+						asyncNames = append(asyncNames, k)
+					}
+					out["asyncApiSchemaNames"] = asyncNames
+				} else {
+					sqLower := strings.ToLower(schemaQuery)
+					for k, v := range embeddedOpenAPISchemas {
+						if strings.Contains(strings.ToLower(k), sqLower) {
+							resolvedSchemas[k] = v
+						}
+					}
+					for k, v := range embeddedAsyncAPISchemas {
+						if strings.Contains(strings.ToLower(k), sqLower) {
+							if _, exists := resolvedSchemas[k]; !exists {
+								resolvedSchemas["asyncapi:"+k] = v
+							}
+						}
+					}
+				}
+			}
+
+			if specMode == "openapi" || specMode == "both" {
+				rawMatches := make([]OpenAPIOperation, 0, 32)
+				for _, op := range embeddedOpenAPIOperations {
+					if methodFilter != "" && op.Method != methodFilter {
+						continue
+					}
+					if tagFilter != "" && !strings.Contains(strings.ToLower(op.Tag), tagFilter) {
+						continue
+					}
+					if opIDFilter != "" && !strings.Contains(strings.ToLower(op.OperationID), opIDFilter) {
+						continue
+					}
+					if q != "" {
+						hay := strings.ToLower(op.Method + " " + op.Path + " " + op.OperationID + " " + op.Tag + " " + op.Summary + " " + op.SpecYAML)
+						if !strings.Contains(hay, q) {
+							continue
+						}
+					}
+					rawMatches = append(rawMatches, op)
+					if len(rawMatches) >= limit {
+						break
+					}
+				}
+
+				incSchema := explicitInc
+				if !hasExplicitInc {
+					incSchema = len(rawMatches) <= 8 || opIDFilter != ""
+				}
+
+				opsOut := make([]OpenAPIOperation, len(rawMatches))
+				for i, op := range rawMatches {
+					if incSchema {
+						opsOut[i] = op
+						for _, ref := range op.SchemaRefs {
+							addOpenAPISchema(ref, false)
+						}
+					} else {
+						opsOut[i] = OpenAPIOperation{
+							Method:      op.Method,
+							Path:        op.Path,
+							Tag:         op.Tag,
+							OperationID: op.OperationID,
+							Summary:     op.Summary,
+							SchemaRefs:  op.SchemaRefs,
+						}
+					}
+				}
+				out["totalCatalogOperations"] = len(embeddedOpenAPIOperations)
+				out["matchCount"] = len(opsOut)
+				out["operations"] = opsOut
+			}
+
+			if specMode == "asyncapi" || specMode == "both" {
+				var chanMatches []AsyncAPIChannel
+				msgMatches := make(map[string]string)
+				for _, ch := range embeddedAsyncAPIChannels {
+					if q != "" {
+						hay := strings.ToLower(ch.ChannelID + " " + ch.Address + " " + ch.Title + " " + ch.SpecYAML)
+						msgHit := false
+						for _, mr := range ch.MessageRefs {
+							if strings.Contains(strings.ToLower(mr+" "+embeddedAsyncAPIMessages[mr]), q) {
+								msgHit = true
+								msgMatches[mr] = embeddedAsyncAPIMessages[mr]
+							}
+						}
+						if !strings.Contains(hay, q) && !msgHit {
+							continue
+						}
+					}
+					chanMatches = append(chanMatches, ch)
+					for _, mr := range ch.MessageRefs {
+						if def, ok := embeddedAsyncAPIMessages[mr]; ok {
+							msgMatches[mr] = def
+						}
+					}
+				}
+				out["asyncApiChannelCount"] = len(chanMatches)
+				out["asyncApiChannels"] = chanMatches
+				if !hasExplicitInc || explicitInc {
+					out["asyncApiMessages"] = msgMatches
+				}
+			}
+
+			if len(resolvedSchemas) > 0 {
+				out["schemas"] = resolvedSchemas
+			}
+			return out, nil
 		},
 	})
 
 	// 35. slaprf_api_call (100% Verbatim REST Escape Hatch)
 	s.registerTool(Tool{
 		Name:        "slaprf_api_call",
-		Description: "Invoke any SlapRF /v1/* HTTP REST endpoint directly in-process for 100% OpenAPI coverage. For /v1/ws/* WebSocket streams, use events_wait, events_poll, telemetry_sample_rf, or MCP resource subscriptions instead.",
+		Description: "Invoke any SlapRF /v1/* HTTP REST endpoint directly in-process for 100% OpenAPI coverage. Call slaprf_api_search(query=..., includeSchema=true) first to read exact request/response schemas (or GET /v1/specs/openapi.yaml and GET /v1/specs/asyncapi.yaml). For /v1/ws/* WebSocket streams, use events_wait, events_poll, telemetry_sample_rf, or slaprf_api_search(spec='asyncapi').",
 		InputSchema: objSchema(map[string]any{
 			"method": propEnum("HTTP method", "GET", "POST", "PUT", "PATCH", "DELETE"),
 			"path":   propString("Request path (and optional query string) starting with /v1/, e.g. '/v1/race/clock' or '/v1/logs?tail=50'"),

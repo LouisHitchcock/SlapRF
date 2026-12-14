@@ -131,9 +131,12 @@ func TestOpenAPIIndexMatchesSpec(t *testing.T) {
 		t.Fatalf("initialize failed: status=%d sid=%q", code, sid)
 	}
 
-	rawSpec, err := os.ReadFile(filepath.Join("..", "..", "docs-site", "static", "specs", "openapi.yaml"))
+	rawSpec, err := os.ReadFile(filepath.Join("..", "specs", "openapi.yaml"))
 	if err != nil {
 		t.Fatalf("read openapi.yaml: %v", err)
+	}
+	if strings.Contains(string(rawSpec), "bracket:edit") || strings.Contains(string(rawSpec), "BracketEditPayload") {
+		t.Fatalf("expected monolithic bracket:edit / BracketEditPayload to be removed from internal/specs/openapi.yaml")
 	}
 	// Count HTTP methods under paths: in openapi.yaml
 	lines := strings.Split(string(rawSpec), "\n")
@@ -165,7 +168,7 @@ func TestOpenAPIIndexMatchesSpec(t *testing.T) {
 	}
 	gotTotal := int(searchRes["totalCatalogOperations"].(float64))
 	if gotTotal != specOps {
-		t.Fatalf("embedded OpenAPI index has %d operations, but docs-site/static/specs/openapi.yaml has %d; re-run `go run ./internal/mcp/gen_openapi_index.go`", gotTotal, specOps)
+		t.Fatalf("embedded OpenAPI index has %d operations, but internal/specs/openapi.yaml has %d", gotTotal, specOps)
 	}
 }
 
@@ -200,8 +203,8 @@ func TestMCPInitializeCatalogAndDomainWorkflows(t *testing.T) {
 	var rl struct {
 		Resources []mcp.Resource `json:"resources"`
 	}
-	if err := json.Unmarshal(resListResp.Result, &rl); err != nil || len(rl.Resources) != 8 {
-		t.Fatalf("expected 8 MCP resources, got %d (err=%v)", len(rl.Resources), err)
+	if err := json.Unmarshal(resListResp.Result, &rl); err != nil || len(rl.Resources) != 9 {
+		t.Fatalf("expected 9 MCP resources, got %d (err=%v)", len(rl.Resources), err)
 	}
 
 	promptResp, _, _ := postMCP(t, ts.URL, sid, "", 4, "prompts/get", map[string]any{
@@ -794,6 +797,148 @@ func TestMCPRaceConfigureAutoGeneratesBracketAndChecksInRoster(t *testing.T) {
 	finalRace, _ := p6Res["race"].(map[string]any)
 	if int(finalRace["checkedInCount"].(float64)) != 6 || int(finalRace["heatCount"].(float64)) < 5 {
 		t.Fatalf("expected 6 checked-in pilots and >= 5 generated double-elim heats, got: %s", txt)
+	}
+}
+
+func TestMCPBracketEditorControlsAndFullSpecDiscovery(t *testing.T) {
+	_, ts := newTestPortableServer(t)
+	_, sid, _ := postMCP(t, ts.URL, "", "", 1, "initialize", map[string]any{
+		"protocolVersion": mcp.LatestProtocolVersion,
+	})
+
+	// 1. Create a 6-pilot Double Elimination race
+	_, isErr, txt := callTool(t, ts.URL, sid, 2, "race_manage_session", map[string]any{
+		"action":     "create",
+		"name":       "Editor Test Cup",
+		"checkInAll": true,
+		"templateId": "double_elimination",
+	})
+	if isErr {
+		t.Fatalf("create race failed: %s", txt)
+	}
+
+	// 2. Inspect bracket lineups via race_manage_heats(action='list')
+	bkt, isErr, txt := callTool(t, ts.URL, sid, 3, "race_manage_heats", map[string]any{
+		"action": "list",
+	})
+	if isErr {
+		t.Fatalf("race_manage_heats list failed: %s", txt)
+	}
+	heats, _ := bkt["heats"].([]any)
+	if len(heats) < 2 {
+		t.Fatalf("expected >= 2 heats, got %d (%s)", len(heats), txt)
+	}
+	h0 := heats[0].(map[string]any)
+	h1 := heats[1].(map[string]any)
+	h0ID := h0["id"].(string)
+	h1ID := h1["id"].(string)
+	round0ID := h0["roundId"].(string)
+	pilotA := h0["seats"].([]any)[1].(map[string]any)["callsign"].(string)
+	pilotB := h1["seats"].([]any)[1].(map[string]any)["callsign"].(string)
+	if pilotA == "" || pilotB == "" || pilotA == pilotB {
+		t.Fatalf("expected two distinct seated callsigns, got %q and %q", pilotA, pilotB)
+	}
+
+	// 3. Swap pilots across heats by callsign (`swap_seats` -> POST /seats:swap)
+	swapRes, isErr, txt := callTool(t, ts.URL, sid, 4, "race_manage_heats", map[string]any{
+		"action": "swap_seats",
+		"pilotA": pilotA,
+		"pilotB": pilotB,
+	})
+	if isErr {
+		t.Fatalf("swap_seats by callsign failed: %s", txt)
+	}
+	afterHeats := swapRes["bracket"].(map[string]any)["heats"].([]any)
+	gotH0Seat2 := afterHeats[0].(map[string]any)["seats"].([]any)[1].(map[string]any)["callsign"].(string)
+	gotH1Seat2 := afterHeats[1].(map[string]any)["seats"].([]any)[1].(map[string]any)["callsign"].(string)
+	if gotH0Seat2 != pilotB || gotH1Seat2 != pilotA {
+		t.Fatalf("expected swapped seats (%q in %s, %q in %s), got (%q, %q)", pilotB, h0ID, pilotA, h1ID, gotH0Seat2, gotH1Seat2)
+	}
+
+	// 4. Change seat VTX channel via update_seat (`PATCH /heats/{heatId}/seats/{seatIndex}`), create a round, and append a heat to it
+	chRes, isErr, txt := callTool(t, ts.URL, sid, 5, "race_manage_heats", map[string]any{
+		"action":      "update_seat",
+		"heatId":      h0ID,
+		"seatIndex":   2,
+		"channelCode": "F4",
+	})
+	if isErr {
+		t.Fatalf("update_seat channelCode failed: %s", txt)
+	}
+	gotChanCode := chRes["bracket"].(map[string]any)["heats"].([]any)[0].(map[string]any)["seats"].([]any)[1].(map[string]any)["channelCode"].(string)
+	if gotChanCode != "F4" {
+		t.Fatalf("expected seat 2 channelCode F4, got %q", gotChanCode)
+	}
+
+	addRoundRes, isErr, txt := callTool(t, ts.URL, sid, 6, "race_manage_rounds", map[string]any{
+		"action":    "create",
+		"stageRef":  "1",
+		"title":     "Exhibition Round",
+		"heatCount": 1,
+	})
+	if isErr {
+		t.Fatalf("race_manage_rounds create failed: %s", txt)
+	}
+	roundsList := addRoundRes["bracket"].(map[string]any)["rounds"].([]any)
+	exhibitionRoundID := roundsList[len(roundsList)-1].(map[string]any)["id"].(string)
+
+	addHeatRes, isErr, txt := callTool(t, ts.URL, sid, 7, "race_manage_heats", map[string]any{
+		"action":  "add_heat",
+		"roundId": exhibitionRoundID,
+	})
+	if isErr {
+		t.Fatalf("add_heat failed: %s", txt)
+	}
+	afterExhibHeats := 0
+	for _, item := range addHeatRes["bracket"].(map[string]any)["heats"].([]any) {
+		if item.(map[string]any)["roundId"].(string) == exhibitionRoundID {
+			afterExhibHeats++
+		}
+	}
+	if afterExhibHeats != 2 {
+		t.Fatalf("expected round %s heat count 1 -> 2 after add_heat, got %d", exhibitionRoundID, afterExhibHeats)
+	}
+
+	connRes, isErr, txt := callTool(t, ts.URL, sid, 71, "race_manage_rounds", map[string]any{
+		"action":  "list_connections",
+		"roundId": round0ID,
+	})
+	if isErr || connRes["connections"] == nil {
+		t.Fatalf("race_manage_rounds list_connections failed: %s", txt)
+	}
+
+	// 5. Verify slaprf_api_search embeds RESTful seat/round/stage OpenAPI YAML + schemas AND AsyncAPI WebSocket schemas
+	openSearch, isErr, txt := callTool(t, ts.URL, sid, 8, "slaprf_api_search", map[string]any{
+		"query": "/seats/{seatIndex}",
+	})
+	if isErr {
+		t.Fatalf("slaprf_api_search openapi failed: %s", txt)
+	}
+	schemasMap, _ := openSearch["schemas"].(map[string]any)
+	seatSchema, _ := schemasMap["RaceHeatSeatUpdateRequest"].(string)
+	if !strings.Contains(seatSchema, "pilotSlotIndex") || !strings.Contains(seatSchema, "channelCode") {
+		t.Fatalf("expected resolved RaceHeatSeatUpdateRequest schema, got: %s", txt)
+	}
+
+	asyncSearch, isErr, txt := callTool(t, ts.URL, sid, 9, "slaprf_api_search", map[string]any{
+		"spec":  "asyncapi",
+		"query": "ui_rpc_request",
+	})
+	if isErr {
+		t.Fatalf("slaprf_api_search asyncapi failed: %s", txt)
+	}
+	if int(asyncSearch["asyncApiChannelCount"].(float64)) < 1 {
+		t.Fatalf("expected >= 1 matching AsyncAPI channel, got: %s", txt)
+	}
+
+	// 6. Verify HTTP GET /v1/specs/openapi.yaml and /v1/specs/asyncapi.yaml work via slaprf_api_call
+	specCall, isErr, txt := callTool(t, ts.URL, sid, 10, "slaprf_api_call", map[string]any{
+		"method": "GET",
+		"path":   "/v1/specs/openapi.yaml",
+	})
+	bodyStr, _ := specCall["text"].(string)
+	if isErr || !strings.Contains(bodyStr, "openapi: 3.1.0") {
+		t.Fatalf("GET /v1/specs/openapi.yaml failed: %s", txt)
 	}
 }
 

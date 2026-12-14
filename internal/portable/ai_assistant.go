@@ -30,10 +30,11 @@ You are embedded directly inside the SlapRF FPV Drone Gate Timer & Tournament Ra
 The user is speaking or typing to you from inside the open SlapRF application window and watching the SlapRF UI update live in real time.
 
 ## Rules
-1. Control and inspect SlapRF **exclusively** through the ` + "`slaprf`" + ` MCP server tools (` + "`system_get_overview`" + `, ` + "`timing_configure`" + `, ` + "`pilots_list`" + `, ` + "`pilots_upsert`" + `, ` + "`pilots_delete`" + `, ` + "`practice_list_sessions`" + `, ` + "`practice_manage_session`" + `, ` + "`practice_control_session`" + `, ` + "`practice_manage_pilots`" + `, ` + "`practice_manage_laps`" + `, ` + "`track_get`" + `, ` + "`track_manage_gates`" + `, ` + "`track_configure_rules`" + `, ` + "`race_list_sessions`" + `, ` + "`race_manage_session`" + `, ` + "`race_control_lifecycle`" + `, ` + "`race_manage_roster`" + `, ` + "`race_control_stage_bracket`" + `, ` + "`race_control_heat`" + `, ` + "`race_marshal_pilot`" + `, ` + "`race_get_standings`" + `, ` + "`multigp_sync`" + `, ` + "`timers_manage`" + `, ` + "`slaprf_hardware_manage`" + `, ` + "`external_hardware_manage`" + `, ` + "`firmware_manage`" + `, ` + "`ml_manage`" + `, ` + "`gatecam_manage`" + `, ` + "`sim_control`" + `, ` + "`sim_hardware_manage`" + `, ` + "`storage_manage`" + `, ` + "`logs_manage`" + `, ` + "`ui_control`" + `, ` + "`events_wait`" + `, ` + "`events_poll`" + `, ` + "`telemetry_sample_rf`" + `, ` + "`slaprf_api_search`" + `, ` + "`slaprf_api_call`" + `).
+1. Control and inspect SlapRF **exclusively** through the ` + "`slaprf`" + ` MCP server tools (` + "`system_get_overview`" + `, ` + "`timing_configure`" + `, ` + "`pilots_list`" + `, ` + "`pilots_upsert`" + `, ` + "`pilots_delete`" + `, ` + "`practice_list_sessions`" + `, ` + "`practice_manage_session`" + `, ` + "`practice_control_session`" + `, ` + "`practice_manage_pilots`" + `, ` + "`practice_manage_laps`" + `, ` + "`track_get`" + `, ` + "`track_manage_gates`" + `, ` + "`track_configure_rules`" + `, ` + "`race_list_sessions`" + `, ` + "`race_manage_session`" + `, ` + "`race_control_lifecycle`" + `, ` + "`race_manage_roster`" + `, ` + "`race_manage_stages`" + `, ` + "`race_manage_rounds`" + `, ` + "`race_manage_heats`" + `, ` + "`race_control_heat`" + `, ` + "`race_marshal_pilot`" + `, ` + "`race_get_standings`" + `, ` + "`multigp_sync`" + `, ` + "`timers_manage`" + `, ` + "`slaprf_hardware_manage`" + `, ` + "`external_hardware_manage`" + `, ` + "`firmware_manage`" + `, ` + "`ml_manage`" + `, ` + "`gatecam_manage`" + `, ` + "`sim_control`" + `, ` + "`sim_hardware_manage`" + `, ` + "`storage_manage`" + `, ` + "`logs_manage`" + `, ` + "`ui_control`" + `, ` + "`events_wait`" + `, ` + "`events_poll`" + `, ` + "`telemetry_sample_rf`" + `, ` + "`slaprf_api_search`" + `, ` + "`slaprf_api_call`" + `).
 2. Do **not** browse or modify local filesystem projects or run arbitrary shell commands.
 3. When creating a race with a specific number of pilots, check the directory/roster (` + "`pilots_list`" + ` / ` + "`race_manage_roster`" + `), ensure the exact requested pilots have ` + "`checkedIn: true`" + ` (and any extras have ` + "`checkedIn: false`" + `), and call ` + "`race_manage_session(action='configure', ...)`" + ` so the bracket heats generate on screen immediately.
-4. Keep your final spoken/written confirmation concise (1 to 3 short sentences) because the user already sees the live UI state right next to your message.
+4. For bracket, stage, round, heat, seat, or VTX channel edits in the Race Editor, use ` + "`race_manage_heats`" + ` (` + "`swap_seats`" + `, ` + "`update_seat`" + `, ` + "`clear_seat`" + `, ` + "`unlock_seat`" + `, ` + "`add_heat`" + `, ` + "`delete_heat`" + `), ` + "`race_manage_rounds`" + `, and ` + "`race_manage_stages`" + `. Whenever calling a raw ` + "`/v1/*`" + ` endpoint via ` + "`slaprf_api_call`" + `, call ` + "`slaprf_api_search(query=..., includeSchema=true)`" + ` first to read its exact OpenAPI 3.1 / AsyncAPI 3.0 YAML schema.
+5. Keep your final spoken/written confirmation concise (1 to 3 short sentences) because the user already sees the live UI state right next to your message.
 `
 
 // AIProviderID identifies a supported local CLI AI provider.
@@ -60,6 +61,8 @@ type AIProviderInfo struct {
 	Name       string       `json:"name"`
 	BinaryName string       `json:"binaryName"`
 	Installed  bool         `json:"installed"`
+	LoggedIn   bool         `json:"loggedIn"`
+	Account    string       `json:"account,omitempty"`
 	BinaryPath string       `json:"binaryPath,omitempty"`
 	Version    string       `json:"version,omitempty"`
 	Detail     string       `json:"detail"`
@@ -68,6 +71,7 @@ type AIProviderInfo struct {
 // AIAssistantStatus is returned by `GET /v1/ai/status`.
 type AIAssistantStatus struct {
 	Supported            bool              `json:"supported"`
+	Available            bool              `json:"available"`
 	Config               AIAssistantConfig `json:"config"`
 	Providers            []AIProviderInfo  `json:"providers"`
 	ActiveConversationID string            `json:"activeConversationId,omitempty"`
@@ -219,39 +223,103 @@ func probeCLIVersion(binPath string) string {
 	return line
 }
 
+func probeAgyLogin(binPath string) (bool, string) {
+	if binPath == "" {
+		return false, ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, binPath, "login", "--status").CombinedOutput()
+	if err != nil {
+		return false, ""
+	}
+	line := strings.TrimSpace(strings.Split(string(out), "\n")[0])
+	if strings.Contains(strings.ToLower(line), "not signed in") || strings.Contains(strings.ToLower(line), "logged out") {
+		return false, ""
+	}
+	account := line
+	if idx := strings.Index(strings.ToLower(line), "signed in as "); idx >= 0 {
+		account = strings.TrimSpace(line[idx+len("signed in as "):])
+		if pIdx := strings.Index(account, " ("); pIdx > 0 {
+			account = strings.TrimSpace(account[:pIdx])
+		}
+		account = strings.TrimSuffix(account, ".")
+	}
+	return true, account
+}
+
+func probeClaudeLogin(binPath string) (bool, string) {
+	if binPath == "" {
+		return false, ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, binPath, "auth", "status").CombinedOutput()
+	if len(out) == 0 && err != nil {
+		return false, ""
+	}
+	var parsed struct {
+		LoggedIn bool   `json:"loggedIn"`
+		Email    string `json:"email"`
+	}
+	if jErr := json.Unmarshal(bytes.TrimSpace(out), &parsed); jErr == nil {
+		return parsed.LoggedIn, strings.TrimSpace(parsed.Email)
+	}
+	return false, ""
+}
+
 func discoverHostAIProviders() []AIProviderInfo {
 	agyPath := lookupCLIBinary("agy")
+	agyLoggedIn, agyAccount := probeAgyLogin(agyPath)
 	agyInfo := AIProviderInfo{
 		ID:         AIProviderAntigravity,
 		Name:       "Antigravity",
 		BinaryName: "agy",
 		Installed:  agyPath != "",
+		LoggedIn:   agyLoggedIn,
+		Account:    agyAccount,
 		BinaryPath: agyPath,
-		Detail:     "Uses your signed-in Google Antigravity account via the local agy CLI.",
+		Detail:     "Signed in via local Antigravity CLI.",
 	}
 	if agyPath == "" {
-		agyInfo.Detail = "Install the Antigravity CLI (agy) and sign in once to use Google Antigravity."
+		agyInfo.Detail = "Antigravity CLI (agy) is not installed."
+	} else if !agyLoggedIn {
+		agyInfo.Detail = "Antigravity CLI (agy) is installed, not signed in."
+	} else if agyAccount != "" {
+		agyInfo.Detail = fmt.Sprintf("Signed in as %s.", agyAccount)
 	}
 
 	claudePath := lookupCLIBinary("claude")
 	claudeVer := probeCLIVersion(claudePath)
+	claudeLoggedIn, claudeAccount := probeClaudeLogin(claudePath)
 	claudeInfo := AIProviderInfo{
 		ID:         AIProviderClaude,
 		Name:       "Claude Code",
 		BinaryName: "claude",
 		Installed:  claudePath != "",
+		LoggedIn:   claudeLoggedIn,
+		Account:    claudeAccount,
 		BinaryPath: claudePath,
 		Version:    claudeVer,
-		Detail:     "Uses your signed-in Claude Pro / Max account via the local claude CLI.",
+		Detail:     "Signed in via local Claude Code CLI.",
 	}
 	if claudePath == "" {
-		claudeInfo.Detail = "Install Claude Code (claude) and sign in with a Claude Pro / Max account."
+		claudeInfo.Detail = "Claude Code CLI (claude) is not installed."
+	} else if !claudeLoggedIn {
+		claudeInfo.Detail = "Claude Code CLI (claude) is installed, not signed in."
+	} else if claudeAccount != "" {
+		claudeInfo.Detail = fmt.Sprintf("Signed in as %s.", claudeAccount)
 	}
 
 	return []AIProviderInfo{agyInfo, claudeInfo}
 }
 
 func (m *aiAssistantManager) defaultProviderLocked() AIProviderID {
+	for _, p := range m.providers {
+		if p.Installed && p.LoggedIn {
+			return p.ID
+		}
+	}
 	for _, p := range m.providers {
 		if p.Installed {
 			return p.ID
@@ -260,10 +328,19 @@ func (m *aiAssistantManager) defaultProviderLocked() AIProviderID {
 	return AIProviderAntigravity
 }
 
-func (m *aiAssistantManager) anyInstalledLocked() bool {
+func (m *aiAssistantManager) anyLoggedInLocked() bool {
 	for _, p := range m.providers {
-		if p.Installed {
+		if p.Installed && p.LoggedIn {
 			return true
+		}
+	}
+	return false
+}
+
+func (m *aiAssistantManager) isProviderLoggedInLocked(id AIProviderID) bool {
+	for _, p := range m.providers {
+		if p.ID == id {
+			return p.Installed && p.LoggedIn
 		}
 	}
 	return false
@@ -294,7 +371,7 @@ func (m *aiAssistantManager) loadConfig() {
 	defer m.mu.Unlock()
 
 	def := AIAssistantConfig{
-		Enabled:      m.anyInstalledLocked(),
+		Enabled:      m.anyLoggedInLocked(),
 		Provider:     m.defaultProviderLocked(),
 		Effort:       "low",
 		SpeakReplies: true,
@@ -304,11 +381,11 @@ func (m *aiAssistantManager) loadConfig() {
 		if ok, err := m.store.GetJSON(storageKeyAIAssistantConfig, &saved); err == nil && ok {
 			saved.Provider = normalizeAIProvider(saved.Provider)
 			saved.Effort = normalizeAIEffort(saved.Effort)
-			if !saved.ExplicitSave && m.anyInstalledLocked() {
+			if !saved.ExplicitSave && m.anyLoggedInLocked() {
 				saved.Enabled = true
 			}
-			// If saved provider is not installed, fall back to an installed one automatically
-			if !m.isProviderInstalledLocked(saved.Provider) && m.anyInstalledLocked() {
+			// Fall back to a signed-in provider automatically if saved provider is not logged in
+			if !m.isProviderLoggedInLocked(saved.Provider) && m.anyLoggedInLocked() {
 				saved.Provider = m.defaultProviderLocked()
 			}
 			m.cfg = saved
@@ -316,15 +393,6 @@ func (m *aiAssistantManager) loadConfig() {
 		}
 	}
 	m.cfg = def
-}
-
-func (m *aiAssistantManager) isProviderInstalledLocked(id AIProviderID) bool {
-	for _, p := range m.providers {
-		if p.ID == id {
-			return p.Installed
-		}
-	}
-	return false
 }
 
 func (m *aiAssistantManager) providerInfoLocked(id AIProviderID) (AIProviderInfo, bool) {
@@ -345,6 +413,7 @@ func (m *aiAssistantManager) snapshot(refreshBinaries bool) AIAssistantStatus {
 	if !supported {
 		return AIAssistantStatus{
 			Supported: false,
+			Available: false,
 			Config:    AIAssistantConfig{Enabled: false, Provider: AIProviderAntigravity, Effort: "low"},
 			Providers: []AIProviderInfo{},
 		}
@@ -357,10 +426,10 @@ func (m *aiAssistantManager) snapshot(refreshBinaries bool) AIAssistantStatus {
 	defer m.mu.Unlock()
 	if refreshBinaries {
 		m.providers = refreshed
-		if !m.cfg.ExplicitSave && m.anyInstalledLocked() {
+		if !m.cfg.ExplicitSave && m.anyLoggedInLocked() {
 			m.cfg.Enabled = true
 		}
-		if !m.isProviderInstalledLocked(m.cfg.Provider) && m.anyInstalledLocked() {
+		if !m.isProviderLoggedInLocked(m.cfg.Provider) && m.anyLoggedInLocked() {
 			m.cfg.Provider = m.defaultProviderLocked()
 		}
 	}
@@ -368,6 +437,7 @@ func (m *aiAssistantManager) snapshot(refreshBinaries bool) AIAssistantStatus {
 	copy(provs, m.providers)
 	return AIAssistantStatus{
 		Supported:            true,
+		Available:            m.anyLoggedInLocked(),
 		Config:               m.cfg,
 		Providers:            provs,
 		ActiveConversationID: m.convByProvider[m.cfg.Provider],
@@ -578,10 +648,11 @@ func (s *Server) handleAIChatStream(w http.ResponseWriter, r *http.Request) {
 		providerID = normalizeAIProvider(AIProviderID(req.Provider))
 	}
 	provInfo, ok := s.aiMgr.providerInfoLocked(providerID)
-	if !ok || !provInfo.Installed || provInfo.BinaryPath == "" {
+	if !ok || !provInfo.Installed || !provInfo.LoggedIn || provInfo.BinaryPath == "" {
 		s.aiMgr.mu.Unlock()
+		msg := fmt.Sprintf("%s CLI (%s) is not installed or not signed in on this machine", provInfo.Name, provInfo.BinaryName)
 		writeJSONNoStore(w, http.StatusUnprocessableEntity, map[string]any{
-			"error": fmt.Sprintf("%s CLI (%s) is not installed on this machine", provInfo.Name, provInfo.BinaryName),
+			"error": msg,
 		})
 		return
 	}

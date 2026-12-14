@@ -1407,13 +1407,208 @@ export class ApiClient {
   public async bracketEdit(payload: BracketEditPayload): Promise<RaceTournamentState> {
     const targetRaceId = (payload.raceId || this.viewingRaceId || "").trim();
     const sid = encodeURIComponent(targetRaceId || "current");
-    this.store.hydrate(
-      await this.transport.request<FullStateResponse>(
-        "POST",
-        `/v1/race/sessions/${sid}/bracket:edit`,
-        payload
-      )
+    const stageRef = encodeURIComponent(
+      payload.stageId || (payload.stageIndex && payload.stageIndex > 0 ? String(payload.stageIndex) : "current")
     );
+
+    let res: FullStateResponse;
+    switch (payload.action) {
+      case "apply_template":
+      case "start_custom":
+        res = await this.transport.request<FullStateResponse>(
+          "POST",
+          `/v1/race/sessions/${sid}:applyTemplate`,
+          {
+            templateId: payload.action === "start_custom" ? "custom" : payload.templateId,
+            pilotsPerHeat: payload.pilotsPerHeat,
+            targetLaps: payload.targetLaps,
+            timeLimitSec: payload.timeLimitSec,
+          }
+        );
+        break;
+      case "add_stage":
+        res = await this.transport.request<FullStateResponse>(
+          "POST",
+          `/v1/race/sessions/${sid}/stages`,
+          { title: payload.title, stageFormat: payload.stageFormat }
+        );
+        break;
+      case "rename_stage":
+      case "update_stage_settings":
+        res = await this.transport.request<FullStateResponse>(
+          "PATCH",
+          `/v1/race/sessions/${sid}/stages/${stageRef}`,
+          payload
+        );
+        break;
+      case "remove_stage":
+        res = await this.transport.request<FullStateResponse>(
+          "DELETE",
+          `/v1/race/sessions/${sid}/stages/${stageRef}`
+        );
+        break;
+      case "add_qualifying_round":
+        res = await this.transport.request<FullStateResponse>(
+          "POST",
+          `/v1/race/sessions/${sid}/stages/${stageRef}:addQualifyingRound`,
+          {}
+        );
+        break;
+      case "set_finals_structure":
+        res = await this.transport.request<FullStateResponse>(
+          "POST",
+          `/v1/race/sessions/${sid}/stages/${stageRef}:applyFinalsTemplate`,
+          {
+            templateId: payload.templateId,
+            finalsFormat: payload.finalsFormat,
+            aceWinsRequired: payload.aceWinsRequired,
+            winnersAdvantageAce: payload.winnersAdvantageAce,
+            finalsHeats: payload.finalsHeats,
+          }
+        );
+        break;
+      case "open_qual_enqueue":
+        res = await this.transport.request<FullStateResponse>(
+          "POST",
+          `/v1/race/sessions/${sid}/stages/${stageRef}/queue:enqueue`,
+          { pilotSlotIndex: payload.pilotSlotIndex, forceImmediate: payload.forceImmediate }
+        );
+        break;
+      case "open_qual_enqueue_all":
+        res = await this.transport.request<FullStateResponse>(
+          "POST",
+          `/v1/race/sessions/${sid}/stages/${stageRef}/queue:enqueueAll`,
+          {}
+        );
+        break;
+      case "open_qual_dequeue":
+        res = await this.transport.request<FullStateResponse>(
+          "POST",
+          `/v1/race/sessions/${sid}/stages/${stageRef}/queue:dequeue`,
+          {
+            pilotSlotIndex: payload.pilotSlotIndex,
+            heatId: payload.heatId,
+            seatIndex: payload.seatIndex,
+          }
+        );
+        break;
+      case "add_round":
+        res = await this.transport.request<FullStateResponse>(
+          "POST",
+          `/v1/race/sessions/${sid}/stages/${stageRef}/rounds`,
+          payload
+        );
+        break;
+      case "update_round":
+      case "set_round_seed":
+        res = await this.transport.request<FullStateResponse>(
+          "PATCH",
+          `/v1/race/sessions/${sid}/rounds/${encodeURIComponent(payload.roundId || "")}`,
+          payload
+        );
+        break;
+      case "delete_round":
+        res = await this.transport.request<FullStateResponse>(
+          "DELETE",
+          `/v1/race/sessions/${sid}/rounds/${encodeURIComponent(payload.roundId || "")}`
+        );
+        break;
+      case "duplicate_round":
+      case "reshuffle_round": {
+        const verb = payload.action === "duplicate_round" ? "duplicate" : "reshuffle";
+        res = await this.transport.request<FullStateResponse>(
+          "POST",
+          `/v1/race/sessions/${sid}/rounds/${encodeURIComponent(payload.roundId || "")}:${verb}`,
+          {}
+        );
+        break;
+      }
+      case "connect_rounds":
+        res = await this.transport.request<FullStateResponse>(
+          "POST",
+          `/v1/race/sessions/${sid}/rounds/${encodeURIComponent(payload.fromRoundId || "")}/connections`,
+          {
+            toRoundId: payload.toRoundId,
+            fromPort: payload.fromPort,
+            toPort: payload.toPort,
+            mode: payload.linkMode,
+            count: payload.advanceCount,
+            seedStart: payload.seedStart,
+            seedEnd: payload.seedEnd,
+            distribution: payload.distribution,
+          }
+        );
+        break;
+      case "add_heat":
+        res = await this.transport.request<FullStateResponse>(
+          "POST",
+          `/v1/race/sessions/${sid}/rounds/${encodeURIComponent(payload.roundId || "")}/heats`,
+          {}
+        );
+        break;
+      case "delete_heat":
+        res = await this.transport.request<FullStateResponse>(
+          "DELETE",
+          `/v1/race/sessions/${sid}/heats/${encodeURIComponent(payload.heatId || "")}`
+        );
+        break;
+      case "assign_pilot_seat":
+      case "set_seat_channel":
+      case "set_seat_feeder":
+      case "assign_seat_stage_seed":
+        res = await this.transport.request<FullStateResponse>(
+          "PATCH",
+          `/v1/race/sessions/${sid}/heats/${encodeURIComponent(payload.heatId || "")}/seats/${payload.seatIndex ?? 0}`,
+          {
+            pilotSlotIndex: payload.pilotSlotIndex,
+            band: payload.band,
+            channel: payload.channel,
+            fromHeatId: payload.fromHeatId,
+            fromRank: payload.fromRank,
+            fromStandingsRank: payload.fromStandingsRank,
+            fromStageSeed: payload.fromStageSeed,
+          }
+        );
+        break;
+      case "clear_seat":
+      case "unlock_seat": {
+        const seatVerb = payload.action === "clear_seat" ? "clear" : "unlock";
+        res = await this.transport.request<FullStateResponse>(
+          "POST",
+          `/v1/race/sessions/${sid}/heats/${encodeURIComponent(payload.heatId || "")}/seats/${payload.seatIndex ?? 0}:${seatVerb}`,
+          {}
+        );
+        break;
+      }
+      case "move_or_swap_seat":
+        res = await this.transport.request<FullStateResponse>(
+          "POST",
+          `/v1/race/sessions/${sid}/seats:swap`,
+          {
+            fromHeatId: payload.fromHeatId,
+            fromSeatIndex: payload.fromSeatIndex,
+            toHeatId: payload.toHeatId,
+            toSeatIndex: payload.toSeatIndex,
+          }
+        );
+        break;
+      case "auto_seat_pilot":
+        res = await this.transport.request<FullStateResponse>(
+          "POST",
+          `/v1/race/sessions/${sid}/seats:autoAssign`,
+          { pilotSlotIndex: payload.pilotSlotIndex }
+        );
+        break;
+      default:
+        res = await this.transport.request<FullStateResponse>(
+          "POST",
+          `/v1/race/sessions/${sid}/bracket:edit`,
+          payload
+        );
+        break;
+    }
+
+    this.store.hydrate(res);
     this.transport.pushHubChannels();
     return this.resolveRaceFromStore(targetRaceId);
   }

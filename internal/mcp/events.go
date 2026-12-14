@@ -22,6 +22,7 @@ const (
 	ResLiveEvents   = "slaprf://live/events"
 	ResLiveHardware = "slaprf://live/hardware"
 	ResRecentLogs   = "slaprf://logs/recent"
+	ResOpenAPISpec  = "slaprf://specs/openapi"
 	ResOpenAPIIndex = "slaprf://specs/openapi-index"
 	ResAsyncAPISpec = "slaprf://specs/asyncapi"
 )

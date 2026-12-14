@@ -87,5 +87,6 @@ slaprf.log*
 /docs-site/static/js/docs-dsp-chart.js
 /docs-site/static/firmware/
 /docs-site/static/models/
+/docs-site/static/specs/
 /docs-site/static/benchmarks/
 /docs-site/data/benchmarks.json

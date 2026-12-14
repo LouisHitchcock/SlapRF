@@ -406,6 +406,225 @@ func normalizeTrackScope(args map[string]any) (string, error) {
 	return sc, nil
 }
 
+func formatBandChannelCode(bandNum int, chNum int) string {
+	if chNum <= 0 {
+		return "OFF"
+	}
+	prefix := "R"
+	switch domain.Band(bandNum) {
+	case domain.BandFatshark:
+		prefix = "F"
+	case domain.BandBoscamE:
+		prefix = "E"
+	case domain.BandBoscamA:
+		prefix = "A"
+	case domain.BandIMD6:
+		prefix = "I"
+	case domain.BandBoscamB:
+		prefix = "B"
+	}
+	return fmt.Sprintf("%s%d", prefix, chNum)
+}
+
+func summarizeRaceBracketMap(rs map[string]any) map[string]any {
+	if rs == nil {
+		return nil
+	}
+	var stages []map[string]any
+	if rawStages, ok := rs["stages"].([]any); ok {
+		for _, item := range rawStages {
+			sm, _ := item.(map[string]any)
+			if sm == nil {
+				continue
+			}
+			stages = append(stages, map[string]any{
+				"id":          sm["id"],
+				"stageIndex":  sm["stageIndex"],
+				"title":       sm["title"],
+				"stageFormat": sm["stageFormat"],
+				"status":      sm["status"],
+				"settings":    sm["settings"],
+			})
+		}
+	}
+	var rounds []map[string]any
+	if rawRounds, ok := rs["rounds"].([]any); ok {
+		for _, item := range rawRounds {
+			rm, _ := item.(map[string]any)
+			if rm == nil {
+				continue
+			}
+			rounds = append(rounds, map[string]any{
+				"id":            rm["id"],
+				"stageIndex":    rm["stageIndex"],
+				"column":        rm["column"],
+				"bracketLane":   rm["bracketLane"],
+				"title":         rm["title"],
+				"stageFormat":   rm["stageFormat"],
+				"targetHeats":   rm["targetHeats"],
+				"pilotsPerHeat": rm["pilotsPerHeat"],
+				"targetLaps":    rm["targetLaps"],
+				"timeLimitSec":  rm["timeLimitSec"],
+			})
+		}
+	}
+	var heats []map[string]any
+	if rawHeats, ok := rs["heats"].([]any); ok {
+		for _, item := range rawHeats {
+			hm, _ := item.(map[string]any)
+			if hm == nil {
+				continue
+			}
+			var seats []map[string]any
+			if rawSeats, ok := hm["seats"].([]any); ok {
+				for _, sItem := range rawSeats {
+					sm, _ := sItem.(map[string]any)
+					if sm == nil {
+						continue
+					}
+					bNum := argInt(sm, "band", 1)
+					cNum := argInt(sm, "channel", 0)
+					seats = append(seats, map[string]any{
+						"seatIndex":      sm["seatIndex"],
+						"pilotSlotIndex": sm["pilotSlotIndex"],
+						"callsign":       sm["callsign"],
+						"channelCode":    formatBandChannelCode(bNum, cNum),
+						"band":           bNum,
+						"channel":        cNum,
+						"frequencyMhz":   sm["frequencyMhz"],
+						"seed":           sm["seed"],
+						"sourceLabel":    sm["sourceLabel"],
+						"status":         sm["status"],
+						"manualLock":     sm["manualLock"],
+					})
+				}
+			}
+			heats = append(heats, map[string]any{
+				"id":          hm["id"],
+				"shortLabel":  hm["shortLabel"],
+				"title":       hm["title"],
+				"roundId":     hm["roundId"],
+				"stageIndex":  hm["stageIndex"],
+				"stageFormat": hm["stageFormat"],
+				"bracketLane": hm["bracketLane"],
+				"state":       hm["state"],
+				"seats":       seats,
+			})
+		}
+	}
+	return map[string]any{
+		"summary":          summarizeRaceStateMap(rs),
+		"stages":           stages,
+		"stageConnections": rs["stageConnections"],
+		"rounds":           rounds,
+		"connections":      rs["connections"],
+		"heats":            heats,
+	}
+}
+
+func (s *Server) resolvePilotSlot(ctx context.Context, slotIndex int, callsign string, raceSessionID string) (int, error) {
+	if slotIndex > 0 {
+		return slotIndex, nil
+	}
+	cs := strings.TrimSpace(callsign)
+	if cs == "" {
+		return 0, errors.New("provide slotIndex (or pilotSlotIndex) or callsign")
+	}
+	if n, err := strconv.Atoi(cs); err == nil && n > 0 {
+		return n, nil
+	}
+	if raceSessionID != "" {
+		if _, val, err := s.callAPIJSON(ctx, "GET", fmt.Sprintf("/v1/race/sessions/%s/pilots", raceSessionID), nil); err == nil {
+			if arr, ok := val.([]any); ok {
+				for _, item := range arr {
+					pm, _ := item.(map[string]any)
+					if pm != nil && strings.EqualFold(strings.TrimSpace(argStr(pm, "callsign")), cs) {
+						if idx := argInt(pm, "slotIndex", 0); idx > 0 {
+							return idx, nil
+						}
+					}
+				}
+			}
+		}
+	}
+	_, val, err := s.callAPIJSON(ctx, "GET", "/v1/pilots", nil)
+	if err != nil {
+		return 0, err
+	}
+	if arr, ok := val.([]any); ok {
+		for _, item := range arr {
+			pm, _ := item.(map[string]any)
+			if pm != nil && strings.EqualFold(strings.TrimSpace(argStr(pm, "callsign")), cs) {
+				if idx := argInt(pm, "slotIndex", 0); idx > 0 {
+					return idx, nil
+				}
+			}
+		}
+	}
+	return 0, fmt.Errorf("pilot %q not found", cs)
+}
+
+func findPilotSeatInUnstartedHeat(rs map[string]any, query string, roundFilter string, stageFilter int) (string, int, error) {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return "", 0, errors.New("empty pilot query")
+	}
+	wantSlot, slotErr := strconv.Atoi(q)
+	rawHeats, _ := rs["heats"].([]any)
+	type candidate struct {
+		heatID    string
+		heatLabel string
+		seatIndex int
+	}
+	var matches []candidate
+	for _, item := range rawHeats {
+		hm, _ := item.(map[string]any)
+		if hm == nil {
+			continue
+		}
+		st := strings.ToLower(argStr(hm, "state"))
+		if st != "" && st != "waiting" && st != "ready" && st != "staged" && st != "pending" {
+			continue
+		}
+		if roundFilter != "" && !strings.EqualFold(argStr(hm, "roundId"), roundFilter) {
+			continue
+		}
+		if stageFilter > 0 && argInt(hm, "stageIndex", 0) != stageFilter {
+			continue
+		}
+		rawSeats, _ := hm["seats"].([]any)
+		for _, sItem := range rawSeats {
+			sm, _ := sItem.(map[string]any)
+			if sm == nil {
+				continue
+			}
+			pSlot := argInt(sm, "pilotSlotIndex", 0)
+			if pSlot <= 0 {
+				continue
+			}
+			pCall := strings.TrimSpace(argStr(sm, "callsign"))
+			if (slotErr == nil && wantSlot > 0 && pSlot == wantSlot) || strings.EqualFold(pCall, q) {
+				matches = append(matches, candidate{
+					heatID:    argStr(hm, "id"),
+					heatLabel: argStr(hm, "shortLabel"),
+					seatIndex: argInt(sm, "seatIndex", 0),
+				})
+			}
+		}
+	}
+	if len(matches) == 0 {
+		return "", 0, fmt.Errorf("pilot %q is not seated in any unstarted heat", q)
+	}
+	if len(matches) > 1 {
+		var locs []string
+		for _, c := range matches {
+			locs = append(locs, fmt.Sprintf("%s seat %d (heatId=%q)", c.heatLabel, c.seatIndex, c.heatID))
+		}
+		return "", 0, fmt.Errorf("pilot %q appears in multiple unstarted heats (%s); pass roundId or explicit fromHeatId/fromSeatIndex/toHeatId/toSeatIndex", q, strings.Join(locs, ", "))
+	}
+	return matches[0].heatID, matches[0].seatIndex, nil
+}
+
 func (s *Server) registerDomainTools() {
 	// 1. system_get_overview
 	s.registerTool(Tool{
@@ -785,21 +1004,57 @@ func (s *Server) registerDomainTools() {
 	// 10. practice_control_session
 	s.registerTool(Tool{
 		Name:        "practice_control_session",
-		Description: "Start, pause, resume, stop (complete), or clear laps on a practice session (/v1/practice/sessions/{sessionId}:{start|pause|resume|stop|clearLaps}). Automatically arms/disarms timing as appropriate.",
+		Description: "Start, pause, resume, stop (complete), or clear laps on a practice session, configure Auto-Pack Loop ('set_pack_loop'), seal & split the current pack ('split_pack'), or mark a session verified for AI detector training ('set_training_verified').",
 		InputSchema: objSchema(map[string]any{
-			"action":         propEnum("Lifecycle control verb", "start", "pause", "resume", "stop", "clear_laps"),
-			"sessionId":      propString("Practice sessionId (defaults to 'current')"),
-			"preemptOngoing": propBool("Set true to automatically pause an active race or other session when starting/resuming"),
+			"action":           propEnum("Lifecycle or pack control verb", "start", "pause", "resume", "stop", "clear_laps", "set_pack_loop", "split_pack", "set_training_verified"),
+			"sessionId":        propString("Practice sessionId (defaults to 'current')"),
+			"preemptOngoing":   propBool("Set true to automatically pause an active race or other session when starting/resuming"),
+			"packLoopEnabled":  propBool("Enable or disable automatic quiet-track pack splitting when action='set_pack_loop'"),
+			"packLoopQuietSec": propInt("Quiet seconds before sealing a pack when action='set_pack_loop' (e.g. 20)"),
+			"trainingVerified": propBool("Mark session verified (true) or unverified (false) for AI detector training when action='set_training_verified'"),
 		}, "action"),
-		Annotations: mutAnnotations("Control Practice Session Lifecycle", false),
+		Annotations: mutAnnotations("Control Practice Session Lifecycle & Pack Loop", false),
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			act := argStr(args, "action")
+			preempt, _ := argBool(args, "preemptOngoing")
+			sid := defaultSessionID(args)
+			switch act {
+			case "set_pack_loop":
+				body := map[string]any{"preemptOngoing": preempt}
+				if en, ok := argBool(args, "packLoopEnabled"); ok {
+					body["packLoopEnabled"] = en
+				}
+				if _, ok := args["packLoopQuietSec"]; ok {
+					body["packLoopQuietSec"] = argInt(args, "packLoopQuietSec", 20)
+				}
+				m, _, err := s.callAPIJSON(ctx, "PUT", "/v1/practice/pack-loop", body)
+				if err != nil {
+					return nil, err
+				}
+				s.followUI(ctx, args, "practice", "session", extractPracticeFollowID(m, sid))
+				return compactStateResult("practice_set_pack_loop", m, "practice"), nil
+			case "split_pack":
+				m, _, err := s.callAPIJSON(ctx, "POST", "/v1/practice/pack-loop:split", map[string]any{})
+				if err != nil {
+					return nil, err
+				}
+				s.followUI(ctx, args, "practice", "session", extractPracticeFollowID(m, sid))
+				return compactStateResult("practice_split_pack", m, "practice"), nil
+			case "set_training_verified":
+				ver, ok := argBool(args, "trainingVerified")
+				if !ok {
+					ver = true
+				}
+				m, _, err := s.callAPIJSON(ctx, "PATCH", "/v1/practice/sessions/"+url.PathEscape(sid), map[string]any{"trainingVerified": ver})
+				if err != nil {
+					return nil, err
+				}
+				return compactStateResult("practice_set_training_verified", m, "practice"), nil
+			}
 			verb := act
 			if act == "clear_laps" {
 				verb = "clearLaps"
 			}
-			preempt, _ := argBool(args, "preemptOngoing")
-			sid := defaultSessionID(args)
 			path := fmt.Sprintf("/v1/practice/sessions/%s:%s", url.PathEscape(sid), verb)
 			m, _, err := s.callAPIJSON(ctx, "POST", path, map[string]any{"preemptOngoing": preempt})
 			if err != nil {
@@ -813,12 +1068,12 @@ func (s *Server) registerDomainTools() {
 	// 11. practice_manage_pilots
 	s.registerTool(Tool{
 		Name:        "practice_manage_pilots",
-		Description: "List, add, change band/channel (supports channelCode like 'R1'..'R8' or 'F4'), or remove pilots in a practice session.",
+		Description: "List, add, change band/channel (supports channelCode like 'R1'..'R8' or 'F4', and identifies pilots by slotIndex OR callsign), or remove pilots in a practice session.",
 		InputSchema: objSchema(map[string]any{
 			"action":       propEnum("Practice pilot action", "list", "add", "set_channel", "remove"),
 			"sessionId":    propString("Practice sessionId (defaults to 'current')"),
-			"slotIndex":    propInt("Pilot slotIndex (for add existing pilot, set_channel, or remove)"),
-			"callsign":     propString("Callsign when creating a brand-new pilot inline during add"),
+			"slotIndex":    propInt("Pilot slotIndex (optional if callsign is provided for set_channel or remove)"),
+			"callsign":     propString("Pilot callsign (creates inline during add, or resolves existing pilot during set_channel/remove)"),
 			"phoneticName": propString("Optional phonetic pronunciation for add"),
 			"channelCode":  propString("Channel shorthand such as 'R1', 'R5', 'F2', 'E1', or 'OFF'"),
 			"band":         propString("Band ('R', 'F', 'E', 'A', 'I', 'B' or 1..6)"),
@@ -858,9 +1113,9 @@ func (s *Server) registerDomainTools() {
 				}
 				return compactStateResult("add_practice_pilot", m, "practice"), nil
 			case "set_channel":
-				slot := argInt(args, "slotIndex", 0)
-				if slot <= 0 {
-					return nil, errors.New("slotIndex is required for set_channel")
+				slot, err := s.resolvePilotSlot(ctx, argInt(args, "slotIndex", 0), argStr(args, "callsign"), "")
+				if err != nil {
+					return nil, err
 				}
 				band, ch, hasChan, err := parseChannelArgs(args)
 				if err != nil {
@@ -878,9 +1133,9 @@ func (s *Server) registerDomainTools() {
 				}
 				return compactStateResult("set_practice_pilot_channel", m, "practice"), nil
 			case "remove":
-				slot := argInt(args, "slotIndex", 0)
-				if slot <= 0 {
-					return nil, errors.New("slotIndex is required for remove")
+				slot, err := s.resolvePilotSlot(ctx, argInt(args, "slotIndex", 0), argStr(args, "callsign"), "")
+				if err != nil {
+					return nil, err
 				}
 				m, _, err := s.callAPIJSON(ctx, "DELETE", fmt.Sprintf("/v1/practice/sessions/%s/pilots/%d", sid, slot), nil)
 				if err != nil {
@@ -896,28 +1151,40 @@ func (s *Server) registerDomainTools() {
 	// 12. practice_manage_laps
 	s.registerTool(Tool{
 		Name:        "practice_manage_laps",
-		Description: "Inspect or curate recorded laps and crossings in a practice session: list laps, toggle/set lap validity, delete a single lap, clear laps (for one pilot or all pilots), or adjust a gate crossing timestamp.",
+		Description: "Inspect or curate recorded laps, gate crossings, manual pack breaks, and filtered detections in a practice session (full coverage of the Practice Lap & Waveform Editor UI).",
 		InputSchema: objSchema(map[string]any{
-			"action":      propEnum("Practice lap/crossing action", "list", "toggle_lap", "set_invalidated", "delete_lap", "clear_laps", "adjust_crossing"),
+			"action":      propEnum("Practice lap/crossing/break action", "list", "toggle_lap", "set_invalidated", "delete_lap", "clear_laps", "add_crossing", "adjust_crossing", "delete_crossing", "add_break", "adjust_break", "delete_break", "delete_filtered"),
 			"sessionId":   propString("Practice sessionId (defaults to 'current')"),
 			"lapId":       propInt("Target lapId for toggle_lap, set_invalidated, or delete_lap"),
 			"invalidated": propBool("Target invalidated state when action='set_invalidated'"),
-			"slotIndex":   propInt("Optional pilot slotIndex filter for list or clear_laps"),
-			"eventId":     propInt("Crossing eventId when action='adjust_crossing'"),
-			"timestampUs": propInt("Adjusted crossing timestamp in microseconds when action='adjust_crossing'"),
-			"peakRssiDbm": propNumber("Optional adjusted peak RSSI dBm when action='adjust_crossing'"),
+			"slotIndex":   propInt("Pilot slotIndex for list/clear_laps, add_crossing, add_break, or delete_filtered"),
+			"callsign":    propString("Optional pilot callsign (resolved to slotIndex if slotIndex is omitted)"),
+			"gateId":      propInt("Course gateId (1..255, defaults to 1) for add_crossing or delete_filtered"),
+			"eventId":     propInt("Crossing eventId when action='adjust_crossing' or 'delete_crossing'"),
+			"breakId":     propInt("Manual pack breakId when action='adjust_break' or 'delete_break'"),
+			"timestampUs": propInt("Timestamp in microseconds for add_crossing, adjust_crossing, add_break, adjust_break, or delete_filtered"),
+			"peakRssiDbm": propNumber("Optional peak RSSI dBm for add_crossing or adjust_crossing"),
 		}, "action"),
-		Annotations: mutAnnotations("Manage Practice Laps & Crossings", false),
+		Annotations: mutAnnotations("Manage Practice Laps, Crossings & Breaks", false),
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			act := argStr(args, "action")
 			sid := url.PathEscape(defaultSessionID(args))
+			resolveOptSlot := func() int {
+				sl := argInt(args, "slotIndex", 0)
+				if sl <= 0 && argStr(args, "callsign") != "" {
+					if r, err := s.resolvePilotSlot(ctx, 0, argStr(args, "callsign"), ""); err == nil {
+						return r
+					}
+				}
+				return sl
+			}
 			switch act {
 			case "list":
 				_, val, err := s.callAPIJSON(ctx, "GET", fmt.Sprintf("/v1/practice/sessions/%s/laps", sid), nil)
 				if err != nil {
 					return nil, err
 				}
-				slotFilter := argInt(args, "slotIndex", 0)
+				slotFilter := resolveOptSlot()
 				if slotFilter > 0 {
 					if arr, ok := val.([]any); ok {
 						filtered := make([]any, 0, len(arr))
@@ -957,7 +1224,7 @@ func (s *Server) registerDomainTools() {
 				return compactStateResult("delete_practice_lap", m, "practice"), nil
 			case "clear_laps":
 				path := fmt.Sprintf("/v1/practice/sessions/%s/laps", sid)
-				if slot := argInt(args, "slotIndex", 0); slot > 0 {
+				if slot := resolveOptSlot(); slot > 0 {
 					path += fmt.Sprintf("?slotIndex=%d", slot)
 				}
 				m, _, err := s.callAPIJSON(ctx, "DELETE", path, nil)
@@ -965,6 +1232,22 @@ func (s *Server) registerDomainTools() {
 					return nil, err
 				}
 				return compactStateResult("clear_practice_laps", m, "practice"), nil
+			case "add_crossing":
+				slot, err := s.resolvePilotSlot(ctx, argInt(args, "slotIndex", 0), argStr(args, "callsign"), "")
+				if err != nil {
+					return nil, err
+				}
+				gateID := argInt(args, "gateId", 1)
+				tsUs := argInt(args, "timestampUs", 0)
+				body := map[string]any{"gateId": gateID, "slotIndex": slot, "timestampUs": tsUs}
+				if peak, ok := argFloat(args, "peakRssiDbm"); ok {
+					body["peakRssiDbm"] = peak
+				}
+				m, _, err := s.callAPIJSON(ctx, "POST", fmt.Sprintf("/v1/practice/sessions/%s/crossings", sid), body)
+				if err != nil {
+					return nil, err
+				}
+				return compactStateResult("add_practice_crossing", m, "practice"), nil
 			case "adjust_crossing":
 				evID := argInt(args, "eventId", 0)
 				tsUs := argInt(args, "timestampUs", 0)
@@ -977,6 +1260,56 @@ func (s *Server) registerDomainTools() {
 					return nil, err
 				}
 				return compactStateResult("adjust_practice_crossing", m, "practice"), nil
+			case "delete_crossing":
+				evID := argInt(args, "eventId", 0)
+				m, _, err := s.callAPIJSON(ctx, "DELETE", fmt.Sprintf("/v1/practice/sessions/%s/crossings/%d", sid, evID), nil)
+				if err != nil {
+					return nil, err
+				}
+				return compactStateResult("delete_practice_crossing", m, "practice"), nil
+			case "add_break":
+				slot, err := s.resolvePilotSlot(ctx, argInt(args, "slotIndex", 0), argStr(args, "callsign"), "")
+				if err != nil {
+					return nil, err
+				}
+				tsUs := argInt(args, "timestampUs", 0)
+				m, _, err := s.callAPIJSON(ctx, "POST", fmt.Sprintf("/v1/practice/sessions/%s/breaks", sid), map[string]any{
+					"slotIndex":   slot,
+					"timestampUs": tsUs,
+				})
+				if err != nil {
+					return nil, err
+				}
+				return compactStateResult("add_practice_break", m, "practice"), nil
+			case "adjust_break":
+				bID := argInt(args, "breakId", 0)
+				tsUs := argInt(args, "timestampUs", 0)
+				m, _, err := s.callAPIJSON(ctx, "PATCH", fmt.Sprintf("/v1/practice/sessions/%s/breaks/%d", sid, bID), map[string]any{
+					"timestampUs": tsUs,
+				})
+				if err != nil {
+					return nil, err
+				}
+				return compactStateResult("adjust_practice_break", m, "practice"), nil
+			case "delete_break":
+				bID := argInt(args, "breakId", 0)
+				m, _, err := s.callAPIJSON(ctx, "DELETE", fmt.Sprintf("/v1/practice/sessions/%s/breaks/%d", sid, bID), nil)
+				if err != nil {
+					return nil, err
+				}
+				return compactStateResult("delete_practice_break", m, "practice"), nil
+			case "delete_filtered":
+				slot, err := s.resolvePilotSlot(ctx, argInt(args, "slotIndex", 0), argStr(args, "callsign"), "")
+				if err != nil {
+					return nil, err
+				}
+				gateID := argInt(args, "gateId", 1)
+				tsUs := argInt(args, "timestampUs", 0)
+				m, _, err := s.callAPIJSON(ctx, "DELETE", fmt.Sprintf("/v1/practice/sessions/%s/filtered?gateId=%d&slotIndex=%d&timestampUs=%d", sid, gateID, slot, tsUs), nil)
+				if err != nil {
+					return nil, err
+				}
+				return compactStateResult("delete_practice_filtered", m, "practice"), nil
 			default:
 				return nil, fmt.Errorf("unknown action %q", act)
 			}
@@ -1095,19 +1428,33 @@ func (s *Server) registerDomainTools() {
 		},
 	})
 
+	timingRuleProps := map[string]any{
+		"minLapSec":        propNumber("Minimum valid lap duration in seconds (shorter laps are filtered as MIN_LAP)"),
+		"maxLapSec":        propNumber("Maximum valid lap duration in seconds (longer laps are filtered as LAP_TOO_LONG, 0 disables)"),
+		"minCrossingSec":   propNumber("Minimum dwell/debounce time in seconds between crossings at the same gate"),
+		"beepOnCross":      propBool("Play an audible crossing beep on gate pass"),
+		"beepMode":         propEnum("When to sound the crossing beep", "off", "enter", "peak", "exit"),
+		"rfSensitivityPct": propNumber("5.8 GHz RF receiver gain sensitivity percentage (0..100, default 50)"),
+	}
+
 	// 15. track_configure_rules
 	s.registerTool(Tool{
 		Name:        "track_configure_rules",
-		Description: "Read or update track-wide timing rules, per-gate/per-pilot RSSI enter/exit thresholds, per-gate rule overrides, or per-pilot-at-gate rule overrides on a practice or race session track.",
+		Description: "Read or update track-wide timing rules (minLapSec, maxLapSec, minCrossingSec, beepOnCross, beepMode, rfSensitivityPct), per-gate/per-pilot RSSI enter/exit thresholds, per-gate rule overrides, or per-pilot-at-gate rule overrides on a practice or race session track.",
 		InputSchema: objSchema(map[string]any{
-			"scope":      propEnum("Track scope ('practice' or 'race')", "practice", "race"),
-			"sessionId":  propString("Session ID (defaults to 'current')"),
-			"action":     propEnum("Rules/thresholds operation", "get_rules", "set_rules", "set_thresholds", "get_gate_overrides", "set_gate_overrides", "reset_gate_overrides", "get_pilot_gate_overrides", "set_pilot_gate_overrides", "reset_pilot_gate_overrides"),
-			"rules":      propObject("Partial or full TimingRules fields for set_rules (merged onto existing rules)"),
-			"thresholds": propArray("Array of {gateId, slotIndex, enterThreshold, exitThreshold} for set_thresholds", propObject("GateThresholdUpdate item")),
-			"gateId":     propInt("Gate ID for gate/pilot-gate override actions"),
-			"slotIndex":  propInt("Pilot slotIndex for pilot-gate override actions"),
-			"overrides":  propObject("GateRuleOverrides object for set_gate_overrides or set_pilot_gate_overrides"),
+			"scope":     propEnum("Track scope ('practice' or 'race')", "practice", "race"),
+			"sessionId": propString("Session ID (defaults to 'current')"),
+			"action":    propEnum("Rules/thresholds operation", "get_rules", "set_rules", "set_thresholds", "get_gate_overrides", "set_gate_overrides", "reset_gate_overrides", "get_pilot_gate_overrides", "set_pilot_gate_overrides", "reset_pilot_gate_overrides"),
+			"rules":     propTypedObject("Partial or full TimingRules fields for set_rules (merged onto existing rules)", timingRuleProps),
+			"thresholds": propArray("Array of {gateId, slotIndex, enterThreshold, exitThreshold} for set_thresholds", propTypedObject("Per-gate per-pilot RSSI hysteresis thresholds in dBm", map[string]any{
+				"gateId":         propInt("1-based course gateId"),
+				"slotIndex":      propInt("1-based pilot slotIndex"),
+				"enterThreshold": propNumber("Enter crossing RSSI threshold in dBm (e.g. -62)"),
+				"exitThreshold":  propNumber("Exit crossing RSSI threshold in dBm (must be <= enterThreshold, e.g. -72)"),
+			}, "gateId", "slotIndex", "enterThreshold", "exitThreshold")),
+			"gateId":    propInt("Gate ID for gate/pilot-gate override actions"),
+			"slotIndex": propInt("Pilot slotIndex for pilot-gate override actions"),
+			"overrides": propTypedObject("GateRuleOverrides object for set_gate_overrides or set_pilot_gate_overrides", timingRuleProps),
 		}, "action"),
 		Annotations: mutAnnotations("Configure Track Rules & Thresholds", false),
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
@@ -1235,7 +1582,26 @@ func (s *Server) registerDomainTools() {
 			"dontSelect":      propBool("Do not switch selected race when creating"),
 			"templateId":      propEnum("Optional tournament format template to apply & generate immediately on create or configure", "double_elimination", "qual_double_elim", "single_elimination", "qual_single_elim", "points_mains", "qual_mains", "cpq_mains", "chase_the_ace", "qual_chase_the_ace", "ladder_mains", "qual_ladder_mains", "multigp_mains", "qual_multigp_mains", "round_robin", "cpq_qualifier", "open_qualifier", "custom"),
 			"checkInAll":      propBool("Check in all roster/directory pilots before generating brackets (recommended when racing with all existing pilots)"),
-			"config":          propObject("Partial or full RaceSetupConfig fields when action='configure' or 'create' (e.g. { structure: 'single_stage'|'two_stage', mainFormat: 'double_elimination'|'single_elimination'|'points_mains'|'chase_the_ace'|'qualifying'|'open_qualifier', finalsFormat: 'chase_the_ace'|'single_final', aceWinsRequired: 2, pilotsPerHeat: 4, targetLaps: 3, timeLimitSec: 120, qualifyingRounds: 3 })"),
+			"config": propTypedObject("Partial or full RaceSetupConfig fields when action='configure' or 'create'", map[string]any{
+				"eventName":            propString("Event display name"),
+				"structure":            propEnum("Tournament stage structure", "single_stage", "two_stage"),
+				"mainFormat":           propEnum("Primary stage format", "double_elimination", "single_elimination", "points_mains", "chase_the_ace", "qualifying", "open_qualifier", "ladder_mains", "multigp_mains", "round_robin"),
+				"finalsFormat":         propEnum("Grand finals format (e.g. 'chase_the_ace' or 'single_final')", "chase_the_ace", "single_final", "points_final"),
+				"pilotsPerHeat":        propInt("Seats per heat (2..8, default 4)"),
+				"targetLaps":           propInt("Target laps per heat (e.g. 3)"),
+				"timeLimitSec":         propInt("Heat clock limit in seconds (e.g. 120)"),
+				"startMode":            propEnum("Heat start mode ('heads_up' start horn or 'staggered' individual holeshot)", "heads_up", "staggered"),
+				"seedingMethod":        propEnum("Initial seeding method", "roster_order", "random"),
+				"qualifyingRounds":     propInt("Number of structured qualifying rounds (e.g. 3)"),
+				"qualifyingMetric":     propEnum("Qualifying ranking metric", "fastest_3_consecutive", "fastest_2_consecutive", "fastest_lap", "total_laps_time"),
+				"qualifyingLineupMode": propEnum("Qualifying heat re-seeding mode across rounds", "balanced", "fixed"),
+				"maxPacksPerPilot":     propInt("Max qualifying heats per pilot (0 for unlimited)"),
+				"stage2MaxSeeds":       propInt("Number of top qualifiers advancing into Stage 2 (0 for all)"),
+				"pointsRounds":         propInt("Number of rounds in points_mains"),
+				"finalsHeats":          propInt("Number of heats in points_final"),
+				"aceWinsRequired":      propInt("Wins required in Chase the Ace finals (default 2)"),
+				"winnersAdvantageAce":  propBool("Grant Winners Bracket champion 1 starting win in Chase the Ace"),
+			}),
 			"generate":        propBool("Generate tournament stages, rounds, and bracket heats (defaults to true when the race has no started heats yet!)"),
 			"applyToExisting": propBool("Apply updated rules/timing to existing unstarted heats when generate=false"),
 			"confirm":         propBool("Must be true when action='delete'"),
@@ -1277,8 +1643,7 @@ func (s *Server) registerDomainTools() {
 				cfgPatch, hasCfgPatch := args["config"].(map[string]any)
 				if newRaceID != "" && (tpl != "" || (hasCfgPatch && len(cfgPatch) > 0)) {
 					if tpl != "" {
-						_, _, _ = s.callAPIJSON(ctx, "POST", fmt.Sprintf("/v1/race/sessions/%s/bracket:edit", escNewID), map[string]any{
-							"action":     "apply_template",
+						_, _, _ = s.callAPIJSON(ctx, "POST", fmt.Sprintf("/v1/race/sessions/%s:applyTemplate", escNewID), map[string]any{
 							"templateId": tpl,
 						})
 					}
@@ -1360,8 +1725,7 @@ func (s *Server) registerDomainTools() {
 				}
 
 				if tpl := argStr(args, "templateId"); tpl != "" {
-					if _, _, tErr := s.callAPIJSON(ctx, "POST", fmt.Sprintf("/v1/race/sessions/%s/bracket:edit", sid), map[string]any{
-						"action":     "apply_template",
+					if _, _, tErr := s.callAPIJSON(ctx, "POST", fmt.Sprintf("/v1/race/sessions/%s:applyTemplate", sid), map[string]any{
 						"templateId": tpl,
 					}); tErr != nil {
 						return nil, tErr
@@ -1474,15 +1838,15 @@ func (s *Server) registerDomainTools() {
 	// 19. race_manage_roster
 	s.registerTool(Tool{
 		Name:        "race_manage_roster",
-		Description: "Manage a race session's pilot roster: list roster, add an existing or new pilot (automatically checked in), check in all directory pilots ('check_in_all'), or update pilot check-in/attendance ('active', 'away', 'forfeit') and note. Note: existing directory pilots start with checkedIn=false on a newly created race until check_in_all or update_pilot(checkedIn=true) is called.",
+		Description: "Manage a race session's pilot roster: list roster, add an existing or new pilot (automatically checked in), check in all directory pilots ('check_in_all'), or update pilot check-in/attendance ('active', 'away', 'dq', 'dnc', 'forfeit') and note (by slotIndex OR callsign). Note: existing directory pilots start with checkedIn=false on a newly created race until check_in_all or update_pilot(checkedIn=true) is called.",
 		InputSchema: objSchema(map[string]any{
 			"action":       propEnum("Roster action", "list", "add", "check_in_all", "update_pilot"),
 			"sessionId":    propString("Race sessionId (defaults to 'current')"),
-			"slotIndex":    propInt("Pilot slotIndex for add (existing pilot) or update_pilot"),
-			"callsign":     propString("Callsign when creating a new pilot during add"),
+			"slotIndex":    propInt("Pilot slotIndex for add (existing pilot) or update_pilot (optional if callsign is provided)"),
+			"callsign":     propString("Pilot callsign (creates a new pilot during add, or resolves existing pilot during update_pilot)"),
 			"phoneticName": propString("Optional phonetic name during add"),
 			"checkedIn":    propBool("Pilot check-in flag for update_pilot"),
-			"attendance":   propEnum("Attendance status for update_pilot", "active", "away", "forfeit"),
+			"attendance":   propEnum("Attendance status for update_pilot", "active", "away", "dq", "dnc", "forfeit"),
 			"pilotNote":    propString("Marshal/director note for update_pilot"),
 		}, "action"),
 		Annotations: mutAnnotations("Manage Race Roster", false),
@@ -1527,9 +1891,9 @@ func (s *Server) registerDomainTools() {
 				followRosterOrBracket(m)
 				return compactStateResult("check_in_all_pilots", m, "race"), nil
 			case "update_pilot":
-				slot := argInt(args, "slotIndex", 0)
-				if slot <= 0 {
-					return nil, errors.New("slotIndex is required for update_pilot")
+				slot, err := s.resolvePilotSlot(ctx, argInt(args, "slotIndex", 0), argStr(args, "callsign"), sid)
+				if err != nil {
+					return nil, err
 				}
 				body := map[string]any{}
 				if ci, ok := argBool(args, "checkedIn"); ok {
@@ -1553,18 +1917,93 @@ func (s *Server) registerDomainTools() {
 		},
 	})
 
-	// 20. race_control_stage_bracket
+	finishBracketEditResult := func(ctx context.Context, args map[string]any, label string, stateMap map[string]any) map[string]any {
+		followID := extractRaceFollowID(stateMap, argStr(args, "sessionId"))
+		s.followUI(ctx, args, "races", "edit", followID)
+		out := compactStateResult(label, stateMap, "race")
+		if rs, ok := stateMap["raceState"].(map[string]any); ok {
+			out["bracket"] = summarizeRaceBracketMap(rs)
+		}
+		return out
+	}
+
+	copyNonEmptyFields := func(src, dst map[string]any, keys ...string) {
+		for _, k := range keys {
+			if v, ok := src[k]; ok && v != nil && v != "" {
+				dst[k] = v
+			}
+		}
+	}
+
+	// 20a. race_manage_stages
 	s.registerTool(Tool{
-		Name:        "race_control_stage_bracket",
-		Description: "Advance tournament stages, run stage lifecycle actions ('activate_stage', 'pause_stage', 'resume_stage', 'complete_stage_early', 'reopen_stage_early'), or apply bracket edits (/v1/race/sessions/{sessionId}/bracket:edit).",
+		Name: "race_manage_stages",
+		Description: "Manage tournament stages, templates, outgoing Stage DAG connections (/stages/{stageRef}/connections), and Open Qualifier flight line queue singletons (/stages/{stageRef}/queue:{enqueue|enqueueAll|dequeue}). " +
+			"Actions: 'list', 'get', 'apply_template', 'create', 'update' (title, stageFormat, startMode, pilotsPerHeat, targetLaps, timeLimitSec, qualifyingRounds, qualifyingMetric, qualifyingLineupMode, finalsFormat, aceWinsRequired, applyToExisting), 'delete', " +
+			"'activate', 'pause', 'resume', 'complete', 'reopen', 'advance', 'add_qualifying_round', 'apply_finals_template', " +
+			"'list_connections', 'create_connection', 'update_connection', 'delete_connection', 'seed_connection', 'reopen_connection_seed', " +
+			"'get_queue', 'enqueue_pilot', 'enqueue_all', 'dequeue_pilot'.",
 		InputSchema: objSchema(map[string]any{
-			"action":      propEnum("Stage or bracket action", "advance", "stage_control", "bracket_edit"),
-			"sessionId":   propString("Race sessionId (defaults to 'current')"),
-			"stageRef":    propString("Stage index ('1', '2') or stageId or 'current' (defaults to 'current')"),
-			"stageAction": propEnum("Stage lifecycle verb when action='stage_control'", "activate_stage", "pause_stage", "resume_stage", "complete_stage_early", "reopen_stage_early"),
-			"edit":        propObject("BracketEditPayload object when action='bracket_edit'"),
+			"action": propEnum(
+				"Stage resource or custom action",
+				"list",
+				"get",
+				"apply_template",
+				"create",
+				"update",
+				"delete",
+				"activate",
+				"pause",
+				"resume",
+				"complete",
+				"reopen",
+				"advance",
+				"add_qualifying_round",
+				"apply_finals_template",
+				"list_connections",
+				"create_connection",
+				"update_connection",
+				"delete_connection",
+				"seed_connection",
+				"reopen_connection_seed",
+				"get_queue",
+				"enqueue_pilot",
+				"enqueue_all",
+				"dequeue_pilot",
+			),
+			"sessionId":            propString("Race sessionId (defaults to 'current')"),
+			"stageRef":             propString("Stage ID, 1-based stage index ('1', '2'), or 'current'"),
+			"templateId":           propString("Tournament template ('double_elimination', 'single_elimination', 'qualifying', 'open_qualifier', 'qual_double_elim', 'qual_chase_the_ace', 'qual_ladder_mains', 'qual_multigp_mains', 'round_robin', 'custom')"),
+			"title":                propString("Stage title for create or update"),
+			"stageFormat":          propEnum("Stage format", "qualifying", "open_qualifier", "double_elimination", "single_elimination", "points_mains", "chase_the_ace", "ladder_mains", "multigp_mains", "round_robin", "custom"),
+			"startMode":            propEnum("Heat start mode", "heads_up", "staggered"),
+			"pilotsPerHeat":        propInt("Seats per heat (2..8)"),
+			"targetLaps":           propInt("Target laps per heat"),
+			"timeLimitSec":         propInt("Heat time limit in seconds"),
+			"qualifyingRounds":     propInt("Number of structured qualifying rounds"),
+			"qualifyingMetric":     propEnum("Qualifying metric", "fastest_3_consecutive", "fastest_2_consecutive", "fastest_lap", "total_laps_time"),
+			"qualifyingLineupMode": propEnum("Qualifying lineup mode", "balanced", "fixed"),
+			"maxPacksPerPilot":     propInt("Max qualifying packs per pilot (0 = unlimited)"),
+			"finalsFormat":         propEnum("Finals structure format", "chase_the_ace", "single_final", "points_final"),
+			"aceWinsRequired":      propInt("Wins required in Chase the Ace finals"),
+			"winnersAdvantageAce":  propBool("Grant Winners Bracket champion 1 starting win in Chase the Ace"),
+			"finalsHeats":          propInt("Number of heats in points finals"),
+			"pointsRounds":         propInt("Number of rounds in points mains"),
+			"applyToExisting":      propBool("Apply updated stage settings to existing unstarted heats"),
+			"connectionId":         propString("Outgoing stage connectionId for update_connection, delete_connection, seed_connection, or reopen_connection_seed"),
+			"toStageId":            propString("Destination stageId for create_connection or update_connection"),
+			"toStageIndex":         propInt("1-based destination stage index for create_connection"),
+			"mode":                 propEnum("Stage advancement mode", "all_pilots", "all", "top_n", "seed_range", "all_active_pilots"),
+			"count":                propInt("Number of advancing pilots for top_n"),
+			"seedStart":            propInt("1-based starting seed rank for seed_range"),
+			"seedEnd":              propInt("1-based ending seed rank for seed_range"),
+			"callsign":             propString("Pilot callsign for enqueue_pilot or dequeue_pilot"),
+			"pilotSlotIndex":       propInt("1-based pilot slotIndex for enqueue_pilot or dequeue_pilot"),
+			"forceImmediate":       propBool("Seat pilot immediately into current Open Qualifier pack"),
+			"heatId":               propString("Optional heatId for dequeue_pilot"),
+			"seatIndex":            propInt("Optional 1-based seatIndex for dequeue_pilot"),
 		}, "action"),
-		Annotations: mutAnnotations("Control Race Stages & Bracket", false),
+		Annotations: mutAnnotations("Manage Race Stages", false),
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			act := argStr(args, "action")
 			sid := url.PathEscape(defaultSessionID(args))
@@ -1572,31 +2011,520 @@ func (s *Server) registerDomainTools() {
 			if stageRef == "" {
 				stageRef = "current"
 			}
+			escStage := url.PathEscape(stageRef)
+
 			switch act {
-			case "advance":
-				m, _, err := s.callAPIJSON(ctx, "POST", fmt.Sprintf("/v1/race/sessions/%s/stages/%s:advance", sid, url.PathEscape(stageRef)), map[string]any{})
+			case "list":
+				m, _, err := s.callAPIJSON(ctx, "GET", fmt.Sprintf("/v1/race/sessions/%s/stages", sid), nil)
+				return m, err
+			case "get":
+				m, _, err := s.callAPIJSON(ctx, "GET", fmt.Sprintf("/v1/race/sessions/%s/stages/%s", sid, escStage), nil)
+				return m, err
+			case "apply_template":
+				body := map[string]any{"templateId": argStr(args, "templateId")}
+				copyNonEmptyFields(args, body, "pilotsPerHeat", "targetLaps", "timeLimitSec")
+				m, _, err := s.callAPIJSON(ctx, "POST", fmt.Sprintf("/v1/race/sessions/%s:applyTemplate", sid), body)
 				if err != nil {
 					return nil, err
 				}
-				return compactStateResult("advance_stage", m, "race"), nil
-			case "stage_control":
-				m, _, err := s.callAPIJSON(ctx, "POST", fmt.Sprintf("/v1/race/sessions/%s/stages/%s:control", sid, url.PathEscape(stageRef)), map[string]any{
-					"stageAction": argStr(args, "stageAction"),
+				return finishBracketEditResult(ctx, args, "apply_template", m), nil
+			case "create":
+				body := map[string]any{}
+				copyNonEmptyFields(args, body, "title", "stageFormat")
+				m, _, err := s.callAPIJSON(ctx, "POST", fmt.Sprintf("/v1/race/sessions/%s/stages", sid), body)
+				if err != nil {
+					return nil, err
+				}
+				return finishBracketEditResult(ctx, args, "create_stage", m), nil
+			case "update":
+				body := map[string]any{}
+				copyNonEmptyFields(args, body,
+					"title", "stageFormat", "startMode", "pilotsPerHeat", "targetLaps", "timeLimitSec",
+					"qualifyingRounds", "qualifyingMetric", "qualifyingLineupMode", "maxPacksPerPilot",
+					"finalsFormat", "aceWinsRequired", "winnersAdvantageAce",
+					"finalsHeats", "pointsRounds", "applyToExisting",
+				)
+				m, _, err := s.callAPIJSON(ctx, "PATCH", fmt.Sprintf("/v1/race/sessions/%s/stages/%s", sid, escStage), body)
+				if err != nil {
+					return nil, err
+				}
+				return finishBracketEditResult(ctx, args, "update_stage", m), nil
+			case "delete":
+				m, _, err := s.callAPIJSON(ctx, "DELETE", fmt.Sprintf("/v1/race/sessions/%s/stages/%s", sid, escStage), nil)
+				if err != nil {
+					return nil, err
+				}
+				return finishBracketEditResult(ctx, args, "delete_stage", m), nil
+			case "activate", "pause", "resume", "complete", "reopen", "advance":
+				m, _, err := s.callAPIJSON(ctx, "POST", fmt.Sprintf("/v1/race/sessions/%s/stages/%s:%s", sid, escStage, act), map[string]any{})
+				if err != nil {
+					return nil, err
+				}
+				return finishBracketEditResult(ctx, args, act+"_stage", m), nil
+			case "add_qualifying_round":
+				m, _, err := s.callAPIJSON(ctx, "POST", fmt.Sprintf("/v1/race/sessions/%s/stages/%s:addQualifyingRound", sid, escStage), map[string]any{})
+				if err != nil {
+					return nil, err
+				}
+				return finishBracketEditResult(ctx, args, "add_qualifying_round", m), nil
+			case "apply_finals_template":
+				body := map[string]any{"templateId": argStr(args, "templateId")}
+				copyNonEmptyFields(args, body, "finalsFormat", "aceWinsRequired", "winnersAdvantageAce", "finalsHeats")
+				m, _, err := s.callAPIJSON(ctx, "POST", fmt.Sprintf("/v1/race/sessions/%s/stages/%s:applyFinalsTemplate", sid, escStage), body)
+				if err != nil {
+					return nil, err
+				}
+				return finishBracketEditResult(ctx, args, "apply_finals_template", m), nil
+			case "list_connections":
+				_, val, err := s.callAPIJSON(ctx, "GET", fmt.Sprintf("/v1/race/sessions/%s/stages/%s/connections", sid, escStage), nil)
+				return map[string]any{"connections": val}, err
+			case "create_connection":
+				body := map[string]any{}
+				copyNonEmptyFields(args, body, "toStageId", "toStageIndex", "mode", "count", "seedStart", "seedEnd")
+				m, _, err := s.callAPIJSON(ctx, "POST", fmt.Sprintf("/v1/race/sessions/%s/stages/%s/connections", sid, escStage), body)
+				if err != nil {
+					return nil, err
+				}
+				return finishBracketEditResult(ctx, args, "create_stage_connection", m), nil
+			case "update_connection":
+				connID := argStr(args, "connectionId")
+				if connID == "" {
+					return nil, errors.New("connectionId is required for update_connection")
+				}
+				body := map[string]any{}
+				copyNonEmptyFields(args, body, "toStageId", "mode", "count", "seedStart", "seedEnd")
+				m, _, err := s.callAPIJSON(ctx, "PATCH", fmt.Sprintf("/v1/race/sessions/%s/stages/%s/connections/%s", sid, escStage, url.PathEscape(connID)), body)
+				if err != nil {
+					return nil, err
+				}
+				return finishBracketEditResult(ctx, args, "update_stage_connection", m), nil
+			case "delete_connection":
+				connID := argStr(args, "connectionId")
+				if connID == "" {
+					return nil, errors.New("connectionId is required for delete_connection")
+				}
+				m, _, err := s.callAPIJSON(ctx, "DELETE", fmt.Sprintf("/v1/race/sessions/%s/stages/%s/connections/%s", sid, escStage, url.PathEscape(connID)), nil)
+				if err != nil {
+					return nil, err
+				}
+				return finishBracketEditResult(ctx, args, "delete_stage_connection", m), nil
+			case "seed_connection", "reopen_connection_seed":
+				connID := argStr(args, "connectionId")
+				if connID == "" {
+					return nil, fmt.Errorf("connectionId is required for %s", act)
+				}
+				verb := "seed"
+				if act == "reopen_connection_seed" {
+					verb = "reopenSeed"
+				}
+				m, _, err := s.callAPIJSON(ctx, "POST", fmt.Sprintf("/v1/race/sessions/%s/stages/%s/connections/%s:%s", sid, escStage, url.PathEscape(connID), verb), map[string]any{})
+				if err != nil {
+					return nil, err
+				}
+				return finishBracketEditResult(ctx, args, act, m), nil
+			case "get_queue":
+				m, _, err := s.callAPIJSON(ctx, "GET", fmt.Sprintf("/v1/race/sessions/%s/stages/%s/queue", sid, escStage), nil)
+				return m, err
+			case "enqueue_pilot":
+				slot, err := s.resolvePilotSlot(ctx, argInt(args, "pilotSlotIndex", 0), argStr(args, "callsign"), sid)
+				if err != nil {
+					return nil, err
+				}
+				force, _ := argBool(args, "forceImmediate")
+				m, _, err := s.callAPIJSON(ctx, "POST", fmt.Sprintf("/v1/race/sessions/%s/stages/%s/queue:enqueue", sid, escStage), map[string]any{
+					"pilotSlotIndex": slot,
+					"forceImmediate": force,
 				})
 				if err != nil {
 					return nil, err
 				}
-				return compactStateResult("stage_control", m, "race"), nil
-			case "bracket_edit":
-				editBody, ok := args["edit"]
-				if !ok || editBody == nil {
-					return nil, errors.New("edit object is required for bracket_edit")
-				}
-				m, _, err := s.callAPIJSON(ctx, "POST", fmt.Sprintf("/v1/race/sessions/%s/bracket:edit", sid), editBody)
+				return finishBracketEditResult(ctx, args, "enqueue_pilot", m), nil
+			case "enqueue_all":
+				m, _, err := s.callAPIJSON(ctx, "POST", fmt.Sprintf("/v1/race/sessions/%s/stages/%s/queue:enqueueAll", sid, escStage), map[string]any{})
 				if err != nil {
 					return nil, err
 				}
-				return compactStateResult("bracket_edit", m, "race"), nil
+				return finishBracketEditResult(ctx, args, "enqueue_all", m), nil
+			case "dequeue_pilot":
+				slot, err := s.resolvePilotSlot(ctx, argInt(args, "pilotSlotIndex", 0), argStr(args, "callsign"), sid)
+				if err != nil {
+					return nil, err
+				}
+				body := map[string]any{"pilotSlotIndex": slot}
+				copyNonEmptyFields(args, body, "heatId", "seatIndex")
+				m, _, err := s.callAPIJSON(ctx, "POST", fmt.Sprintf("/v1/race/sessions/%s/stages/%s/queue:dequeue", sid, escStage), body)
+				if err != nil {
+					return nil, err
+				}
+				return finishBracketEditResult(ctx, args, "dequeue_pilot", m), nil
+			default:
+				return nil, fmt.Errorf("unknown action %q", act)
+			}
+		},
+	})
+
+	// 20b. race_manage_rounds
+	s.registerTool(Tool{
+		Name: "race_manage_rounds",
+		Description: "Manage rounds (/stages/{stageRef}/rounds, /rounds/{roundId}) and round outgoing connections (/rounds/{roundId}/connections). " +
+			"Actions: 'list', 'get', 'create', 'update' (title, stageFormat, bracketLane, column, heatCount, pilotsPerHeat, targetLaps, timeLimitSec, startMode, linkMode, seedStart, seedEnd, distribution), 'delete', 'duplicate', 'reshuffle', " +
+			"'list_connections', 'create_connection', 'update_connection', 'delete_connection', 'seed_connection', 'reopen_connection_seed'.",
+		InputSchema: objSchema(map[string]any{
+			"action": propEnum(
+				"Round resource or custom action",
+				"list",
+				"get",
+				"create",
+				"update",
+				"delete",
+				"duplicate",
+				"reshuffle",
+				"list_connections",
+				"create_connection",
+				"update_connection",
+				"delete_connection",
+				"seed_connection",
+				"reopen_connection_seed",
+			),
+			"sessionId":     propString("Race sessionId (defaults to 'current')"),
+			"stageRef":      propString("Stage ID, 1-based stage index ('1', '2'), or 'current' when listing or creating stage rounds"),
+			"roundId":       propString("Round ID (e.g. 'W1', 'L1', 'Q1') for get, update, delete, duplicate, reshuffle, or round connections"),
+			"title":         propString("Round title for create or update"),
+			"stageFormat":   propEnum("Round format", "qualifying", "open_qualifier", "double_elimination", "single_elimination", "points_mains", "chase_the_ace", "ladder_mains", "multigp_mains", "round_robin", "custom"),
+			"bracketLane":   propEnum("Bracket lane", "qualifying", "winners", "losers", "mains", "finals"),
+			"column":        propInt("DAG column index"),
+			"heatCount":     propInt("Number of heats in the round"),
+			"pilotsPerHeat": propInt("Seats per heat (2..8)"),
+			"targetLaps":    propInt("Target laps per heat"),
+			"timeLimitSec":  propInt("Heat time limit in seconds"),
+			"startMode":     propEnum("Heat start mode", "heads_up", "staggered"),
+			"linkMode":      propEnum("Initial round seed mode on update", "all_pilots", "all_pilots_ranked", "stage_seeds", "seed_range", "none", "clear_links", "empty"),
+			"connectionId":  propString("Outgoing round connectionId for update_connection, delete_connection, seed_connection, or reopen_connection_seed"),
+			"toRoundId":     propString("Destination roundId for create_connection or update_connection"),
+			"fromPort":      propString("Optional source port ('right', 'bottom')"),
+			"toPort":        propString("Optional destination port ('left', 'top', 'bottom')"),
+			"mode":          propEnum("Advancement mode for create_connection or update_connection", "top_per_heat", "bottom_per_heat", "standings_top", "all", "seed_range"),
+			"count":         propInt("Number of advancing pilots per heat or overall"),
+			"seedStart":     propInt("1-based starting seed rank"),
+			"seedEnd":       propInt("1-based ending seed rank"),
+			"distribution":  propEnum("Heat seeding distribution", "snake", "sequential", "roster", "random"),
+		}, "action"),
+		Annotations: mutAnnotations("Manage Race Rounds", false),
+		Handler: func(ctx context.Context, args map[string]any) (any, error) {
+			act := argStr(args, "action")
+			sid := url.PathEscape(defaultSessionID(args))
+			rndID := argStr(args, "roundId")
+			escRound := url.PathEscape(rndID)
+
+			switch act {
+			case "list":
+				ep := fmt.Sprintf("/v1/race/sessions/%s/rounds", sid)
+				if sr := argStr(args, "stageRef"); sr != "" {
+					ep = fmt.Sprintf("/v1/race/sessions/%s/stages/%s/rounds", sid, url.PathEscape(sr))
+				}
+				_, val, err := s.callAPIJSON(ctx, "GET", ep, nil)
+				return map[string]any{"rounds": val}, err
+			case "get":
+				if rndID == "" {
+					return nil, errors.New("roundId is required for get")
+				}
+				m, _, err := s.callAPIJSON(ctx, "GET", fmt.Sprintf("/v1/race/sessions/%s/rounds/%s", sid, escRound), nil)
+				return m, err
+			case "create":
+				stageRef := argStr(args, "stageRef")
+				if stageRef == "" {
+					stageRef = "current"
+				}
+				body := map[string]any{}
+				copyNonEmptyFields(args, body, "title", "stageFormat", "bracketLane", "column", "heatCount", "pilotsPerHeat", "targetLaps", "timeLimitSec", "startMode")
+				m, _, err := s.callAPIJSON(ctx, "POST", fmt.Sprintf("/v1/race/sessions/%s/stages/%s/rounds", sid, url.PathEscape(stageRef)), body)
+				if err != nil {
+					return nil, err
+				}
+				return finishBracketEditResult(ctx, args, "create_round", m), nil
+			case "update":
+				if rndID == "" {
+					return nil, errors.New("roundId is required for update")
+				}
+				body := map[string]any{}
+				copyNonEmptyFields(args, body, "title", "stageFormat", "bracketLane", "column", "heatCount", "pilotsPerHeat", "targetLaps", "timeLimitSec", "startMode", "linkMode", "seedStart", "seedEnd", "distribution")
+				m, _, err := s.callAPIJSON(ctx, "PATCH", fmt.Sprintf("/v1/race/sessions/%s/rounds/%s", sid, escRound), body)
+				if err != nil {
+					return nil, err
+				}
+				return finishBracketEditResult(ctx, args, "update_round", m), nil
+			case "delete":
+				if rndID == "" {
+					return nil, errors.New("roundId is required for delete")
+				}
+				m, _, err := s.callAPIJSON(ctx, "DELETE", fmt.Sprintf("/v1/race/sessions/%s/rounds/%s", sid, escRound), nil)
+				if err != nil {
+					return nil, err
+				}
+				return finishBracketEditResult(ctx, args, "delete_round", m), nil
+			case "duplicate", "reshuffle":
+				if rndID == "" {
+					return nil, fmt.Errorf("roundId is required for %s", act)
+				}
+				m, _, err := s.callAPIJSON(ctx, "POST", fmt.Sprintf("/v1/race/sessions/%s/rounds/%s:%s", sid, escRound, act), map[string]any{})
+				if err != nil {
+					return nil, err
+				}
+				return finishBracketEditResult(ctx, args, act+"_round", m), nil
+			case "list_connections":
+				if rndID == "" {
+					return nil, errors.New("roundId is required for list_connections")
+				}
+				_, val, err := s.callAPIJSON(ctx, "GET", fmt.Sprintf("/v1/race/sessions/%s/rounds/%s/connections", sid, escRound), nil)
+				return map[string]any{"connections": val}, err
+			case "create_connection":
+				if rndID == "" {
+					return nil, errors.New("roundId is required for create_connection")
+				}
+				body := map[string]any{}
+				copyNonEmptyFields(args, body, "toRoundId", "fromPort", "toPort", "mode", "count", "seedStart", "seedEnd", "distribution")
+				m, _, err := s.callAPIJSON(ctx, "POST", fmt.Sprintf("/v1/race/sessions/%s/rounds/%s/connections", sid, escRound), body)
+				if err != nil {
+					return nil, err
+				}
+				return finishBracketEditResult(ctx, args, "create_round_connection", m), nil
+			case "update_connection":
+				connID := argStr(args, "connectionId")
+				if rndID == "" || connID == "" {
+					return nil, errors.New("roundId and connectionId are required for update_connection")
+				}
+				body := map[string]any{}
+				copyNonEmptyFields(args, body, "toRoundId", "fromPort", "toPort", "mode", "count", "seedStart", "seedEnd", "distribution")
+				m, _, err := s.callAPIJSON(ctx, "PATCH", fmt.Sprintf("/v1/race/sessions/%s/rounds/%s/connections/%s", sid, escRound, url.PathEscape(connID)), body)
+				if err != nil {
+					return nil, err
+				}
+				return finishBracketEditResult(ctx, args, "update_round_connection", m), nil
+			case "delete_connection":
+				connID := argStr(args, "connectionId")
+				if rndID == "" || connID == "" {
+					return nil, errors.New("roundId and connectionId are required for delete_connection")
+				}
+				m, _, err := s.callAPIJSON(ctx, "DELETE", fmt.Sprintf("/v1/race/sessions/%s/rounds/%s/connections/%s", sid, escRound, url.PathEscape(connID)), nil)
+				if err != nil {
+					return nil, err
+				}
+				return finishBracketEditResult(ctx, args, "delete_round_connection", m), nil
+			case "seed_connection", "reopen_connection_seed":
+				connID := argStr(args, "connectionId")
+				if rndID == "" || connID == "" {
+					return nil, fmt.Errorf("roundId and connectionId are required for %s", act)
+				}
+				verb := "seed"
+				if act == "reopen_connection_seed" {
+					verb = "reopenSeed"
+				}
+				m, _, err := s.callAPIJSON(ctx, "POST", fmt.Sprintf("/v1/race/sessions/%s/rounds/%s/connections/%s:%s", sid, escRound, url.PathEscape(connID), verb), map[string]any{})
+				if err != nil {
+					return nil, err
+				}
+				return finishBracketEditResult(ctx, args, act, m), nil
+			default:
+				return nil, fmt.Errorf("unknown action %q", act)
+			}
+		},
+	})
+
+	// 20c. race_manage_heats
+	s.registerTool(Tool{
+		Name: "race_manage_heats",
+		Description: "Manage heats (/rounds/{roundId}/heats, /heats/{heatId}) and fixed 1-based heat seats (/heats/{heatId}/seats/{seatIndex}, :{clear|unlock}, /seats:swap, /seats:autoAssign). " +
+			"Actions: 'list' (compact bracket+heat+seat table), 'get', 'add_heat' (POST /rounds/{roundId}/heats), 'delete_heat' (DELETE /heats/{heatId}), " +
+			"'update_seat' (PATCH /heats/{heatId}/seats/{seatIndex}: assign pilot by callsign or pilotSlotIndex, set VTX channel via channelCode like 'R4'/'F2' or frequencyMhz or band/channel, or configure feeder rule), " +
+			"'clear_seat' (POST /heats/{heatId}/seats/{seatIndex}:clear), 'unlock_seat' (POST /heats/{heatId}/seats/{seatIndex}:unlock), " +
+			"'swap_seats' (POST /seats:swap by pilotA+pilotB callsigns OR explicit fromHeatId/fromSeatIndex/toHeatId/toSeatIndex), and 'auto_assign_seat' (POST /seats:autoAssign). Note: seatIndex is 1-based (1..pilotsPerHeat).",
+		InputSchema: objSchema(map[string]any{
+			"action": propEnum(
+				"Heat or seat resource/action",
+				"list",
+				"get",
+				"add_heat",
+				"delete_heat",
+				"update_seat",
+				"clear_seat",
+				"unlock_seat",
+				"swap_seats",
+				"auto_assign_seat",
+			),
+			"sessionId":         propString("Race sessionId (defaults to 'current')"),
+			"roundId":           propString("Round ID (e.g. 'W1', 'Q1') for add_heat, list filtering, or swap_seats disambiguation"),
+			"stageIndex":        propInt("Optional 1-based stageIndex filter for list or swap_seats"),
+			"heatId":            propString("Heat ID (e.g. 'W1-1', 'W1-2', 'Q1-1') for get, delete_heat, update_seat, clear_seat, or unlock_seat"),
+			"seatIndex":         propInt("1-based seat number (1..pilotsPerHeat) for update_seat, clear_seat, or unlock_seat"),
+			"callsign":          propString("Pilot callsign for update_seat or auto_assign_seat"),
+			"pilotSlotIndex":    propInt("1-based pilot slotIndex for update_seat (0 clears) or auto_assign_seat"),
+			"channelCode":       propString("5.8 GHz VTX channel shorthand (e.g. 'R1', 'R4', 'F2', 'E1', 'I5') for update_seat"),
+			"frequencyMhz":      propInt("5.8 GHz VTX frequency in MHz (e.g. 5658) for update_seat"),
+			"band":              propString("VTX band ('R', 'F', 'E', 'A', 'I', 'B' or 1..6) for update_seat"),
+			"channel":           propInt("VTX channel number (1..8) for update_seat"),
+			"fromHeatId":        propString("Source heatId for swap_seats (or upstream feeder heatId in update_seat)"),
+			"fromSeatIndex":     propInt("1-based source seat number (1..pilotsPerHeat) for swap_seats"),
+			"toHeatId":          propString("Destination heatId for swap_seats"),
+			"toSeatIndex":       propInt("1-based destination seat number (1..pilotsPerHeat) for swap_seats"),
+			"pilotA":            propString("First pilot callsign (or slotIndex) for swap_seats - auto-locates their unstarted heat & seat"),
+			"pilotB":            propString("Second pilot callsign (or slotIndex) for swap_seats - auto-locates their unstarted heat & seat"),
+			"fromRank":          propInt("1-based finish rank from fromHeatId when configuring a feeder seat in update_seat"),
+			"fromStandingsRank": propInt("1-based overall standings rank when configuring a feeder seat in update_seat"),
+			"fromStageSeed":     propInt("1-based incoming stage seed when configuring a feeder seat in update_seat"),
+		}, "action"),
+		Annotations: mutAnnotations("Manage Race Heats & Seats", false),
+		Handler: func(ctx context.Context, args map[string]any) (any, error) {
+			act := argStr(args, "action")
+			sid := url.PathEscape(defaultSessionID(args))
+
+			switch act {
+			case "list":
+				rs, _, err := s.callAPIJSON(ctx, "GET", "/v1/race/sessions/"+sid, nil)
+				if err != nil {
+					return nil, err
+				}
+				summary := summarizeRaceBracketMap(rs)
+				rndFilter := argStr(args, "roundId")
+				stgFilter := argInt(args, "stageIndex", 0)
+				if (rndFilter != "" || stgFilter > 0) && summary["heats"] != nil {
+					if heats, ok := summary["heats"].([]map[string]any); ok {
+						filtered := make([]map[string]any, 0, len(heats))
+						for _, hm := range heats {
+							if rndFilter != "" && !strings.EqualFold(fmt.Sprint(hm["roundId"]), rndFilter) {
+								continue
+							}
+							if stgFilter > 0 && fmt.Sprint(hm["stageIndex"]) != fmt.Sprintf("%d", stgFilter) {
+								continue
+							}
+							filtered = append(filtered, hm)
+						}
+						summary["heats"] = filtered
+					}
+				}
+				return summary, nil
+
+			case "get":
+				heatID := argStr(args, "heatId")
+				if heatID == "" {
+					heatID = "current"
+				}
+				m, _, err := s.callAPIJSON(ctx, "GET", fmt.Sprintf("/v1/race/sessions/%s/heats/%s", sid, url.PathEscape(heatID)), nil)
+				return m, err
+
+			case "add_heat":
+				rndID := argStr(args, "roundId")
+				if rndID == "" {
+					return nil, errors.New("roundId is required for add_heat")
+				}
+				m, _, err := s.callAPIJSON(ctx, "POST", fmt.Sprintf("/v1/race/sessions/%s/rounds/%s/heats", sid, url.PathEscape(rndID)), map[string]any{})
+				if err != nil {
+					return nil, err
+				}
+				return finishBracketEditResult(ctx, args, "add_heat", m), nil
+
+			case "delete_heat":
+				heatID := argStr(args, "heatId")
+				if heatID == "" {
+					return nil, errors.New("heatId is required for delete_heat")
+				}
+				m, _, err := s.callAPIJSON(ctx, "DELETE", fmt.Sprintf("/v1/race/sessions/%s/heats/%s", sid, url.PathEscape(heatID)), nil)
+				if err != nil {
+					return nil, err
+				}
+				return finishBracketEditResult(ctx, args, "delete_heat", m), nil
+
+			case "update_seat":
+				heatID := argStr(args, "heatId")
+				seatIdx := argInt(args, "seatIndex", 0)
+				if heatID == "" || seatIdx <= 0 {
+					return nil, errors.New("heatId and 1-based seatIndex (>=1) are required for update_seat")
+				}
+				body := map[string]any{}
+				if cs := argStr(args, "callsign"); cs != "" {
+					slot, err := s.resolvePilotSlot(ctx, 0, cs, sid)
+					if err != nil {
+						return nil, err
+					}
+					body["pilotSlotIndex"] = slot
+				} else if _, hasSlot := args["pilotSlotIndex"]; hasSlot {
+					body["pilotSlotIndex"] = argInt(args, "pilotSlotIndex", 0)
+				}
+				if band, ch, hasChan, err := parseChannelArgs(args); err != nil {
+					return nil, err
+				} else if hasChan {
+					body["band"] = uint8(band)
+					body["channel"] = ch
+				}
+				copyNonEmptyFields(args, body, "fromHeatId", "fromRank", "fromStandingsRank", "fromStageSeed")
+				m, _, err := s.callAPIJSON(ctx, "PATCH", fmt.Sprintf("/v1/race/sessions/%s/heats/%s/seats/%d", sid, url.PathEscape(heatID), seatIdx), body)
+				if err != nil {
+					return nil, err
+				}
+				return finishBracketEditResult(ctx, args, "update_seat", m), nil
+
+			case "clear_seat", "unlock_seat":
+				heatID := argStr(args, "heatId")
+				seatIdx := argInt(args, "seatIndex", 0)
+				if heatID == "" || seatIdx <= 0 {
+					return nil, fmt.Errorf("heatId and 1-based seatIndex (>=1) are required for %s", act)
+				}
+				verb := "clear"
+				if act == "unlock_seat" {
+					verb = "unlock"
+				}
+				m, _, err := s.callAPIJSON(ctx, "POST", fmt.Sprintf("/v1/race/sessions/%s/heats/%s/seats/%d:%s", sid, url.PathEscape(heatID), seatIdx, verb), map[string]any{})
+				if err != nil {
+					return nil, err
+				}
+				return finishBracketEditResult(ctx, args, act, m), nil
+
+			case "swap_seats":
+				fromHeat := argStr(args, "fromHeatId")
+				fromSeat := argInt(args, "fromSeatIndex", 0)
+				toHeat := argStr(args, "toHeatId")
+				toSeat := argInt(args, "toSeatIndex", 0)
+				pA := argStr(args, "pilotA")
+				pB := argStr(args, "pilotB")
+				if (fromHeat == "" || toHeat == "" || fromSeat <= 0 || toSeat <= 0) && (pA != "" && pB != "") {
+					rs, _, err := s.callAPIJSON(ctx, "GET", "/v1/race/sessions/"+sid, nil)
+					if err != nil {
+						return nil, err
+					}
+					rndFilter := argStr(args, "roundId")
+					stgFilter := argInt(args, "stageIndex", 0)
+					fromHeat, fromSeat, err = findPilotSeatInUnstartedHeat(rs, pA, rndFilter, stgFilter)
+					if err != nil {
+						return nil, err
+					}
+					toHeat, toSeat, err = findPilotSeatInUnstartedHeat(rs, pB, rndFilter, stgFilter)
+					if err != nil {
+						return nil, err
+					}
+				}
+				m, _, err := s.callAPIJSON(ctx, "POST", fmt.Sprintf("/v1/race/sessions/%s/seats:swap", sid), map[string]any{
+					"fromHeatId":    fromHeat,
+					"fromSeatIndex": fromSeat,
+					"toHeatId":      toHeat,
+					"toSeatIndex":   toSeat,
+				})
+				if err != nil {
+					return nil, err
+				}
+				return finishBracketEditResult(ctx, args, "swap_seats", m), nil
+
+			case "auto_assign_seat":
+				slot, err := s.resolvePilotSlot(ctx, argInt(args, "pilotSlotIndex", 0), argStr(args, "callsign"), sid)
+				if err != nil {
+					return nil, err
+				}
+				m, _, err := s.callAPIJSON(ctx, "POST", fmt.Sprintf("/v1/race/sessions/%s/seats:autoAssign", sid), map[string]any{
+					"pilotSlotIndex": slot,
+				})
+				if err != nil {
+					return nil, err
+				}
+				return finishBracketEditResult(ctx, args, "auto_assign_seat", m), nil
+
 			default:
 				return nil, fmt.Errorf("unknown action %q", act)
 			}
@@ -1606,12 +2534,12 @@ func (s *Server) registerDomainTools() {
 	// 21. race_control_heat
 	s.registerTool(Tool{
 		Name:        "race_control_heat",
-		Description: "Read the live race/heat clock ('clock') or control heat execution ('start', 'pause', 'resume', 'stop', 'cancel', 'emergency_stop', 'reset', 'restart', 'confirm', 'unlock', 'select', 'next_heat', 'open_qual_start_pack').",
+		Description: "Read the live race/heat clock ('clock') or execute heat custom actions (/v1/race/sessions/{sessionId}/heats/{heatId}:{start|pause|resume|stop|cancel|emergencyStop|reset|restart|confirm|unlock|select|nextHeat|openQualStartPack}).",
 		InputSchema: objSchema(map[string]any{
 			"action":         propEnum("Operation ('clock' to inspect, 'control' to execute heatAction)", "clock", "control"),
 			"sessionId":      propString("Race sessionId (defaults to 'current')"),
 			"heatId":         propString("Target heatId (defaults to 'current')"),
-			"heatAction":     propString("Heat control verb when action='control' (e.g. 'start', 'pause', 'resume', 'stop', 'confirm', 'next_heat', 'select', 'reset')"),
+			"heatAction":     propEnum("Heat custom verb when action='control'", "start", "pause", "resume", "stop", "cancel", "emergency_stop", "reset", "restart", "confirm", "unlock", "select", "next_heat", "open_qual_start_pack"),
 			"preemptOngoing": propBool("Automatically preempt another ongoing session when starting a heat"),
 		}, "action"),
 		Annotations: mutAnnotations("Inspect or Control Race Heat", false),
@@ -1634,6 +2562,15 @@ func (s *Server) registerDomainTools() {
 			if heatVerb == "" {
 				return nil, errors.New("heatAction is required when action='control'")
 			}
+			urlVerb := heatVerb
+			switch heatVerb {
+			case "emergency_stop":
+				urlVerb = "emergencyStop"
+			case "next_heat":
+				urlVerb = "nextHeat"
+			case "open_qual_start_pack":
+				urlVerb = "openQualStartPack"
+			}
 			sid := url.PathEscape(defaultSessionID(args))
 			heatID := argStr(args, "heatId")
 			if heatID == "" {
@@ -1641,13 +2578,12 @@ func (s *Server) registerDomainTools() {
 			}
 			preempt, _ := argBool(args, "preemptOngoing")
 			body := map[string]any{
-				"action":         heatVerb,
 				"preemptOngoing": preempt,
 			}
 			if !strings.EqualFold(heatID, "current") {
 				body["heatId"] = heatID
 			}
-			m, _, err := s.callAPIJSON(ctx, "POST", fmt.Sprintf("/v1/race/sessions/%s/heats/%s:control", sid, url.PathEscape(heatID)), body)
+			m, _, err := s.callAPIJSON(ctx, "POST", fmt.Sprintf("/v1/race/sessions/%s/heats/%s:%s", sid, url.PathEscape(heatID), urlVerb), body)
 			if err != nil {
 				return nil, err
 			}
@@ -1656,43 +2592,112 @@ func (s *Server) registerDomainTools() {
 		},
 	})
 
+	marshalVerbValues := []string{
+		"toggle_dnf",
+		"toggle_dq",
+		"toggle_dns",
+		"set_dns",
+		"set_dnf",
+		"set_dq",
+		"set_racing",
+		"set_finished",
+		"add_lap",
+		"toggle_lap",
+		"toggle_crossing",
+		"add_crossing",
+		"move_crossing",
+		"delete_crossing",
+		"move_up",
+		"move_down",
+		"reorder_seats",
+		"set_penalty",
+		"clear_override",
+	}
+
+	marshalProps := map[string]any{
+		"action":             propEnum("RaceMarshalPayload ruling verb", marshalVerbValues...),
+		"gateId":             propInt("Optional course gateId (1..255) for add_crossing"),
+		"crossingId":         propInt("Crossing ID for toggle_lap, toggle_crossing, move_crossing, or delete_crossing"),
+		"offsetMs":           propInt("Signed millisecond offset for move_crossing or add_crossing"),
+		"penaltySec":         propNumber("Time penalty in seconds for set_penalty"),
+		"orderedSlotIndices": propArray("Ordered pilot slotIndex array for reorder_seats", map[string]any{"type": "integer"}),
+	}
+
 	// 22. race_marshal_pilot
 	s.registerTool(Tool{
 		Name:        "race_marshal_pilot",
-		Description: "Apply live or post-heat marshal rulings on a pilot in a heat (manual laps, lap invalidation, time penalties, DNF/DQ/DNS) or adjust a race gate crossing timestamp.",
+		Description: "Apply live or post-heat marshal rulings on a pilot in a heat (manual laps 'add_lap', lap/crossing toggle 'toggle_lap', waveform crossing edits, placement reorder 'move_up'/'move_down'/'reorder_seats', time penalties 'set_penalty', DNF/DQ/DNS, or 'clear_override') or curate race session crossings and filtered detections.",
 		InputSchema: objSchema(map[string]any{
-			"action":      propEnum("Marshal action kind", "marshal", "adjust_crossing"),
-			"sessionId":   propString("Race sessionId (defaults to 'current')"),
-			"heatId":      propString("Heat ID for marshal (defaults to 'current')"),
-			"slotIndex":   propInt("Pilot slotIndex for marshal"),
-			"marshal":     propObject("RaceMarshalPayload fields (e.g. {action: 'add_manual_lap' | 'toggle_lap_invalid' | 'set_status' | 'set_penalty', lapId, status, penaltySeconds, note})"),
-			"eventId":     propInt("Crossing eventId when action='adjust_crossing'"),
-			"timestampUs": propInt("Adjusted crossing timestamp in microseconds when action='adjust_crossing'"),
-			"peakRssiDbm": propNumber("Optional adjusted peak RSSI dBm when action='adjust_crossing'"),
+			"action":             propEnum("Marshal or crossing operation", "marshal", "add_crossing", "adjust_crossing", "delete_crossing", "delete_filtered"),
+			"sessionId":          propString("Race sessionId (defaults to 'current')"),
+			"heatId":             propString("Heat ID for marshal (defaults to 'current')"),
+			"slotIndex":          propInt("Pilot slotIndex (optional if callsign is provided)"),
+			"callsign":           propString("Pilot callsign (resolved to slotIndex if slotIndex is omitted)"),
+			"marshalAction":      propEnum("Shortcut marshal ruling verb when action='marshal' (alternative to passing marshal.action)", marshalVerbValues...),
+			"crossingId":         propInt("Crossing ID when action='marshal' with toggle_lap/toggle_crossing/move_crossing/delete_crossing"),
+			"offsetMs":           propInt("Signed millisecond offset when action='marshal' with move_crossing/add_crossing"),
+			"penaltySec":         propNumber("Penalty seconds when action='marshal' with set_penalty"),
+			"orderedSlotIndices": propArray("Ordered pilot slotIndex array when action='marshal' with reorder_seats", map[string]any{"type": "integer"}),
+			"marshal":            propTypedObject("RaceMarshalPayload object when action='marshal'", marshalProps),
+			"gateId":             propInt("Course gateId (1..255, defaults to 1) for add_crossing or delete_filtered"),
+			"eventId":            propInt("Crossing eventId for adjust_crossing or delete_crossing"),
+			"timestampUs":        propInt("Crossing timestamp in microseconds for add_crossing, adjust_crossing, or delete_filtered"),
+			"peakRssiDbm":        propNumber("Optional peak RSSI dBm for add_crossing or adjust_crossing"),
 		}, "action"),
-		Annotations: mutAnnotations("Marshal Pilot in Heat", false),
+		Annotations: mutAnnotations("Marshal Pilot in Heat & Edit Race Crossings", false),
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			act := argStr(args, "action")
 			sid := url.PathEscape(defaultSessionID(args))
 			switch act {
 			case "marshal":
-				slot := argInt(args, "slotIndex", 0)
-				if slot <= 0 {
-					return nil, errors.New("slotIndex is required for marshal")
+				slot, err := s.resolvePilotSlot(ctx, argInt(args, "slotIndex", 0), argStr(args, "callsign"), sid)
+				if err != nil {
+					return nil, err
 				}
 				heatID := argStr(args, "heatId")
 				if heatID == "" {
 					heatID = "current"
 				}
-				payload, _ := args["marshal"].(map[string]any)
-				if payload == nil {
-					return nil, errors.New("marshal payload object is required")
+				payload := map[string]any{}
+				if nested, ok := args["marshal"].(map[string]any); ok {
+					for k, v := range nested {
+						payload[k] = v
+					}
+				}
+				if ma := argStr(args, "marshalAction"); ma != "" && payload["action"] == nil {
+					payload["action"] = ma
+				}
+				for _, k := range []string{"gateId", "crossingId", "offsetMs", "penaltySec", "orderedSlotIndices"} {
+					if v, ok := args[k]; ok && v != nil && payload[k] == nil {
+						payload[k] = v
+					}
+				}
+				if argStr(payload, "action") == "" {
+					return nil, errors.New("provide marshalAction (or marshal.action) for marshal")
 				}
 				m, _, err := s.callAPIJSON(ctx, "POST", fmt.Sprintf("/v1/race/sessions/%s/heats/%s/pilots/%d:marshal", sid, url.PathEscape(heatID), slot), payload)
 				if err != nil {
 					return nil, err
 				}
 				return compactStateResult("marshal_pilot", m, "race"), nil
+			case "add_crossing":
+				slot, err := s.resolvePilotSlot(ctx, argInt(args, "slotIndex", 0), argStr(args, "callsign"), sid)
+				if err != nil {
+					return nil, err
+				}
+				body := map[string]any{
+					"gateId":      argInt(args, "gateId", 1),
+					"slotIndex":   slot,
+					"timestampUs": argInt(args, "timestampUs", 0),
+				}
+				if peak, ok := argFloat(args, "peakRssiDbm"); ok {
+					body["peakRssiDbm"] = peak
+				}
+				m, _, err := s.callAPIJSON(ctx, "POST", fmt.Sprintf("/v1/race/sessions/%s/crossings", sid), body)
+				if err != nil {
+					return nil, err
+				}
+				return compactStateResult("add_race_crossing", m, "race"), nil
 			case "adjust_crossing":
 				evID := argInt(args, "eventId", 0)
 				tsUs := argInt(args, "timestampUs", 0)
@@ -1705,6 +2710,25 @@ func (s *Server) registerDomainTools() {
 					return nil, err
 				}
 				return compactStateResult("adjust_race_crossing", m, "race"), nil
+			case "delete_crossing":
+				evID := argInt(args, "eventId", 0)
+				m, _, err := s.callAPIJSON(ctx, "DELETE", fmt.Sprintf("/v1/race/sessions/%s/crossings/%d", sid, evID), nil)
+				if err != nil {
+					return nil, err
+				}
+				return compactStateResult("delete_race_crossing", m, "race"), nil
+			case "delete_filtered":
+				slot, err := s.resolvePilotSlot(ctx, argInt(args, "slotIndex", 0), argStr(args, "callsign"), sid)
+				if err != nil {
+					return nil, err
+				}
+				gateID := argInt(args, "gateId", 1)
+				tsUs := argInt(args, "timestampUs", 0)
+				m, _, err := s.callAPIJSON(ctx, "DELETE", fmt.Sprintf("/v1/race/sessions/%s/filtered?gateId=%d&slotIndex=%d&timestampUs=%d", sid, gateID, slot, tsUs), nil)
+				if err != nil {
+					return nil, err
+				}
+				return compactStateResult("delete_race_filtered", m, "race"), nil
 			default:
 				return nil, fmt.Errorf("unknown action %q", act)
 			}

@@ -628,9 +628,10 @@ func (s *Server) dispatchRequest(ctx context.Context, sess *session, method stri
 				"version": s.cfg.Version,
 			},
 			"instructions": "SlapRF FPV Drone Gate Timer & Tournament Race Control MCP Server. " +
-				"Use curated domain tools (system_*, pilots_*, practice_*, track_*, race_*, slaprf_hardware_*, sim_*, events_*, telemetry_*) " +
-				"for compact, token-efficient control and real-time AsyncAPI event waiting, or use slaprf_api_search + slaprf_api_call " +
-				"to invoke any of the 140 /v1/* REST endpoints directly.",
+				"Use curated domain tools (system_*, pilots_*, practice_*, track_*, race_*, slaprf_hardware_*, sim_*, events_*, telemetry_*, ui_control, firmware_manage) " +
+				"for full UI & timing control, or use slaprf_api_search (supports spec='openapi'|'asyncapi'|'both', includeSchema=true, and schemaName=...) + slaprf_api_call " +
+				"to inspect exact OpenAPI 3.1 REST & AsyncAPI 3.0 WebSocket schemas and invoke any /v1/* endpoint directly. " +
+				"Full raw YAML specs are also available at MCP resources slaprf://specs/openapi & slaprf://specs/asyncapi and HTTP GET /v1/specs/openapi.yaml & GET /v1/specs/asyncapi.yaml.",
 		}, nil
 
 	case "ping":
@@ -880,8 +881,38 @@ func propArray(desc string, itemSchema map[string]any) map[string]any {
 	return map[string]any{"type": "array", "items": itemSchema, "description": desc}
 }
 
+// RegisterSpecRoutes mounts `GET /v1/specs/openapi.yaml` and `GET /v1/specs/asyncapi.yaml`
+// so AI agents and HTTP clients can fetch the complete OpenAPI 3.1 and AsyncAPI 3.0 YAML specifications.
+func RegisterSpecRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /v1/specs/openapi.yaml", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/yaml; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, embeddedOpenAPISpec)
+	})
+	mux.HandleFunc("GET /v1/specs/asyncapi.yaml", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/yaml; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, embeddedAsyncAPISpec)
+	})
+}
+
 func propObject(desc string) map[string]any {
 	return map[string]any{"type": "object", "additionalProperties": true, "description": desc}
+}
+
+func propTypedObject(desc string, props map[string]any, required ...string) map[string]any {
+	out := map[string]any{
+		"type":                 "object",
+		"description":          desc,
+		"properties":           props,
+		"additionalProperties": true,
+	}
+	if len(required) > 0 {
+		out["required"] = required
+	}
+	return out
 }
 
 // Argument extraction helpers

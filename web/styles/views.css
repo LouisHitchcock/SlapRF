@@ -3347,14 +3347,16 @@ html[data-theme="light"] .bar-time {
   }
 }
 
-/* Floating Non-Blocking AI Assistant Drawer */
+/* Draggable Bottom-Left Floating AI Assistant Overlay */
 .ai-drawer {
   position: fixed;
-  top: calc(var(--topbar-h) + 8px);
-  right: 18px;
+  left: 14px;
+  bottom: 14px;
+  top: auto;
+  right: auto;
   z-index: 620;
-  width: min(392px, calc(100vw - 24px));
-  height: min(530px, calc(100vh - var(--topbar-h) - 24px));
+  width: min(388px, calc(100vw - 28px));
+  height: min(490px, calc(100vh - 28px));
   display: flex;
   flex-direction: column;
   border-radius: var(--radius-lg);
@@ -3364,6 +3366,10 @@ html[data-theme="light"] .bar-time {
   -webkit-backdrop-filter: blur(16px);
   box-shadow: var(--panel-shadow);
   overflow: hidden;
+  transform-origin: bottom left;
+}
+.ai-drawer.is-dragging {
+  user-select: none;
 }
 .ai-drawer[hidden] {
   display: none !important;
@@ -3377,6 +3383,15 @@ html[data-theme="light"] .bar-time {
   border-bottom: 1px solid var(--border);
   background: var(--surface);
   flex-shrink: 0;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.ai-drawer.is-dragging .ai-drawer-head {
+  cursor: grabbing;
+}
+.ai-drawer-providers[hidden] {
+  display: none !important;
 }
 .ai-drawer-brand {
   display: inline-flex;

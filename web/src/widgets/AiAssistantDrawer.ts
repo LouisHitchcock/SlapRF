@@ -37,12 +37,19 @@ function formatAssistantMarkdown(raw: string): string {
     .replace(/\n/g, "<br/>");
 }
 
+function clamp(val: number, min: number, max: number): number {
+  if (max < min) return min;
+  return Math.min(Math.max(val, min), max);
+}
+
 /**
- * Non-blocking floating AI & Voice Race Director drawer for SlapRF Portable.
- * Streams live MCP tool executions (`agy` or `claude`) while the main UI updates in real time.
+ * Draggable bottom-left floating AI & Voice Race Director overlay for SlapRF Portable.
+ * Streams live MCP tool executions (`agy` or `claude`) while the main UI updates in real time,
+ * and tucks itself right below the Sidebar Theme switcher when dismissed.
  */
 export class AiAssistantDrawer extends Component {
   private readonly svc: AiAssistantService;
+  private headEl!: HTMLElement;
   private feedEl!: HTMLElement;
   private providersEl!: HTMLElement;
   private bannerEl!: HTMLElement;
@@ -54,6 +61,13 @@ export class AiAssistantDrawer extends Component {
   private lastFeedSig = "";
   private lastProvidersSig = "";
 
+  private customPos: { left: number; top: number } | null = null;
+  private dragPointerId: number | null = null;
+  private dragStartX = 0;
+  private dragStartY = 0;
+  private dragOriginLeft = 0;
+  private dragOriginTop = 0;
+
   constructor(el: HTMLElement, svc: AiAssistantService = sharedAiAssistantService) {
     super(el);
     this.svc = svc;
@@ -62,8 +76,19 @@ export class AiAssistantDrawer extends Component {
 
     this.listen(el, "click", this.handleClick);
     this.listen(el, "submit", this.handleSubmit);
+    this.headEl.addEventListener("pointerdown", this.handleHeadPointerDown);
+    this.headEl.addEventListener("pointermove", this.handleHeadPointerMove);
+    this.headEl.addEventListener("pointerup", this.handleHeadPointerUp);
+    this.headEl.addEventListener("pointercancel", this.handleHeadPointerUp);
+    window.addEventListener("resize", this.handleWindowResize);
     document.addEventListener("keydown", this.handleGlobalKeyDown);
+
     this.onDispose(() => {
+      this.headEl.removeEventListener("pointerdown", this.handleHeadPointerDown);
+      this.headEl.removeEventListener("pointermove", this.handleHeadPointerMove);
+      this.headEl.removeEventListener("pointerup", this.handleHeadPointerUp);
+      this.headEl.removeEventListener("pointercancel", this.handleHeadPointerUp);
+      window.removeEventListener("resize", this.handleWindowResize);
       document.removeEventListener("keydown", this.handleGlobalKeyDown);
     });
 
@@ -83,12 +108,12 @@ export class AiAssistantDrawer extends Component {
     this.el.setAttribute("data-testid", "ai-assistant-drawer");
 
     this.el.innerHTML = `
-      <div class="ai-drawer-head">
+      <div class="ai-drawer-head" data-ai-drag-handle title="Drag to move overlay">
         <div class="ai-drawer-brand">
           <span class="ai-drawer-brand-icon" aria-hidden="true">${icons.sparkles(16)}</span>
           <span class="ai-drawer-title">SlapRF AI</span>
         </div>
-        <div class="ai-drawer-providers" data-ai-providers role="group" aria-label="AI provider"></div>
+        <div class="ai-drawer-providers" data-ai-providers role="group" aria-label="AI provider" hidden></div>
         <div class="ai-drawer-head-actions">
           <button
             type="button"
@@ -112,8 +137,9 @@ export class AiAssistantDrawer extends Component {
             type="button"
             class="ai-drawer-icon-btn"
             data-ai-action="close"
-            title="Close AI Assistant (Esc)"
-            aria-label="Close AI Assistant"
+            data-testid="ai-drawer-dismiss-btn"
+            title="Dismiss and tuck below Theme (Esc)"
+            aria-label="Dismiss AI Assistant"
           >
             ${icons.close(16)}
           </button>
@@ -154,6 +180,7 @@ export class AiAssistantDrawer extends Component {
         </button>
       </form>`;
 
+    this.headEl = this.el.querySelector<HTMLElement>("[data-ai-drag-handle]")!;
     this.feedEl = this.el.querySelector<HTMLElement>("[data-ai-feed]")!;
     this.providersEl = this.el.querySelector<HTMLElement>("[data-ai-providers]")!;
     this.bannerEl = this.el.querySelector<HTMLElement>("[data-ai-banner]")!;
@@ -163,9 +190,85 @@ export class AiAssistantDrawer extends Component {
     this.resetBtn = this.el.querySelector<HTMLButtonElement>('[data-ai-action="reset"]')!;
   }
 
+  private handleHeadPointerDown = (e: PointerEvent): void => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest("button, a, input")) return;
+
+    const rect = this.el.getBoundingClientRect();
+    this.dragPointerId = e.pointerId;
+    this.dragStartX = e.clientX;
+    this.dragStartY = e.clientY;
+    this.dragOriginLeft = rect.left;
+    this.dragOriginTop = rect.top;
+    this.el.classList.add("is-dragging");
+    try {
+      this.headEl.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic test events without active pointer capture
+    }
+  };
+
+  private handleHeadPointerMove = (e: PointerEvent): void => {
+    if (this.dragPointerId === null || e.pointerId !== this.dragPointerId) return;
+    const dx = e.clientX - this.dragStartX;
+    const dy = e.clientY - this.dragStartY;
+    const rect = this.el.getBoundingClientRect();
+    const w = rect.width || 380;
+    const h = rect.height || 460;
+    const vw = typeof window !== "undefined" && window.innerWidth > 0 ? window.innerWidth : 1280;
+    const vh = typeof window !== "undefined" && window.innerHeight > 0 ? window.innerHeight : 800;
+
+    const nextLeft = Math.round(clamp(this.dragOriginLeft + dx, 8, vw - w - 8));
+    const nextTop = Math.round(clamp(this.dragOriginTop + dy, 8, vh - h - 8));
+    this.customPos = { left: nextLeft, top: nextTop };
+    this.applyPosition();
+  };
+
+  private handleHeadPointerUp = (e: PointerEvent): void => {
+    if (this.dragPointerId === null || e.pointerId !== this.dragPointerId) return;
+    try {
+      if (this.headEl.hasPointerCapture?.(e.pointerId)) {
+        this.headEl.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore
+    }
+    this.dragPointerId = null;
+    this.el.classList.remove("is-dragging");
+  };
+
+  private handleWindowResize = (): void => {
+    if (!this.customPos || this.el.hidden) return;
+    const rect = this.el.getBoundingClientRect();
+    const w = rect.width || 380;
+    const h = rect.height || 460;
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 800;
+    this.customPos = {
+      left: Math.round(clamp(this.customPos.left, 8, vw - w - 8)),
+      top: Math.round(clamp(this.customPos.top, 8, vh - h - 8)),
+    };
+    this.applyPosition();
+  };
+
+  private applyPosition(): void {
+    if (!this.customPos) {
+      this.el.style.left = "";
+      this.el.style.top = "";
+      this.el.style.right = "";
+      this.el.style.bottom = "";
+      return;
+    }
+    this.el.style.left = `${this.customPos.left}px`;
+    this.el.style.top = `${this.customPos.top}px`;
+    this.el.style.right = "auto";
+    this.el.style.bottom = "auto";
+  }
+
   private handleGlobalKeyDown = (e: KeyboardEvent): void => {
     const snap = this.svc.snapshot;
-    if (!snap.supported || !snap.config.enabled) return;
+    if (!snap.available || !snap.config.enabled) return;
 
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
       e.preventDefault();
@@ -247,7 +350,7 @@ export class AiAssistantDrawer extends Component {
   };
 
   private sync(snap: AIAssistantSnapshot): void {
-    const isOpen = snap.supported && snap.drawerOpen;
+    const isOpen = snap.available && snap.config.enabled && snap.drawerOpen;
     this.el.hidden = !isOpen;
     this.el.classList.toggle("is-open", isOpen);
 
@@ -258,6 +361,7 @@ export class AiAssistantDrawer extends Component {
 
     const justOpened = !this.lastOpen;
     this.lastOpen = true;
+    this.applyPosition();
 
     this.syncProviders(snap);
     this.syncFeed(snap);
@@ -273,49 +377,34 @@ export class AiAssistantDrawer extends Component {
   }
 
   private syncProviders(snap: AIAssistantSnapshot): void {
-    const sig = `${snap.config.provider}:${snap.busy ? 1 : 0}:${snap.providers
-      .map((p) => `${p.id}:${p.installed ? 1 : 0}`)
+    const loggedInItems = snap.providers.filter((p) => p.installed && p.loggedIn);
+    const sig = `${snap.config.provider}:${snap.busy ? 1 : 0}:${loggedInItems
+      .map((p) => p.id)
       .join("|")}`;
     if (sig === this.lastProvidersSig) return;
     this.lastProvidersSig = sig;
 
-    const items =
-      snap.providers.length > 0
-        ? snap.providers
-        : [
-            {
-              id: "antigravity" as AIProviderID,
-              name: "Antigravity",
-              binaryName: "agy",
-              installed: false,
-              detail: "",
-            },
-            {
-              id: "claude" as AIProviderID,
-              name: "Claude",
-              binaryName: "claude",
-              installed: false,
-              detail: "",
-            },
-          ];
+    if (loggedInItems.length <= 1) {
+      this.providersEl.hidden = true;
+      this.providersEl.innerHTML = "";
+      return;
+    }
 
-    this.providersEl.innerHTML = items
+    this.providersEl.hidden = false;
+    this.providersEl.innerHTML = loggedInItems
       .map((p) => {
         const active = snap.config.provider === p.id;
         const shortLabel = p.id === "antigravity" ? "Antigravity" : "Claude";
-        const title = p.installed
-          ? `${p.name} (${p.binaryName} detected)`
-          : `${p.name} (${p.binaryName} not found on PATH)`;
         return `
           <button
             type="button"
-            class="ai-provider-pill ${active ? "is-active" : ""} ${p.installed ? "" : "is-missing"}"
+            class="ai-provider-pill ${active ? "is-active" : ""}"
             data-ai-provider="${esc(p.id)}"
             ${snap.busy ? "disabled" : ""}
-            title="${esc(title)}"
+            title="${esc(p.detail || p.name)}"
             aria-pressed="${active ? "true" : "false"}"
           >
-            <span class="ai-provider-dot ${p.installed ? "is-ok" : ""}" aria-hidden="true"></span>
+            <span class="ai-provider-dot is-ok" aria-hidden="true"></span>
             <span>${esc(shortLabel)}</span>
           </button>`;
       })
@@ -323,10 +412,8 @@ export class AiAssistantDrawer extends Component {
   }
 
   private syncFeed(snap: AIAssistantSnapshot): void {
-    const activeProv = snap.providers.find((p) => p.id === snap.config.provider);
     const feedSig = JSON.stringify({
       p: snap.config.provider,
-      inst: activeProv?.installed ?? true,
       msgs: snap.messages.map((m) => ({
         id: m.id,
         t: m.text,
@@ -339,17 +426,9 @@ export class AiAssistantDrawer extends Component {
     this.lastFeedSig = feedSig;
 
     if (snap.messages.length === 0) {
-      const missingBanner =
-        activeProv && !activeProv.installed
-          ? `<div class="ai-empty-warn">
-               <strong>${esc(activeProv.name)} CLI (<code class="mono">${esc(activeProv.binaryName)}</code>) was not found.</strong>
-               <span>${esc(activeProv.detail)}</span>
-             </div>`
-          : "";
       const provLabel = snap.config.provider === "claude" ? "Claude Code" : "Antigravity";
       this.feedEl.innerHTML = `
         <div class="ai-drawer-empty">
-          ${missingBanner}
           <div class="ai-empty-lead">
             Speak or type what you want to set up. SlapRF runs commands through <strong>${esc(provLabel)}</strong> and updates this screen live.
           </div>

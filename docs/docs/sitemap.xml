@@ -3,7 +3,7 @@
   xmlns:xhtml="http://www.w3.org/1999/xhtml">
   <url>
     <loc>https://slaprf.app/docs/reference/ui-reference/</loc>
-    <lastmod>2026-11-26T03:54:01-08:00</lastmod>
+    <lastmod>2026-12-14T03:45:30-08:00</lastmod>
   </url><url>
     <loc>https://slaprf.app/docs/getting-started/architecture/</loc>
     <lastmod>2026-12-01T00:12:05-08:00</lastmod>
@@ -72,7 +72,7 @@
     <lastmod>2026-12-09T11:30:45-08:00</lastmod>
   </url><url>
     <loc>https://slaprf.app/docs/journeys/</loc>
-    <lastmod>2026-12-09T11:30:45-08:00</lastmod>
+    <lastmod>2026-12-14T03:45:30-08:00</lastmod>
   </url><url>
     <loc>https://slaprf.app/docs/journeys/managing-laps/</loc>
     <lastmod>2026-12-09T11:30:45-08:00</lastmod>
@@ -92,10 +92,13 @@
     <loc>https://slaprf.app/docs/journeys/third-party-timers/</loc>
     <lastmod>2026-12-11T13:12:19-08:00</lastmod>
   </url><url>
+    <loc>https://slaprf.app/docs/journeys/ai-and-mcp/</loc>
+    <lastmod>2026-12-14T04:00:20-08:00</lastmod>
+  </url><url>
     <loc>https://slaprf.app/docs/downloads/</loc>
     <lastmod>2026-12-06T03:59:02-08:00</lastmod>
   </url><url>
     <loc>https://slaprf.app/docs/</loc>
-    <lastmod>2026-12-09T11:30:45-08:00</lastmod>
+    <lastmod>2026-12-14T03:45:30-08:00</lastmod>
   </url>
 </urlset>

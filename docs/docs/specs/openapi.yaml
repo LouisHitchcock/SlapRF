@@ -3137,7 +3137,7 @@ paths:
               example:
                 error: "race session or pilot slot not found"
 
-  "/v1/race/sessions/{sessionId}/stages/{stageRef}:control":
+  "/v1/race/sessions/{sessionId}/stages/{stageRef}:activate":
     parameters:
       - name: sessionId
         in: path
@@ -3151,20 +3151,8 @@ paths:
           type: string
     post:
       tags: [Race Sessions]
-      summary: Control stage lifecycle (`activate_stage`, `pause_stage`, `resume_stage`, `complete_stage_early`, `reopen_stage_early`)
-      operationId: controlRaceStage
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [stageAction]
-              properties:
-                stageAction:
-                  type: string
-                stageId:
-                  type: string
+      summary: Activate a tournament stage
+      operationId: activateRaceStage
       responses:
         "200":
           description: Updated full state
@@ -3172,30 +3160,102 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/FullStateResponse"
-        "400":
-          description: Invalid control action or parameters
+
+  "/v1/race/sessions/{sessionId}/stages/{stageRef}:pause":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: stageRef
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [Race Sessions]
+      summary: Pause an active tournament stage
+      operationId: pauseRaceStage
+      responses:
+        "200":
+          description: Updated full state
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorResponse"
-              example:
-                error: "unsupported control action"
-        "404":
-          description: Race session or stage not found
+                $ref: "#/components/schemas/FullStateResponse"
+
+  "/v1/race/sessions/{sessionId}/stages/{stageRef}:resume":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: stageRef
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [Race Sessions]
+      summary: Resume a paused tournament stage
+      operationId: resumeRaceStage
+      responses:
+        "200":
+          description: Updated full state
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorResponse"
-              example:
-                error: "race session or stage not found"
-        "409":
-          description: Stage transition not allowed in current stage state
+                $ref: "#/components/schemas/FullStateResponse"
+
+  "/v1/race/sessions/{sessionId}/stages/{stageRef}:complete":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: stageRef
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [Race Sessions]
+      summary: Complete a tournament stage early
+      operationId: completeRaceStage
+      responses:
+        "200":
+          description: Updated full state
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorResponse"
-              example:
-                error: "stage transition not allowed in current state"
+                $ref: "#/components/schemas/FullStateResponse"
+
+  "/v1/race/sessions/{sessionId}/stages/{stageRef}:reopen":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: stageRef
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [Race Sessions]
+      summary: Reopen an early-completed tournament stage
+      operationId: reopenRaceStage
+      responses:
+        "200":
+          description: Updated full state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullStateResponse"
 
   "/v1/race/sessions/{sessionId}/stages/{stageRef}:advance":
     parameters:
@@ -3226,18 +3286,81 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-              example:
-                error: "race session or stage not found"
         "409":
           description: Current stage has unfinished heats and cannot advance yet
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-              example:
-                error: "cannot advance stage while heats remain incomplete"
 
-  "/v1/race/sessions/{sessionId}/bracket:edit":
+  "/v1/race/sessions/{sessionId}/stages/{stageRef}:addQualifyingRound":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: stageRef
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [Race Sessions]
+      summary: Append an additional structured qualifying round to a qualifying stage
+      operationId: addStageQualifyingRound
+      responses:
+        "200":
+          description: Updated full state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullStateResponse"
+
+  "/v1/race/sessions/{sessionId}/stages/{stageRef}:applyFinalsTemplate":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: stageRef
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [Race Sessions]
+      summary: Apply a finals structure template (`qual_chase_the_ace`, `qual_ladder_mains`, `qual_multigp_mains`) to a stage
+      operationId: applyStageFinalsTemplate
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [templateId]
+              properties:
+                templateId:
+                  type: string
+                finalsFormat:
+                  type: string
+                  enum: [chase_the_ace, single_final, points_final]
+                aceWinsRequired:
+                  type: integer
+                winnersAdvantageAce:
+                  type: boolean
+                finalsHeats:
+                  type: integer
+      responses:
+        "200":
+          description: Updated full state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullStateResponse"
+
+  "/v1/race/sessions/{sessionId}:applyTemplate":
     parameters:
       - name: sessionId
         in: path
@@ -3246,17 +3369,14 @@ paths:
           type: string
     post:
       tags: [Race Sessions]
-      summary: Mutate rounds, heats, seats, channels, stage DAG connections, qualifying rounds, finals structure, or Open Qualifier flight line
-      description: |
-        Applies bracket and schedule mutations (`apply_template`, `update_stage_settings` including `qualifyingLineupMode` `"balanced"` or `"fixed"`, `add_qualifying_round`, `set_finals_structure` across `"qual_ladder_mains"`, `"qual_multigp_mains"`, or `"qual_chase_the_ace"`, `add_heat`, `delete_heat`, `move_or_swap_seat`, `set_seat_channel`, and Open Qualifier queue actions).
-      operationId: editRaceBracket
+      summary: Apply a tournament bracket template (`double_elimination`, `single_elimination`, `qualifying`, `open_qualifier`, `qual_double_elim`, `qual_chase_the_ace`, `qual_ladder_mains`, `qual_multigp_mains`, `round_robin`, `custom`)
+      operationId: applyRaceTemplate
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
-              additionalProperties: true
+              $ref: "#/components/schemas/RaceTemplateApplyRequest"
       responses:
         "200":
           description: Updated full state
@@ -3265,31 +3385,1068 @@ paths:
               schema:
                 $ref: "#/components/schemas/FullStateResponse"
         "400":
-          description: Invalid bracket edit operation
+          description: Invalid template parameters
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-              example:
-                error: "target heat cannot accept additional pilots"
         "404":
           description: Race session not found
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-              example:
-                error: "race session not found"
-        "409":
-          description: Bracket cannot be modified because target heat is locked or active
+
+  "/v1/race/sessions/{sessionId}/stages":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [Race Sessions]
+      summary: List tournament stages and stage DAG connections for a race session
+      operationId: listRaceStages
+      responses:
+        "200":
+          description: Stage list and stage DAG connections
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  activeStageIndex:
+                    type: integer
+                  stages:
+                    type: array
+                    items:
+                      type: object
+                  stageConnections:
+                    type: array
+                    items:
+                      type: object
+        "404":
+          description: Race session not found
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-              example:
-                error: "cannot edit locked or active heat"
+    post:
+      tags: [Race Sessions]
+      summary: Create a new tournament stage in the race session Stage DAG
+      operationId: createRaceStage
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: string
+                stageFormat:
+                  type: string
+                  enum: [qualifying, open_qualifier, double_elimination, single_elimination, points_mains, chase_the_ace, ladder_mains, multigp_mains, round_robin, custom]
+      responses:
+        "201":
+          description: Stage created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullStateResponse"
+        "404":
+          description: Race session not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
-  "/v1/race/sessions/{sessionId}/heats/{heatId}:control":
+  "/v1/race/sessions/{sessionId}/stages/{stageRef}":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: stageRef
+        in: path
+        required: true
+        description: Stage ID, 1-based stage index (`1`, `2`), or `current`
+        schema:
+          type: string
+    get:
+      tags: [Race Sessions]
+      summary: Inspect a single tournament stage
+      operationId: getRaceStage
+      responses:
+        "200":
+          description: Tournament stage
+          content:
+            application/json:
+              schema:
+                type: object
+        "404":
+          description: Race session or stage not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    patch:
+      tags: [Race Sessions]
+      summary: Update stage title, rules, qualifying lineup/metric/rounds, or finals format (`chase_the_ace`, `single_final`, `points_final`)
+      operationId: updateRaceStage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RaceStageUpdateRequest"
+      responses:
+        "200":
+          description: Updated full state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullStateResponse"
+        "400":
+          description: Invalid stage update
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Race session or stage not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      tags: [Race Sessions]
+      summary: Delete a tournament stage from the race session
+      operationId: deleteRaceStage
+      responses:
+        "200":
+          description: Updated full state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullStateResponse"
+        "404":
+          description: Race session or stage not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  "/v1/race/sessions/{sessionId}/stages/{stageRef}/connections":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: stageRef
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [Race Sessions]
+      summary: List outgoing Stage DAG connections from a stage
+      operationId: listRaceStageConnections
+      responses:
+        "200":
+          description: Outgoing stage connections
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+    post:
+      tags: [Race Sessions]
+      summary: Create an outgoing Stage DAG connection from this stage to a downstream stage
+      operationId: createRaceStageConnection
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RaceStageConnectionRequest"
+      responses:
+        "201":
+          description: Stage connection created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullStateResponse"
+
+  "/v1/race/sessions/{sessionId}/stages/{stageRef}/connections/{connectionId}":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: stageRef
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: connectionId
+        in: path
+        required: true
+        schema:
+          type: string
+    patch:
+      tags: [Race Sessions]
+      summary: Update outgoing Stage DAG connection advancement rules
+      operationId: updateRaceStageConnection
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RaceStageConnectionRequest"
+      responses:
+        "200":
+          description: Updated full state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullStateResponse"
+    delete:
+      tags: [Race Sessions]
+      summary: Delete an outgoing Stage DAG connection
+      operationId: deleteRaceStageConnection
+      responses:
+        "200":
+          description: Updated full state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullStateResponse"
+
+  "/v1/race/sessions/{sessionId}/stages/{stageRef}/connections/{connectionId}:seed":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: stageRef
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: connectionId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [Race Sessions]
+      summary: Lock and seed the downstream stage from current standings immediately
+      operationId: seedRaceStageConnection
+      responses:
+        "200":
+          description: Updated full state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullStateResponse"
+
+  "/v1/race/sessions/{sessionId}/stages/{stageRef}/connections/{connectionId}:reopenSeed":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: stageRef
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: connectionId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [Race Sessions]
+      summary: Reopen early-locked seeding on an outgoing stage connection
+      operationId: reopenRaceStageConnectionSeed
+      responses:
+        "200":
+          description: Updated full state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullStateResponse"
+
+  "/v1/race/sessions/{sessionId}/stages/{stageRef}/queue":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: stageRef
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [Race Sessions]
+      summary: Read the Open Qualifier flight line queue singleton for a stage
+      operationId: getOpenQualQueue
+      responses:
+        "200":
+          description: Stage flight line queue state and packs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  stageId:
+                    type: string
+                  stageIndex:
+                    type: integer
+                  roundId:
+                    type: string
+                  packs:
+                    type: array
+                    items:
+                      type: object
+
+  "/v1/race/sessions/{sessionId}/stages/{stageRef}/queue:enqueue":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: stageRef
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [Race Sessions]
+      summary: Enqueue a pilot into the stage's Open Qualifier flight line queue singleton
+      operationId: enqueueOpenQualPilot
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pilotSlotIndex]
+              properties:
+                pilotSlotIndex:
+                  type: integer
+                forceImmediate:
+                  type: boolean
+      responses:
+        "200":
+          description: Updated full state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullStateResponse"
+
+  "/v1/race/sessions/{sessionId}/stages/{stageRef}/queue:enqueueAll":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: stageRef
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [Race Sessions]
+      summary: Enqueue all checked-in ready pilots into the stage's Open Qualifier flight line queue singleton
+      operationId: enqueueAllOpenQualPilots
+      responses:
+        "200":
+          description: Updated full state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullStateResponse"
+
+  "/v1/race/sessions/{sessionId}/stages/{stageRef}/queue:dequeue":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: stageRef
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [Race Sessions]
+      summary: Remove a queued pilot from the stage's Open Qualifier flight line queue singleton
+      operationId: dequeueOpenQualPilot
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pilotSlotIndex]
+              properties:
+                pilotSlotIndex:
+                  type: integer
+                heatId:
+                  type: string
+                seatIndex:
+                  type: integer
+      responses:
+        "200":
+          description: Updated full state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullStateResponse"
+
+  "/v1/race/sessions/{sessionId}/rounds":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: stageIndex
+        in: query
+        required: false
+        schema:
+          type: integer
+    get:
+      tags: [Race Sessions]
+      summary: List rounds across the race session (optionally filtered by `stageIndex`)
+      operationId: listRaceRounds
+      responses:
+        "200":
+          description: Round list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+
+  "/v1/race/sessions/{sessionId}/stages/{stageRef}/rounds":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: stageRef
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [Race Sessions]
+      summary: List rounds belonging to a specific tournament stage
+      operationId: listStageRounds
+      responses:
+        "200":
+          description: Stage round list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+    post:
+      tags: [Race Sessions]
+      summary: Add a round to a tournament stage
+      operationId: createStageRound
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RaceRoundUpsertRequest"
+      responses:
+        "201":
+          description: Round created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullStateResponse"
+
+  "/v1/race/sessions/{sessionId}/rounds/{roundId}":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: roundId
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [Race Sessions]
+      summary: Get a round and its heats
+      operationId: getRaceRound
+      responses:
+        "200":
+          description: Round details and heats
+          content:
+            application/json:
+              schema:
+                type: object
+    patch:
+      tags: [Race Sessions]
+      summary: Update round title, format, heat count, pilots per heat, target laps, time limit, or initial seeding rule
+      operationId: updateRaceRound
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RaceRoundUpsertRequest"
+      responses:
+        "200":
+          description: Updated full state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullStateResponse"
+    delete:
+      tags: [Race Sessions]
+      summary: Delete a round and its heats
+      operationId: deleteRaceRound
+      responses:
+        "200":
+          description: Updated full state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullStateResponse"
+
+  "/v1/race/sessions/{sessionId}/rounds/{roundId}:duplicate":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: roundId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [Race Sessions]
+      summary: Duplicate an existing round
+      operationId: duplicateRaceRound
+      responses:
+        "200":
+          description: Updated full state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullStateResponse"
+
+  "/v1/race/sessions/{sessionId}/rounds/{roundId}:reshuffle":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: roundId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [Race Sessions]
+      summary: Reshuffle pilot heat assignments within an upcoming round
+      operationId: reshuffleRaceRound
+      responses:
+        "200":
+          description: Updated full state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullStateResponse"
+
+  "/v1/race/sessions/{sessionId}/rounds/{roundId}/connections":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: roundId
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [Race Sessions]
+      summary: List outgoing advancement connections from a round
+      operationId: listRaceRoundConnections
+      responses:
+        "200":
+          description: Outgoing round connections
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+    post:
+      tags: [Race Sessions]
+      summary: Create an outgoing advancement connection from this round to a downstream round (`top_per_heat`, `bottom_per_heat`, `standings_top`, `all`)
+      operationId: createRaceRoundConnection
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RaceRoundConnectionRequest"
+      responses:
+        "201":
+          description: Round connection created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullStateResponse"
+
+  "/v1/race/sessions/{sessionId}/rounds/{roundId}/connections/{connectionId}":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: roundId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: connectionId
+        in: path
+        required: true
+        schema:
+          type: string
+    patch:
+      tags: [Race Sessions]
+      summary: Update an outgoing round advancement connection
+      operationId: updateRaceRoundConnection
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RaceRoundConnectionRequest"
+      responses:
+        "200":
+          description: Updated full state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullStateResponse"
+    delete:
+      tags: [Race Sessions]
+      summary: Delete an outgoing round advancement connection
+      operationId: deleteRaceRoundConnection
+      responses:
+        "200":
+          description: Updated full state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullStateResponse"
+
+  "/v1/race/sessions/{sessionId}/rounds/{roundId}/connections/{connectionId}:seed":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: roundId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: connectionId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [Race Sessions]
+      summary: Lock and seed downstream round seats immediately from current standings
+      operationId: seedRaceRoundConnection
+      responses:
+        "200":
+          description: Updated full state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullStateResponse"
+
+  "/v1/race/sessions/{sessionId}/rounds/{roundId}/connections/{connectionId}:reopenSeed":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: roundId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: connectionId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [Race Sessions]
+      summary: Reopen early-locked seeding on an outgoing round connection
+      operationId: reopenRaceRoundConnectionSeed
+      responses:
+        "200":
+          description: Updated full state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullStateResponse"
+
+  "/v1/race/sessions/{sessionId}/heats":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: roundId
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: stageIndex
+        in: query
+        required: false
+        schema:
+          type: integer
+    get:
+      tags: [Race Sessions]
+      summary: List heats in a race session (optionally filtered by `roundId` or `stageIndex`)
+      operationId: listRaceHeats
+      responses:
+        "200":
+          description: Heat list with seat assignments and VTX channels
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+
+  "/v1/race/sessions/{sessionId}/rounds/{roundId}/heats":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: roundId
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [Race Sessions]
+      summary: List heats belonging to a round
+      operationId: listRoundHeats
+      responses:
+        "200":
+          description: Round heat list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+    post:
+      tags: [Race Sessions]
+      summary: Append a new heat to a round
+      operationId: createRoundHeat
+      responses:
+        "201":
+          description: Heat added to round
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullStateResponse"
+
+  "/v1/race/sessions/{sessionId}/heats/{heatId}":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: heatId
+        in: path
+        required: true
+        description: Heat ID (e.g. `W1-1`, `Q1-2`) or `current`
+        schema:
+          type: string
+    get:
+      tags: [Race Sessions]
+      summary: Inspect a single heat and its seat assignments
+      operationId: getRaceHeat
+      responses:
+        "200":
+          description: Heat resource
+          content:
+            application/json:
+              schema:
+                type: object
+        "404":
+          description: Race session or heat not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      tags: [Race Sessions]
+      summary: Delete an upcoming heat from its round
+      operationId: deleteRaceHeat
+      responses:
+        "200":
+          description: Updated full state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullStateResponse"
+
+  "/v1/race/sessions/{sessionId}/heats/{heatId}/seats":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: heatId
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [Race Sessions]
+      summary: List 1-based seats (`1..pilotsPerHeat`) in a heat
+      operationId: listRaceHeatSeats
+      responses:
+        "200":
+          description: Heat seat list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+
+  "/v1/race/sessions/{sessionId}/heats/{heatId}/seats/{seatIndex}":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: heatId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: seatIndex
+        in: path
+        required: true
+        description: 1-based seat index (`1..pilotsPerHeat`)
+        schema:
+          type: integer
+          minimum: 1
+    get:
+      tags: [Race Sessions]
+      summary: Inspect a single seat slot in a heat
+      operationId: getRaceHeatSeat
+      responses:
+        "200":
+          description: Heat seat
+          content:
+            application/json:
+              schema:
+                type: object
+    put:
+      tags: [Race Sessions]
+      summary: Replace or update fixed seat slot properties (`pilotSlotIndex`, `channelCode` e.g. `R4` or `band`+`channel`, or upstream feeder rule)
+      operationId: replaceRaceHeatSeat
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RaceHeatSeatUpdateRequest"
+      responses:
+        "200":
+          description: Updated full state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullStateResponse"
+    patch:
+      tags: [Race Sessions]
+      summary: Update fixed seat slot properties (`pilotSlotIndex`, `channelCode` e.g. `R4` or `band`+`channel`, or upstream feeder rule)
+      operationId: updateRaceHeatSeat
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RaceHeatSeatUpdateRequest"
+      responses:
+        "200":
+          description: Updated full state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullStateResponse"
+
+  "/v1/race/sessions/{sessionId}/heats/{heatId}/seats/{seatIndex}:clear":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: heatId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: seatIndex
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+    post:
+      tags: [Race Sessions]
+      summary: Clear the pilot assignment from a fixed heat seat slot
+      operationId: clearRaceHeatSeat
+      responses:
+        "200":
+          description: Updated full state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullStateResponse"
+
+  "/v1/race/sessions/{sessionId}/heats/{heatId}/seats/{seatIndex}:unlock":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: heatId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: seatIndex
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+    post:
+      tags: [Race Sessions]
+      summary: Clear a manual seat lock and restore automatic upstream bracket seeding
+      operationId: unlockRaceHeatSeat
+      responses:
+        "200":
+          description: Updated full state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullStateResponse"
+
+  "/v1/race/sessions/{sessionId}/seats:swap":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [Race Sessions]
+      summary: Move or swap pilots between two heat seats (`fromHeatId`/`fromSeatIndex` <-> `toHeatId`/`toSeatIndex`)
+      operationId: swapRaceSeats
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RaceSeatSwapRequest"
+      responses:
+        "200":
+          description: Updated full state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullStateResponse"
+
+  "/v1/race/sessions/{sessionId}/seats:autoAssign":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [Race Sessions]
+      summary: Auto-assign an unseated pilot (`pilotSlotIndex`) into an open upcoming heat seat without channel conflict
+      operationId: autoAssignRaceSeat
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RaceSeatAutoAssignRequest"
+      responses:
+        "200":
+          description: Updated full state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullStateResponse"
+
+  "/v1/race/sessions/{sessionId}/heats/{heatId}:start":
     parameters:
       - name: sessionId
         in: path
@@ -3303,14 +4460,17 @@ paths:
           type: string
     post:
       tags: [Race Sessions]
-      summary: Control heat execution (`start`, `pause`, `resume`, `stop`, `cancel`, `emergency_stop`, `reset`, `confirm`, `unlock`, `select`, `next_heat`)
-      operationId: controlRaceHeat
+      summary: Start heat countdown and timing
+      operationId: startRaceHeat
       requestBody:
-        required: true
+        required: false
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/RaceControlRequest"
+              type: object
+              properties:
+                preemptOngoing:
+                  type: boolean
       responses:
         "200":
           description: Updated full state
@@ -3318,30 +4478,198 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/FullStateResponse"
-        "400":
-          description: Invalid control action or parameters
+
+  "/v1/race/sessions/{sessionId}/heats/{heatId}:pause":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: heatId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [Race Sessions]
+      summary: Pause an active heat
+      operationId: pauseRaceHeat
+      responses:
+        "200":
+          description: Updated full state
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorResponse"
-              example:
-                error: "unsupported control action"
-        "404":
-          description: Race session or heat not found
+                $ref: "#/components/schemas/FullStateResponse"
+
+  "/v1/race/sessions/{sessionId}/heats/{heatId}:resume":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: heatId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [Race Sessions]
+      summary: Resume a paused heat
+      operationId: resumeRaceHeat
+      responses:
+        "200":
+          description: Updated full state
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorResponse"
-              example:
-                error: "race session or heat not found"
-        "409":
-          description: Heat transition invalid for current state or another heat is already active
+                $ref: "#/components/schemas/FullStateResponse"
+
+  "/v1/race/sessions/{sessionId}/heats/{heatId}:stop":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: heatId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [Race Sessions]
+      summary: Stop an active heat
+      operationId: stopRaceHeat
+      responses:
+        "200":
+          description: Updated full state
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorResponse"
-              example:
-                error: "another heat is already active"
+                $ref: "#/components/schemas/FullStateResponse"
+
+  "/v1/race/sessions/{sessionId}/heats/{heatId}:cancel":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: heatId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [Race Sessions]
+      summary: Cancel a heat countdown
+      operationId: cancelRaceHeat
+      responses:
+        "200":
+          description: Updated full state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullStateResponse"
+
+  "/v1/race/sessions/{sessionId}/heats/{heatId}:reset":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: heatId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [Race Sessions]
+      summary: Reset heat results and return it to pending/ready
+      operationId: resetRaceHeat
+      responses:
+        "200":
+          description: Updated full state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullStateResponse"
+
+  "/v1/race/sessions/{sessionId}/heats/{heatId}:confirm":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: heatId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [Race Sessions]
+      summary: Confirm heat results and advance qualified pilots to downstream rounds
+      operationId: confirmRaceHeat
+      responses:
+        "200":
+          description: Updated full state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullStateResponse"
+
+  "/v1/race/sessions/{sessionId}/heats/{heatId}:unlock":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: heatId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [Race Sessions]
+      summary: Reopen a confirmed heat for marshal adjustments
+      operationId: unlockRaceHeat
+      responses:
+        "200":
+          description: Updated full state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullStateResponse"
+
+  "/v1/race/sessions/{sessionId}/heats/{heatId}:select":
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: heatId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [Race Sessions]
+      summary: Stage/select a heat on the race deck
+      operationId: selectRaceHeat
+      responses:
+        "200":
+          description: Updated full state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullStateResponse"
 
   "/v1/race/sessions/{sessionId}/heats/{heatId}/pilots/{slotIndex}:marshal":
     parameters:
@@ -7712,6 +9040,939 @@ paths:
               example:
                 error: "invalid simulator pilot speed or noise level"
 
+  /v1/ui/state:
+    get:
+      tags: [System]
+      summary: Get the live UI page, subtab, session, race, stage, heat, or pilot currently open in the user's browser tab
+      operationId: getUIState
+      responses:
+        "200":
+          description: Current active browser UI view context
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+    put:
+      tags: [System]
+      summary: Report the open browser tab's current UI page, subtab, session, race, stage, heat, or focused pilot
+      operationId: putUIState
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        "200":
+          description: Updated UI view context
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+
+  /v1/analytics/laps:
+    get:
+      tags: [Practice, Races]
+      summary: Query pilot lap statistics, fastest lap leaderboard, consecutive windows, consistency, and individual lap IDs across Practice or Race
+      operationId: getLapAnalytics
+      parameters:
+        - name: scope
+          in: query
+          schema:
+            type: string
+            enum: [auto, practice, race]
+        - name: sessionId
+          in: query
+          schema:
+            type: string
+        - name: heatId
+          in: query
+          schema:
+            type: string
+        - name: stageIndex
+          in: query
+          schema:
+            type: integer
+        - name: slotIndex
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Session & per-pilot lap analytics
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+
+  /v1/practice/sessions/{sessionId}/analytics:
+    get:
+      tags: [Practice]
+      summary: Query pilot lap statistics, fastest lap, consistency, and individual laps for a practice session
+      operationId: getPracticeSessionAnalytics
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: slotIndex
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Practice session lap analytics
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+
+  /v1/race/sessions/{sessionId}/analytics:
+    get:
+      tags: [Races]
+      summary: Query pilot lap statistics, fastest lap, consecutive windows, consistency, and individual laps across a race session
+      operationId: getRaceSessionAnalytics
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: heatId
+          in: query
+          schema:
+            type: string
+        - name: stageIndex
+          in: query
+          schema:
+            type: integer
+        - name: slotIndex
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Race session lap analytics
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+
+  /v1/race/sessions/{sessionId}/heats/{heatId}/laps:
+    get:
+      tags: [Races]
+      summary: List recorded laps and statistics for a specific race heat (`current`, `all`, or a heat ID)
+      operationId: getRaceSessionHeatLaps
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: heatId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: slotIndex
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Race heat laps and statistics
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+
+  /v1/race/sessions/{sessionId}/heats/{heatId}/pilots/{slotIndex}/laps/{crossingId}:
+    patch:
+      tags: [Races]
+      summary: Set invalidated state on a pilot's recorded lap in a race heat (pass numeric `crossingId` or `lap-N`)
+      operationId: patchRaceSessionHeatPilotLap
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: heatId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: slotIndex
+          in: path
+          required: true
+          schema:
+            type: integer
+        - name: crossingId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [invalidated]
+              properties:
+                invalidated:
+                  type: boolean
+                autoUnlock:
+                  type: boolean
+      responses:
+        "200":
+          description: Updated engine state
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+    delete:
+      tags: [Races]
+      summary: Delete a pilot's recorded lap crossing from a race heat (pass numeric `crossingId` or `lap-N`)
+      operationId: deleteRaceSessionHeatPilotLap
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: heatId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: slotIndex
+          in: path
+          required: true
+          schema:
+            type: integer
+        - name: crossingId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: autoUnlock
+          in: query
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: Updated engine state
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+
+  /v1/ui/elements:
+    get:
+      tags: [System]
+      summary: Inspect visible interactive UI controls (buttons, checkboxes, dropdowns, inputs, rows, topology nodes, and modals) in the active browser tab
+      operationId: getUIElements
+      parameters:
+        - name: scope
+          in: query
+          schema:
+            type: string
+            enum: [all, modal, main]
+            default: all
+        - name: query
+          in: query
+          schema:
+            type: string
+        - name: kind
+          in: query
+          schema:
+            type: string
+            enum: [button, checkbox, radio, select, option, input, slider, tab, row, node, link]
+        - name: includeOptions
+          in: query
+          schema:
+            type: boolean
+            default: true
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 140
+            minimum: 1
+            maximum: 300
+      responses:
+        "200":
+          description: Live interactive UI control snapshot with ref IDs (`e1`, `e2`, ...)
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+
+  /v1/ui:interact:
+    post:
+      tags: [System]
+      summary: Execute a fine-grained interactive widget action (click, toggle, set_checked, open_dropdown, close_dropdown, select_option, set_value, or scroll_to) in the active browser tab
+      operationId: postUIInteract
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [operation]
+              properties:
+                operation:
+                  type: string
+                  enum: [click, toggle, set_checked, open_dropdown, close_dropdown, select_option, set_value, scroll_to]
+                ref:
+                  type: string
+                  description: Element ref returned by `GET /v1/ui/elements` (for example `e4`).
+                target:
+                  type: string
+                  description: Visible label, `aria-label`, `title`, or semantic control query (for example `All`, `H1`, `Lap 3`, `Auto-Label`, `Add Break`, `Clear Laps`).
+                kind:
+                  type: string
+                  enum: [button, checkbox, radio, select, option, input, slider, tab, row, node, link]
+                index:
+                  type: integer
+                  minimum: 1
+                checked:
+                  type: boolean
+                option:
+                  type: string
+                value:
+                  type: string
+      responses:
+        "200":
+          description: Widget interaction result including updated control snapshot and any active modal or open dropdown options
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+
+  /v1/ui/command:
+    post:
+      tags: [System]
+      summary: Broadcast a remote UI navigation, announcer, PA speech, or theme command to open browser tabs
+      operationId: postUICommand
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action:
+                  type: string
+                  enum: [navigate, focus_node, configure_announcer, speak, set_theme]
+                view:
+                  type: string
+                sessionId:
+                  type: string
+                tab:
+                  type: string
+                stage:
+                  type: integer
+                slotIndex:
+                  type: integer
+                section:
+                  type: string
+                focusNode:
+                  type: string
+                  description: Optional Race Setup DAG node or Table column target to pan, zoom, or horizontally scroll into center view (for example `semifinals`, `finals`, `pilot roster`, `winners round 1`, or `all`).
+                setupView:
+                  type: string
+                  enum: [graph, table]
+                zoom:
+                  type: number
+                  minimum: 0.25
+                  maximum: 2.0
+                videoId:
+                  type: string
+                onlyIfNotIn:
+                  type: array
+                  items:
+                    type: string
+                announcer:
+                  type: object
+                  additionalProperties: true
+                text:
+                  type: string
+                theme:
+                  type: string
+                  enum: [dark, light, auto]
+      responses:
+        "200":
+          description: UI command accepted and broadcast over `/v1/ws/stream`
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+
+  /v1/firmware/images:
+    get:
+      tags: [Firmware Flasher]
+      summary: List supported ESP32-C5 timer boards, PoE Ethernet bridges, and staged `.bin` firmware images
+      operationId: listFirmwareImages
+      responses:
+        "200":
+          description: Firmware image catalog
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+
+  /v1/firmware:detect:
+    post:
+      tags: [Firmware Flasher]
+      summary: Auto-detect the connected ESP32-C5 board variant in the open SlapRF `#/flasher` UI tab
+      operationId: detectFirmwareBoard
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                portName:
+                  type: string
+      responses:
+        "200":
+          description: Detected hardware board metadata
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "409":
+          description: No SlapRF browser tab is currently open on `/v1/ws/stream`
+
+  /v1/firmware:read:
+    post:
+      tags: [Firmware Flasher]
+      summary: Read live `SLAPRF02` configuration and `STATUS?` identity via the open SlapRF `#/flasher` UI tab
+      operationId: readFirmwareIdentity
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                portName:
+                  type: string
+      responses:
+        "200":
+          description: Live board identity readout
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "409":
+          description: No SlapRF browser tab is currently open on `/v1/ws/stream`
+
+  /v1/firmware:flash:
+    post:
+      tags: [Firmware Flasher]
+      summary: Patch `SLAPRF02` config and flash firmware live in the open SlapRF `#/flasher` UI tab (`esptool-js`)
+      operationId: flashFirmwareOverUI
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [confirm]
+              properties:
+                confirm:
+                  type: boolean
+                portName:
+                  type: string
+                target:
+                  type: string
+                  enum: [auto, timer, p4_poe_bridge, s3_eth_poe_bridge]
+                board:
+                  type: string
+                  enum: [auto, xiao_c5, waveshare_c5_zero, waveshare_c5_wifi6_kit, waveshare_c5_mini_kit, waveshare_c5_pico]
+                role:
+                  type: string
+                  enum: [hub, spoke]
+                hubLink:
+                  type: string
+                  enum: [usb, ble]
+                timerLabel:
+                  type: string
+                keepFingerprint:
+                  type: boolean
+                fingerprint:
+                  type: string
+                antennaMode:
+                  type: string
+                  enum: [onboard, ceramic, external]
+                hubGroup:
+                  type: integer
+                frequenciesMHz:
+                  type: array
+                  items:
+                    type: integer
+      responses:
+        "200":
+          description: Firmware flashed and verified in the open Flasher UI tab
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "409":
+          description: No SlapRF browser tab is currently open on `/v1/ws/stream`
+
+  /v1/firmware:erase:
+    post:
+      tags: [Firmware Flasher]
+      summary: Erase the entire SPI flash of a USB-connected ESP32 board in the open SlapRF `#/flasher` UI tab
+      operationId: eraseFirmwareOverUI
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [confirm]
+              properties:
+                confirm:
+                  type: boolean
+                portName:
+                  type: string
+      responses:
+        "200":
+          description: Board SPI flash erased in the open Flasher UI tab
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "409":
+          description: No SlapRF browser tab is currently open on `/v1/ws/stream`
+
+  /mcp:
+    post:
+      tags: [AI & MCP]
+      summary: Execute a Model Context Protocol (MCP 2025-06-18) JSON-RPC 2.0 request over Streamable HTTP
+      operationId: postMcpStreamableHttp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        "200":
+          description: JSON-RPC 2.0 response payload (with `Mcp-Session-Id` response header)
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "202":
+          description: JSON-RPC 2.0 notification accepted
+    get:
+      tags: [AI & MCP]
+      summary: Open an MCP Server-Sent Events (SSE) stream for live resource and diagnostic log notifications
+      operationId: getMcpSseStream
+      responses:
+        "200":
+          description: Server-Sent Events stream (`text/event-stream`)
+    delete:
+      tags: [AI & MCP]
+      summary: Close an active MCP Streamable HTTP session identified by `Mcp-Session-Id`
+      operationId: deleteMcpSession
+      responses:
+        "204":
+          description: MCP session closed
+
+  /v1/ai/status:
+    get:
+      tags: [AI & MCP]
+      summary: Get In-App AI Assistant support, active configuration, and detected local CLI providers (`agy`, `claude`, `codex`)
+      operationId: getAiAssistantStatus
+      parameters:
+        - name: refresh
+          in: query
+          required: false
+          description: Pass `1` to re-scan the host for `agy`, `claude`, and `codex` binaries.
+          schema:
+            type: string
+            enum: ["0", "1"]
+      responses:
+        "200":
+          description: In-App AI Assistant status snapshot
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+
+  /v1/ai/config:
+    put:
+      tags: [AI & MCP]
+      summary: Update In-App AI Assistant settings (`enabled`, `provider`, `effort`, `speakReplies`, and per-provider `providerSettings`)
+      operationId: putAiAssistantConfig
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                enabled:
+                  type: boolean
+                provider:
+                  type: string
+                  enum: [antigravity, claude, codex]
+                model:
+                  type: string
+                effort:
+                  type: string
+                  enum: [low, medium, high, xhigh, max]
+                fallbackModel:
+                  type: string
+                speakReplies:
+                  type: boolean
+                providerSettings:
+                  type: object
+                  additionalProperties:
+                    type: object
+                    properties:
+                      model:
+                        type: string
+                      effort:
+                        type: string
+                        enum: [low, medium, high, xhigh, max]
+                      fallbackModel:
+                        type: string
+      responses:
+        "200":
+          description: Updated In-App AI Assistant status snapshot
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+
+  /v1/ai/providers/{provider}:login:
+    post:
+      tags: [AI & MCP]
+      summary: Launch interactive browser OAuth sign-in for an installed local AI provider (`agy`, `claude`, or `codex`)
+      operationId: loginAiAssistantProvider
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [antigravity, claude, codex]
+      responses:
+        "200":
+          description: Interactive sign-in launched or already signed in
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  provider:
+                    type: string
+                  loggedIn:
+                    type: boolean
+                  started:
+                    type: boolean
+                  authUrl:
+                    type: string
+        "422":
+          description: Selected AI CLI binary is not installed on the host machine
+
+  /v1/ai/providers/{provider}:logout:
+    post:
+      tags: [AI & MCP]
+      summary: Sign out and clear saved CLI credentials for an installed local AI provider (`agy`, `claude`, or `codex`)
+      operationId: logoutAiAssistantProvider
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [antigravity, claude, codex]
+      responses:
+        "200":
+          description: Updated In-App AI Assistant status snapshot after signing out
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "422":
+          description: Selected AI CLI binary is not installed on the host machine
+
+  /v1/ai/chat:
+    post:
+      tags: [AI & MCP]
+      summary: Execute a natural-language SlapRF command via `agy`, `claude`, or `codex` and stream tool calls and reply deltas as SSE
+      operationId: postAiAssistantChat
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [prompt]
+              properties:
+                prompt:
+                  type: string
+                provider:
+                  type: string
+                  enum: [antigravity, claude, codex]
+                resetConversation:
+                  type: boolean
+      responses:
+        "200":
+          description: Server-Sent Events stream (`text/event-stream`) emitting `start`, `tool_start`, `tool_done`, `delta`, `done`, and `error` events
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "409":
+          description: Another AI command is already running
+        "422":
+          description: Selected AI CLI binary is not installed on the host machine
+
+  /v1/ai/prewarm:
+    post:
+      tags: [AI & MCP]
+      summary: Pre-warm the active local AI provider worker process and TTS socket while the user begins speaking
+      operationId: prewarmAiAssistant
+      responses:
+        "200":
+          description: Pre-warm started in background
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+
+  /v1/ai/tts:
+    post:
+      tags: [AI & MCP]
+      summary: Synthesize natural conversational speech (`audio/mpeg`) for In-App AI Assistant headset playback
+      operationId: postAiAssistantTts
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties:
+                text:
+                  type: string
+                voice:
+                  type: string
+      responses:
+        "200":
+          description: MP3 audio stream (`audio/mpeg`)
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "503":
+          description: Conversational cloud TTS unavailable (client falls back to isolated local neural voice)
+
+  /v1/ai:reset:
+    post:
+      tags: [AI & MCP]
+      summary: Clear active multi-turn AI conversation IDs and cancel any in-flight command
+      operationId: resetAiAssistantConversation
+      responses:
+        "200":
+          description: Cleared conversation state
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+
+  /v1/ai:cancel:
+    post:
+      tags: [AI & MCP]
+      summary: Cancel any currently running In-App AI Assistant command
+      operationId: cancelAiAssistantCommand
+      responses:
+        "200":
+          description: Cancellation result
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+
+  /v1/mcp/status:
+    get:
+      tags: [AI & MCP]
+      summary: Get local MCP server running status, endpoint URL, tool count, and detected desktop AI app connections
+      operationId: getMcpServerStatus
+      responses:
+        "200":
+          description: Current local MCP server and client connection status
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+
+  /v1/mcp/config:
+    put:
+      tags: [AI & MCP]
+      summary: Start or stop SlapRF's local `/mcp` Streamable HTTP server
+      operationId: updateMcpServerConfig
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled:
+                  type: boolean
+      responses:
+        "200":
+          description: Updated local MCP server status
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+
+  /v1/mcp/clients/{clientId}:connect:
+    post:
+      tags: [AI & MCP]
+      summary: Register SlapRF's local MCP server in a detected desktop AI client (`antigravity`, `claude-code`, `claude-desktop`, `codex`)
+      operationId: connectMcpClient
+      parameters:
+        - name: clientId
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [antigravity, claude-code, claude-desktop, codex]
+      responses:
+        "200":
+          description: Updated local MCP server and client connection status
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "422":
+          description: Unable to update local client MCP configuration
+
+  /v1/mcp/clients/{clientId}:disconnect:
+    post:
+      tags: [AI & MCP]
+      summary: Remove SlapRF's local MCP server registration from a detected desktop AI client (`antigravity`, `claude-code`, `claude-desktop`, `codex`)
+      operationId: disconnectMcpClient
+      parameters:
+        - name: clientId
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [antigravity, claude-code, claude-desktop, codex]
+      responses:
+        "200":
+          description: Updated local MCP server and client connection status
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "422":
+          description: Unable to update local client MCP configuration
+
+  /v1/specs/openapi.yaml:
+    get:
+      tags: [AI & MCP]
+      summary: Download the complete SlapRF OpenAPI 3.1.0 REST specification as YAML
+      operationId: getOpenApiYamlSpec
+      responses:
+        "200":
+          description: OpenAPI 3.1.0 YAML document (`application/yaml`)
+
+  /v1/specs/asyncapi.yaml:
+    get:
+      tags: [AI & MCP]
+      summary: Download the complete SlapRF AsyncAPI 3.0.0 WebSocket specification as YAML
+      operationId: getAsyncApiYamlSpec
+      responses:
+        "200":
+          description: AsyncAPI 3.0.0 YAML document (`application/yaml`)
+
+  /v1/specs/SKILL.md:
+    get:
+      tags: [AI & MCP]
+      summary: Download the installable SlapRF `SKILL.md` agent skill for Antigravity, Claude Code, and Claude Desktop
+      operationId: getSlaprfAgentSkillMarkdown
+      responses:
+        "200":
+          description: Agent Skill Markdown document (`text/markdown`)
+
 components:
   securitySchemes:
     basicAuth:
@@ -9088,3 +11349,197 @@ components:
               description: Chronological diagnostic log lines formatted as `TIMESTAMP [LEVEL] [Component] message`
               example:
                 - "2026-11-22T23:14:03.055-08:00 [INFO] [Server] SlapRF ready: db=slaprf.db log=slaprf.log level=info"
+
+    RaceTemplateApplyRequest:
+      type: object
+      required: [templateId]
+      properties:
+        templateId:
+          type: string
+          enum: [double_elimination, single_elimination, qualifying, open_qualifier, qual_double_elim, qual_chase_the_ace, qual_ladder_mains, qual_multigp_mains, round_robin, custom]
+          description: Tournament format template ID.
+        pilotsPerHeat:
+          type: integer
+          minimum: 1
+          maximum: 8
+        targetLaps:
+          type: integer
+          minimum: 1
+        timeLimitSec:
+          type: integer
+          minimum: 10
+
+    RaceStageUpdateRequest:
+      type: object
+      properties:
+        title:
+          type: string
+        stageFormat:
+          type: string
+          enum: [qualifying, open_qualifier, double_elimination, single_elimination, points_mains, chase_the_ace, ladder_mains, multigp_mains, round_robin, custom]
+        startMode:
+          type: string
+          enum: [heads_up, staggered]
+        pilotsPerHeat:
+          type: integer
+        targetLaps:
+          type: integer
+        timeLimitSec:
+          type: integer
+        qualifyingRounds:
+          type: integer
+        qualifyingMetric:
+          type: string
+          enum: [fastest_3_consecutive, fastest_2_consecutive, fastest_lap, total_laps_time]
+        qualifyingLineupMode:
+          type: string
+          enum: [balanced, fixed]
+        maxPacksPerPilot:
+          type: integer
+        finalsFormat:
+          type: string
+          enum: [chase_the_ace, single_final, points_final]
+        aceWinsRequired:
+          type: integer
+        winnersAdvantageAce:
+          type: boolean
+        finalsHeats:
+          type: integer
+        pointsRounds:
+          type: integer
+        seatChannels:
+          type: array
+          items:
+            type: integer
+        applyToExisting:
+          type: boolean
+
+    RaceStageConnectionRequest:
+      type: object
+      properties:
+        toStageId:
+          type: string
+        toStageIndex:
+          type: integer
+        mode:
+          type: string
+          enum: [all_pilots, all, top_n, seed_range, all_active_pilots]
+        count:
+          type: integer
+        seedStart:
+          type: integer
+        seedEnd:
+          type: integer
+
+    RaceRoundUpsertRequest:
+      type: object
+      properties:
+        stageIndex:
+          type: integer
+        title:
+          type: string
+        stageFormat:
+          type: string
+          enum: [qualifying, open_qualifier, double_elimination, single_elimination, points_mains, chase_the_ace, ladder_mains, multigp_mains, round_robin, custom]
+        bracketLane:
+          type: string
+          enum: [qualifying, winners, losers, mains, finals]
+        column:
+          type: integer
+        heatCount:
+          type: integer
+        pilotsPerHeat:
+          type: integer
+        targetLaps:
+          type: integer
+        timeLimitSec:
+          type: integer
+        startMode:
+          type: string
+          enum: [heads_up, staggered]
+        linkMode:
+          type: string
+          enum: [all_pilots, all_pilots_ranked, stage_seeds, seed_range, none, clear_links, empty]
+        seedStart:
+          type: integer
+        seedEnd:
+          type: integer
+        distribution:
+          type: string
+          enum: [snake, sequential, roster, random]
+        posX:
+          type: number
+        posY:
+          type: number
+
+    RaceRoundConnectionRequest:
+      type: object
+      properties:
+        toRoundId:
+          type: string
+        fromPort:
+          type: string
+        toPort:
+          type: string
+        mode:
+          type: string
+          enum: [top_per_heat, bottom_per_heat, standings_top, all, seed_range]
+        count:
+          type: integer
+        seedStart:
+          type: integer
+        seedEnd:
+          type: integer
+        distribution:
+          type: string
+          enum: [snake, sequential, roster, random]
+
+    RaceHeatSeatUpdateRequest:
+      type: object
+      description: |
+        Update properties of a fixed 1-based heat seat slot (`1..pilotsPerHeat`): assign or clear a pilot (`pilotSlotIndex`), set VTX channel (`channelCode` e.g. `R4` or `band` + `channel`), or configure upstream feeder rules (`fromHeatId`/`fromRank`, `fromStandingsRank`, `fromStageSeed`). Use `:clear` or `:unlock` custom actions for imperative seat reset operations.
+      properties:
+        pilotSlotIndex:
+          type: integer
+          description: 1-based pilot `slotIndex` (`0` clears the seat).
+        channelCode:
+          type: string
+          description: Shorthand 5.8 GHz channel code (`R1`..`R8`, `F1`..`F8`, `E1`..`E8`, `A1`..`A8`, `I1`..`I6`, `B1`..`B8`).
+        band:
+          type: integer
+          description: Numeric 5.8 GHz VTX band (`1`=Raceband, `2`=FatShark, `3`=Boscam E, `4`=Boscam A, `5`=IMD6, `6`=Band B).
+        channel:
+          type: integer
+          minimum: 1
+          maximum: 8
+        fromHeatId:
+          type: string
+        fromRank:
+          type: integer
+        fromStandingsRank:
+          type: integer
+        fromStageSeed:
+          type: integer
+
+    RaceSeatSwapRequest:
+      type: object
+      required: [fromHeatId, fromSeatIndex, toHeatId, toSeatIndex]
+      properties:
+        fromHeatId:
+          type: string
+        fromSeatIndex:
+          type: integer
+          minimum: 1
+        toHeatId:
+          type: string
+        toSeatIndex:
+          type: integer
+          minimum: 1
+
+    RaceSeatAutoAssignRequest:
+      type: object
+      required: [pilotSlotIndex]
+      properties:
+        pilotSlotIndex:
+          type: integer
+          minimum: 1

@@ -47,6 +47,16 @@ channels:
         $ref: "#/components/messages/PracticeUpdatedEventMessage"
       mlStatusUpdatedEvent:
         $ref: "#/components/messages/MLStatusUpdatedEventMessage"
+      uiCommandEvent:
+        $ref: "#/components/messages/UICommandEventMessage"
+      stateSyncEvent:
+        $ref: "#/components/messages/StateSyncEventMessage"
+      uiRpcRequestEvent:
+        $ref: "#/components/messages/UIRpcRequestMessage"
+      uiRpcResponseEvent:
+        $ref: "#/components/messages/UIRpcResponseMessage"
+      uiContextEvent:
+        $ref: "#/components/messages/UIContextMessage"
       telemetryBinaryBatch:
         $ref: "#/components/messages/TelemetryBinaryBatchMessage"
 
@@ -105,7 +115,20 @@ operations:
       - $ref: "#/channels/liveStream/messages/configUpdatedEvent"
       - $ref: "#/channels/liveStream/messages/raceUpdatedEvent"
       - $ref: "#/channels/liveStream/messages/practiceUpdatedEvent"
+      - $ref: "#/channels/liveStream/messages/mlStatusUpdatedEvent"
+      - $ref: "#/channels/liveStream/messages/uiCommandEvent"
+      - $ref: "#/channels/liveStream/messages/stateSyncEvent"
+      - $ref: "#/channels/liveStream/messages/uiRpcRequestEvent"
       - $ref: "#/channels/liveStream/messages/telemetryBinaryBatch"
+
+  replyLiveStreamUIRpc:
+    action: send
+    channel:
+      $ref: "#/channels/liveStream"
+    summary: Return the outcome of a `ui_rpc_request` or report active `ui_context` from the open SlapRF browser UI tab.
+    messages:
+      - $ref: "#/channels/liveStream/messages/uiRpcResponseEvent"
+      - $ref: "#/channels/liveStream/messages/uiContextEvent"
 
   subscribeUsbConsole:
     action: receive
@@ -256,6 +279,46 @@ components:
       contentType: application/json
       payload:
         $ref: "#/components/schemas/MLStatusEnvelope"
+
+    UICommandEventMessage:
+      name: ui_command
+      title: Remote AI / MCP UI Navigation, Announcer, or Theme Command (JSON Text Frame)
+      summary: Emitted when `POST /v1/ui/command` or MCP tools navigate open browser UI tabs, update Race Announcer preferences, speak a PA callout, or switch theme.
+      contentType: application/json
+      payload:
+        $ref: "#/components/schemas/UICommandEnvelope"
+
+    StateSyncEventMessage:
+      name: state_sync
+      title: Immediate State Mutation Sync Trigger (JSON Text Frame)
+      summary: Emitted immediately (`0 ms`) whenever an MCP tool or non-GET `/v1/*` REST request mutates server state so open browser tabs refresh without waiting for the 2-second status poll.
+      contentType: application/json
+      payload:
+        $ref: "#/components/schemas/StateSyncEnvelope"
+
+    UIRpcRequestMessage:
+      name: ui_rpc_request
+      title: Server-to-Tab Interactive UI RPC Request (JSON Text Frame)
+      summary: Sent to the primary open SlapRF browser tab so MCP tools (`ui_control`, `firmware_manage`) can inspect or interact with live DOM controls (`ui.inspect`, `ui.interact`) and drive `#/flasher` (`esptool-js`) workflows on screen with structured results.
+      contentType: application/json
+      payload:
+        $ref: "#/components/schemas/UIRpcRequestEnvelope"
+
+    UIRpcResponseMessage:
+      name: ui_rpc_response
+      title: Tab-to-Server Interactive UI RPC Response (JSON Text Frame)
+      summary: Sent by the open SlapRF browser tab back over `/v1/ws/stream` once a `ui_rpc_request` completes or fails.
+      contentType: application/json
+      payload:
+        $ref: "#/components/schemas/UIRpcResponseEnvelope"
+
+    UIContextMessage:
+      name: ui_context
+      title: Tab-to-Server Active UI Screen Context (JSON Text Frame)
+      summary: Sent by the open SlapRF browser tab whenever the active route, subtab, stage, session, race, heat, or focused pilot changes so AI/MCP tools know which screen the user is viewing.
+      contentType: application/json
+      payload:
+        $ref: "#/components/schemas/UIContextEnvelope"
 
     TelemetryBinaryBatchMessage:
       name: telemetryBatch
@@ -602,3 +665,157 @@ components:
         rts:
           type: boolean
           example: true
+
+    UICommandEnvelope:
+      type: object
+      required: [type, payload]
+      properties:
+        type:
+          type: string
+          const: ui_command
+        payload:
+          type: object
+          required: [action]
+          properties:
+            action:
+              type: string
+              enum: [navigate, focus_node, configure_announcer, speak, set_theme]
+            view:
+              type: string
+            sessionId:
+              type: string
+            tab:
+              type: string
+            stage:
+              type: integer
+            slotIndex:
+              type: integer
+            section:
+              type: string
+            focusNode:
+              type: string
+            setupView:
+              type: string
+              enum: [graph, table]
+            zoom:
+              type: number
+            videoId:
+              type: string
+            onlyIfNotIn:
+              type: array
+              items:
+                type: string
+            announcer:
+              type: object
+              additionalProperties: true
+            text:
+              type: string
+            theme:
+              type: string
+              enum: [dark, light, auto]
+
+    StateSyncEnvelope:
+      type: object
+      required: [type, payload]
+      properties:
+        type:
+          type: string
+          const: state_sync
+        payload:
+          type: object
+          properties:
+            method:
+              type: string
+            path:
+              type: string
+
+    UIRpcRequestEnvelope:
+      type: object
+      required: [type, payload]
+      properties:
+        type:
+          type: string
+          const: ui_rpc_request
+        payload:
+          type: object
+          required: [requestId, method]
+          properties:
+            requestId:
+              type: string
+            method:
+              type: string
+              enum: [flasher.read, flasher.detect, flasher.flash, flasher.erase, ui.inspect, ui.interact]
+            params:
+              type: object
+              additionalProperties: true
+
+    UIRpcResponseEnvelope:
+      type: object
+      required: [type, payload]
+      properties:
+        type:
+          type: string
+          const: ui_rpc_response
+        payload:
+          type: object
+          required: [requestId, ok]
+          properties:
+            requestId:
+              type: string
+            ok:
+              type: boolean
+            result:
+              type: object
+              additionalProperties: true
+            error:
+              type: string
+
+    UIContextEnvelope:
+      type: object
+      required: [type, payload]
+      properties:
+        type:
+          type: string
+          const: ui_context
+        payload:
+          type: object
+          properties:
+            route:
+              type: string
+            hash:
+              type: string
+            pageTitle:
+              type: string
+            tab:
+              type: string
+            section:
+              type: string
+            stage:
+              type: integer
+            setupView:
+              type: string
+              enum: [graph, table]
+            raceId:
+              type: string
+            raceName:
+              type: string
+            activeHeatId:
+              type: string
+            selectedHeatId:
+              type: string
+            practiceSessionId:
+              type: string
+            practiceSessionName:
+              type: string
+            practiceActive:
+              type: boolean
+            focusedPilotSlot:
+              type: integer
+            focusedPilotCallsign:
+              type: string
+            analyticsScopeKind:
+              type: string
+            analyticsScopeId:
+              type: string
+            theme:
+              type: string

@@ -153,6 +153,7 @@ export class McpSettingsCard extends Component {
       })
     );
 
+    void this.aiSvc.detectAudioOutputs(false);
     this.render();
   }
 
@@ -222,15 +223,10 @@ export class McpSettingsCard extends Component {
       <div class="mcp-inapp-ai-section" data-testid="inapp-ai-settings-section">
         <div class="option-row">
           <div>
-            <div class="option-title">In-App AI Assistant</div>
-            <div class="option-sub">Connected to ${esc(providerSummary)}. Show the AI helper below the sidebar theme switcher (<code class="mono">Ctrl+K</code>).</div>
+            <div class="option-title">AI Assistant</div>
+            <div class="option-sub">Connected to ${esc(providerSummary)}. Show the floating voice-first AI Assistant orb at the bottom of the screen (<code class="mono">Ctrl+K</code> to talk).</div>
           </div>
           <div class="option-actions mcp-inapp-ai-actions">
-            ${
-              snap.config.enabled
-                ? `<button type="button" class="btn btn-sm" data-ai-settings-action="open-drawer" data-testid="open-ai-drawer-btn">${icons.sparkles(14)}<span>Open AI</span></button>`
-                : ""
-            }
             <label class="switch switch-lg">
               <input
                 type="checkbox"
@@ -245,8 +241,8 @@ export class McpSettingsCard extends Component {
         ${multiProviderRow}
         <div class="option-row mcp-ai-voice-row">
           <div>
-            <div class="option-title">Speak replies on voice commands</div>
-            <div class="option-sub">Play natural conversational AI replies on a separate audio channel from the PA Race Announcer.</div>
+            <div class="option-title">Speak replies aloud</div>
+            <div class="option-sub">Stream natural conversational replies on an isolated audio channel separate from the PA Race Announcer.</div>
           </div>
           <label class="switch">
             <input

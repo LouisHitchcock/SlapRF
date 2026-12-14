@@ -48,6 +48,7 @@ import { SetupView } from "../views/SetupView";
 import { SimView } from "../views/SimView";
 import { TutorialsView } from "../views/TutorialsView";
 import { AboutView, preloadAboutVersion } from "../views/AboutView";
+import { UIContextTracker } from "../services/ui_context_tracker";
 import { AiAssistantDrawer } from "../widgets/AiAssistantDrawer";
 import { preloadSettingsStatuses } from "../widgets/DataSourceCard";
 import { Sidebar } from "./Sidebar";
@@ -110,6 +111,8 @@ export class AppShell extends Component {
       <div data-slot="ai-drawer"></div>`;
 
     this.sectionTracker = new SectionAnchorTracker(this.slot("outlet"), store);
+    const uiCtxTracker = new UIContextTracker(store, api, router);
+    this.onDispose(() => uiCtxTracker.destroy());
     this.adopt(new Sidebar(this.slot("sidebar"), store, router));
     this.adopt(new TopBar(this.slot("topbar"), store, api, router, announcer));
     this.adopt(new AiAssistantDrawer(this.slot("ai-drawer")));

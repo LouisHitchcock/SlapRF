@@ -9,12 +9,12 @@ import (
 )
 
 func (s *Server) registerModernTools() {
-	// 1. ui_control — Navigate open SlapRF UI tabs, switch subtabs, scroll to subsections, pan/zoom Race Setup DAG/Table nodes, configure Race Announcer / audio, speak phrases, or switch theme.
+	// 1. ui_control — Inspect current open UI screen, navigate tabs/subtabs/subsections, pan/zoom Race Setup DAG/Table nodes, configure Race Announcer / audio, speak phrases, or switch theme.
 	s.registerTool(Tool{
 		Name:        "ui_control",
-		Description: "Control open SlapRF browser/app UI screens in real time: navigate to any view ('races', 'practice', 'pilots', 'pilot', 'debug', 'network', 'poe', 'flasher', 'gatecam', 'laprf-emulator', 'sim', 'settings', 'tutorials', 'about'), switch workspace subtabs ('tab'), scroll directly to any subsection ('section'), pan/zoom/scroll onto any specific Race Setup DAG node or Table round column ('focusNode', e.g. 'semifinals', 'finals', 'pilot roster', 'winners round 1', or 'all' to fit the whole bracket), switch Setup between DAG and Table mode ('setupView'), configure Race Announcer voice & lap callouts, speak custom announcements aloud over the PA, or switch Dark/Light/Auto theme.",
+		Description: "Inspect or control open SlapRF browser/app UI screens in real time: query which screen, subtab, session, race, stage, heat, or pilot the user currently has open ('get_state'), navigate to any view ('races', 'practice', 'pilots', 'pilot', 'debug', 'network', 'poe', 'flasher', 'gatecam', 'laprf-emulator', 'sim', 'settings', 'tutorials', 'about'), switch workspace subtabs ('tab'), scroll directly to any subsection ('section'), pan/zoom/scroll onto any specific Race Setup DAG node or Table round column ('focusNode', e.g. 'semifinals', 'finals', 'pilot roster', 'winners round 1', or 'all' to fit the whole bracket), switch Setup between DAG and Table mode ('setupView'), configure Race Announcer voice & lap callouts, speak custom announcements aloud over the PA, or switch Dark/Light/Auto theme.",
 		InputSchema: objSchema(map[string]any{
-			"action":    propEnum("UI action to perform ('focus_node' opens Race Setup and pans/zooms/scrolls directly onto focusNode)", "navigate", "focus_node", "configure_announcer", "speak", "set_theme"),
+			"action":    propEnum("UI action to perform ('get_state' returns the active page/subtab/session/heat currently open in the user's browser; 'focus_node' opens Race Setup and pans/zooms/scrolls directly onto focusNode)", "get_state", "navigate", "focus_node", "configure_announcer", "speak", "set_theme"),
 			"view":      propEnum("Target UI screen when action='navigate' ('debug' is the top-level Debug/SDR page; use view='races', tab='signals' or view='practice', tab='signals' for in-race or in-practice Signals tabs)", "practice", "races", "pilots", "pilot", "debug", "signals", "network", "poe", "flasher", "gatecam", "laprf-emulator", "sim", "settings", "tutorials", "about"),
 			"sessionId": propString("Optional practice sessionId/slug or raceId/slug (use 'active' or omit to stay on the currently open race/practice session)"),
 			"tab":       propString("Workspace subtab when action='navigate': for 'races' use 'directory', 'setup' (or 'edit'/'format'), 'track', 'pilots', 'queue', 'run' (or 'control'), 'schedule', 'standings', 'review', 'signals', 'analytics', 'multigp'; for 'practice' use 'directory', 'track', 'pilots', 'run' (or 'session'), 'laps', 'review', 'trends', 'signals', 'analytics', 'ai'; for 'gatecam' use 'live', 'passes', 'review', 'stats', 'settings'"),
@@ -31,8 +31,13 @@ func (s *Server) registerModernTools() {
 		}, "action"),
 		Annotations: mutAnnotations("Control Live UI, Announcer & Theme", false),
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
+			act := strings.ToLower(strings.TrimSpace(argStr(args, "action")))
+			if act == "get_state" {
+				_, val, err := s.callAPIJSON(ctx, "GET", "/v1/ui/state", nil)
+				return val, err
+			}
 			body := map[string]any{
-				"action":    argStr(args, "action"),
+				"action":    act,
 				"view":      argStr(args, "view"),
 				"sessionId": argStr(args, "sessionId"),
 				"tab":       argStr(args, "tab"),
@@ -56,6 +61,51 @@ func (s *Server) registerModernTools() {
 				body["announcer"] = ann
 			}
 			_, val, err := s.callAPIJSON(ctx, "POST", "/v1/ui/command", body)
+			return val, err
+		},
+	})
+
+	// 1b. pilot_analytics — Read-only pilot lap statistics, fastest laps, consecutive windows, consistency, and individual lap records across Practice or Race.
+	s.registerTool(Tool{
+		Name:        "pilot_analytics",
+		Description: "Query pilot lap times, personal bests, fastest lap leaderboard, fastest 2/3 consecutive lap windows, mean/median/stdDev consistency, sector splits, and individual lap IDs across either a Practice session or a Race (whole race, stage, or specific heat). Use practice_manage_laps(action='delete_lap', lapId=...) or race_marshal_pilot(action='delete_lap', heatId=..., slotIndex=..., crossingId=...) to delete any lap.",
+		InputSchema: objSchema(map[string]any{
+			"scope":      propEnum("Target scope ('auto' uses the session/race currently open in the user's UI or active engine; 'practice' queries a practice session; 'race' queries a race session)", "auto", "practice", "race"),
+			"sessionId":  propString("Optional practice sessionId or race sessionId (defaults to currently open/active session)"),
+			"heatId":     propString("Optional race heatId or shortLabel filter when scope='race' (e.g. 'Q1-1', 'W1-1', 'current', or omit for all heats)"),
+			"stageIndex": propInt("Optional 1-based stageIndex filter when scope='race'"),
+			"slotIndex":  propInt("Optional 1-based pilot slotIndex filter"),
+			"callsign":   propString("Optional pilot callsign filter (resolved to slotIndex if slotIndex is omitted)"),
+		}),
+		Annotations: roAnnotations("Get Pilot Lap Statistics & Analytics"),
+		Handler: func(ctx context.Context, args map[string]any) (any, error) {
+			scope := strings.ToLower(strings.TrimSpace(argStr(args, "scope")))
+			if scope == "" {
+				scope = "auto"
+			}
+			sid := strings.TrimSpace(argStr(args, "sessionId"))
+			slot := argInt(args, "slotIndex", 0)
+			if slot <= 0 && strings.TrimSpace(argStr(args, "callsign")) != "" {
+				if resolved, err := s.resolvePilotSlot(ctx, 0, argStr(args, "callsign"), sid); err == nil {
+					slot = resolved
+				}
+			}
+
+			q := url.Values{}
+			q.Set("scope", scope)
+			if sid != "" {
+				q.Set("sessionId", sid)
+			}
+			if hid := strings.TrimSpace(argStr(args, "heatId")); hid != "" {
+				q.Set("heatId", hid)
+			}
+			if stg := argInt(args, "stageIndex", 0); stg > 0 {
+				q.Set("stageIndex", fmt.Sprintf("%d", stg))
+			}
+			if slot > 0 {
+				q.Set("slotIndex", fmt.Sprintf("%d", slot))
+			}
+			_, val, err := s.callAPIJSON(ctx, "GET", "/v1/analytics/laps?"+q.Encode(), nil)
 			return val, err
 		},
 	})

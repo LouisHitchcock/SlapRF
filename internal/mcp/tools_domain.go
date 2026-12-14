@@ -94,6 +94,12 @@ func (s *Server) buildSystemOverview(ctx context.Context) (map[string]any, error
 			out["race"] = rSum
 		}
 	}
+	if uiState, _, uiErr := s.callAPIJSON(ctx, "GET", "/v1/ui/state", nil); uiErr == nil && uiState != nil {
+		out["uiConnectedClients"] = uiState["connectedClients"]
+		if hasCtx, _ := uiState["hasContext"].(bool); hasCtx {
+			out["uiScreen"] = uiState["context"]
+		}
+	}
 	return out, nil
 }
 
@@ -2626,15 +2632,17 @@ func (s *Server) registerDomainTools() {
 	// 22. race_marshal_pilot
 	s.registerTool(Tool{
 		Name:        "race_marshal_pilot",
-		Description: "Apply live or post-heat marshal rulings on a pilot in a heat (manual laps 'add_lap', lap/crossing toggle 'toggle_lap', waveform crossing edits, placement reorder 'move_up'/'move_down'/'reorder_seats', time penalties 'set_penalty', DNF/DQ/DNS, or 'clear_override') or curate race session crossings and filtered detections.",
+		Description: "Inspect recorded race heat laps ('list_laps'), delete or invalidate a specific lap ('delete_lap', 'set_lap_invalidated'), apply live or post-heat marshal rulings on a pilot in a heat ('marshal': manual laps 'add_lap', lap/crossing toggle 'toggle_lap', waveform crossing edits, placement reorder 'move_up'/'move_down'/'reorder_seats', time penalties 'set_penalty', DNF/DQ/DNS, or 'clear_override'), or curate race session crossings and filtered detections.",
 		InputSchema: objSchema(map[string]any{
-			"action":             propEnum("Marshal or crossing operation", "marshal", "add_crossing", "adjust_crossing", "delete_crossing", "delete_filtered"),
+			"action":             propEnum("Marshal, lap, or crossing operation", "marshal", "list_laps", "delete_lap", "set_lap_invalidated", "add_crossing", "adjust_crossing", "delete_crossing", "delete_filtered"),
 			"sessionId":          propString("Race sessionId (defaults to 'current')"),
-			"heatId":             propString("Heat ID for marshal (defaults to 'current')"),
+			"heatId":             propString("Heat ID (defaults to 'current'; pass 'all' with action='list_laps' to inspect laps across all heats)"),
 			"slotIndex":          propInt("Pilot slotIndex (optional if callsign is provided)"),
 			"callsign":           propString("Pilot callsign (resolved to slotIndex if slotIndex is omitted)"),
 			"marshalAction":      propEnum("Shortcut marshal ruling verb when action='marshal' (alternative to passing marshal.action)", marshalVerbValues...),
-			"crossingId":         propInt("Crossing ID when action='marshal' with toggle_lap/toggle_crossing/move_crossing/delete_crossing"),
+			"crossingId":         propInt("Lap crossingId for delete_lap, set_lap_invalidated, or action='marshal' with toggle_lap/toggle_crossing/move_crossing/delete_crossing"),
+			"lapNumber":          propInt("1-based lapNumber alternative to crossingId for delete_lap or set_lap_invalidated (0 targets holeshot)"),
+			"invalidated":        propBool("Target invalidated state when action='set_lap_invalidated'"),
 			"offsetMs":           propInt("Signed millisecond offset when action='marshal' with move_crossing/add_crossing"),
 			"penaltySec":         propNumber("Penalty seconds when action='marshal' with set_penalty"),
 			"orderedSlotIndices": propArray("Ordered pilot slotIndex array when action='marshal' with reorder_seats", map[string]any{"type": "integer"}),
@@ -2644,11 +2652,76 @@ func (s *Server) registerDomainTools() {
 			"timestampUs":        propInt("Crossing timestamp in microseconds for add_crossing, adjust_crossing, or delete_filtered"),
 			"peakRssiDbm":        propNumber("Optional peak RSSI dBm for add_crossing or adjust_crossing"),
 		}, "action"),
-		Annotations: mutAnnotations("Marshal Pilot in Heat & Edit Race Crossings", false),
+		Annotations: mutAnnotations("Marshal Pilot in Heat & Edit Race Laps/Crossings", false),
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			act := argStr(args, "action")
 			sid := url.PathEscape(defaultSessionID(args))
 			switch act {
+			case "list_laps":
+				heatID := strings.TrimSpace(argStr(args, "heatId"))
+				if heatID == "" {
+					heatID = "all"
+				}
+				path := fmt.Sprintf("/v1/race/sessions/%s/heats/%s/laps", sid, url.PathEscape(heatID))
+				slot := argInt(args, "slotIndex", 0)
+				if slot <= 0 && strings.TrimSpace(argStr(args, "callsign")) != "" {
+					if r, err := s.resolvePilotSlot(ctx, 0, argStr(args, "callsign"), sid); err == nil {
+						slot = r
+					}
+				}
+				if slot > 0 {
+					path += fmt.Sprintf("?slotIndex=%d", slot)
+				}
+				_, val, err := s.callAPIJSON(ctx, "GET", path, nil)
+				return val, err
+			case "delete_lap":
+				slot, err := s.resolvePilotSlot(ctx, argInt(args, "slotIndex", 0), argStr(args, "callsign"), sid)
+				if err != nil {
+					return nil, err
+				}
+				heatID := strings.TrimSpace(argStr(args, "heatId"))
+				if heatID == "" {
+					heatID = "current"
+				}
+				lapRef := ""
+				if cid := argInt(args, "crossingId", 0); cid > 0 {
+					lapRef = strconv.Itoa(cid)
+				} else if _, hasLapNum := args["lapNumber"]; hasLapNum {
+					lapRef = fmt.Sprintf("lap-%d", argInt(args, "lapNumber", 0))
+				} else {
+					return nil, errors.New("provide crossingId or lapNumber for delete_lap")
+				}
+				m, _, err := s.callAPIJSON(ctx, "DELETE", fmt.Sprintf("/v1/race/sessions/%s/heats/%s/pilots/%d/laps/%s", sid, url.PathEscape(heatID), slot, url.PathEscape(lapRef)), nil)
+				if err != nil {
+					return nil, err
+				}
+				return compactStateResult("delete_race_lap", m, "race"), nil
+			case "set_lap_invalidated":
+				slot, err := s.resolvePilotSlot(ctx, argInt(args, "slotIndex", 0), argStr(args, "callsign"), sid)
+				if err != nil {
+					return nil, err
+				}
+				inv, ok := argBool(args, "invalidated")
+				if !ok {
+					return nil, errors.New("invalidated boolean is required for set_lap_invalidated")
+				}
+				heatID := strings.TrimSpace(argStr(args, "heatId"))
+				if heatID == "" {
+					heatID = "current"
+				}
+				lapRef := ""
+				if cid := argInt(args, "crossingId", 0); cid > 0 {
+					lapRef = strconv.Itoa(cid)
+				} else if _, hasLapNum := args["lapNumber"]; hasLapNum {
+					lapRef = fmt.Sprintf("lap-%d", argInt(args, "lapNumber", 0))
+				} else {
+					return nil, errors.New("provide crossingId or lapNumber for set_lap_invalidated")
+				}
+				m, _, err := s.callAPIJSON(ctx, "PATCH", fmt.Sprintf("/v1/race/sessions/%s/heats/%s/pilots/%d/laps/%s", sid, url.PathEscape(heatID), slot, url.PathEscape(lapRef)), map[string]any{"invalidated": inv})
+				if err != nil {
+					return nil, err
+				}
+				return compactStateResult("set_race_lap_invalidated", m, "race"), nil
 			case "marshal":
 				slot, err := s.resolvePilotSlot(ctx, argInt(args, "slotIndex", 0), argStr(args, "callsign"), sid)
 				if err != nil {

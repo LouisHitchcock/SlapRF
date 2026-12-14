@@ -99,6 +99,11 @@ var (
 	edgeClockSkewMu   sync.RWMutex
 	edgeClockSkewSecs float64
 
+	warmEdgeMu      sync.Mutex
+	warmEdgeConn    *websocket.Conn
+	warmEdgeExpires time.Time
+	warmEdgeDialing bool
+
 	// SynthesizeConversationalTTSFunc is overridable in tests so unit suites stay offline & hermetic.
 	SynthesizeConversationalTTSFunc = synthesizeConversationalNeuralMP3
 )
@@ -405,26 +410,83 @@ func dialEdgeWebSocket(ctx context.Context) (*websocket.Conn, error) {
 	return nil, errors.New("edge TTS handshake failed")
 }
 
-func synthesizeEdgeWebSocketMP3(ctx context.Context, text, voice string) ([]byte, error) {
-	dialCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
-	defer cancel()
-
-	conn, err := dialEdgeWebSocket(dialCtx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = conn.CloseNow() }()
-	conn.SetReadLimit(4 << 20)
-
+func writeEdgeSpeechConfig(ctx context.Context, conn *websocket.Conn) error {
 	ts := time.Now().UTC().Format("Mon Jan 02 2006 15:04:05 GMT+0000 (Coordinated Universal Time)")
 	cfgMsg := "X-Timestamp:" + ts + "\r\n" +
 		"Content-Type:application/json; charset=utf-8\r\n" +
 		"Path:speech.config\r\n\r\n" +
 		`{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"false"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}`
-	if err := conn.Write(dialCtx, websocket.MessageText, []byte(cfgMsg)); err != nil {
-		return nil, err
+	return conn.Write(ctx, websocket.MessageText, []byte(cfgMsg))
+}
+
+func prewarmEdgeTTSSocketAsync() {
+	warmEdgeMu.Lock()
+	if warmEdgeDialing || (warmEdgeConn != nil && time.Now().Before(warmEdgeExpires)) {
+		warmEdgeMu.Unlock()
+		return
+	}
+	stale := warmEdgeConn
+	warmEdgeConn = nil
+	warmEdgeDialing = true
+	warmEdgeMu.Unlock()
+
+	if stale != nil {
+		_ = stale.CloseNow()
 	}
 
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 4500*time.Millisecond)
+		defer cancel()
+		conn, err := dialEdgeWebSocket(ctx)
+		if err == nil {
+			conn.SetReadLimit(4 << 20)
+			if cfgErr := writeEdgeSpeechConfig(ctx, conn); cfgErr != nil {
+				_ = conn.CloseNow()
+				conn = nil
+				err = cfgErr
+			}
+		}
+
+		warmEdgeMu.Lock()
+		warmEdgeDialing = false
+		if err == nil && conn != nil {
+			if warmEdgeConn != nil {
+				_ = warmEdgeConn.CloseNow()
+			}
+			warmEdgeConn = conn
+			warmEdgeExpires = time.Now().Add(38 * time.Second)
+		}
+		warmEdgeMu.Unlock()
+	}()
+}
+
+func acquireWarmEdgeSocket() *websocket.Conn {
+	warmEdgeMu.Lock()
+	conn := warmEdgeConn
+	exp := warmEdgeExpires
+	warmEdgeConn = nil
+	warmEdgeMu.Unlock()
+
+	if conn != nil && time.Now().Before(exp) {
+		return conn
+	}
+	if conn != nil {
+		_ = conn.CloseNow()
+	}
+	return nil
+}
+
+func synthesizeOnEdgeConn(ctx context.Context, conn *websocket.Conn, text, voice string, alreadyConfigured bool) ([]byte, error) {
+	defer func() { _ = conn.CloseNow() }()
+	conn.SetReadLimit(4 << 20)
+
+	if !alreadyConfigured {
+		if err := writeEdgeSpeechConfig(ctx, conn); err != nil {
+			return nil, err
+		}
+	}
+
+	ts := time.Now().UTC().Format("Mon Jan 02 2006 15:04:05 GMT+0000 (Coordinated Universal Time)")
 	reqID := randomHexID()
 	ssml := fmt.Sprintf(
 		"<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='en-US'><voice name='%s'><prosody pitch='+0Hz' rate='+6%%' volume='+0%%'>%s</prosody></voice></speak>",
@@ -435,13 +497,13 @@ func synthesizeEdgeWebSocketMP3(ctx context.Context, text, voice string) ([]byte
 		"Content-Type:application/ssml+xml\r\n" +
 		"X-Timestamp:" + ts + "Z\r\n" +
 		"Path:ssml\r\n\r\n" + ssml
-	if err := conn.Write(dialCtx, websocket.MessageText, []byte(ssmlMsg)); err != nil {
+	if err := conn.Write(ctx, websocket.MessageText, []byte(ssmlMsg)); err != nil {
 		return nil, err
 	}
 
 	var audioBuf bytes.Buffer
 	for {
-		msgType, data, rErr := conn.Read(dialCtx)
+		msgType, data, rErr := conn.Read(ctx)
 		if rErr != nil {
 			if audioBuf.Len() > 128 {
 				break
@@ -472,6 +534,27 @@ func synthesizeEdgeWebSocketMP3(ctx context.Context, text, voice string) ([]byte
 	}
 	_ = conn.Close(websocket.StatusNormalClosure, "")
 	return audioBuf.Bytes(), nil
+}
+
+func synthesizeEdgeWebSocketMP3(ctx context.Context, text, voice string) ([]byte, error) {
+	dialCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+
+	// 1. Fast path: use pre-warmed TLS+WebSocket connection (0 ms handshake!) and dial next standby socket in parallel
+	if warm := acquireWarmEdgeSocket(); warm != nil {
+		prewarmEdgeTTSSocketAsync()
+		if mp3, err := synthesizeOnEdgeConn(dialCtx, warm, text, voice, true); err == nil {
+			return mp3, nil
+		}
+	}
+
+	// 2. Cold path fallback + replenish standby socket for subsequent sentences
+	conn, err := dialEdgeWebSocket(dialCtx)
+	if err != nil {
+		return nil, err
+	}
+	prewarmEdgeTTSSocketAsync()
+	return synthesizeOnEdgeConn(dialCtx, conn, text, voice, false)
 }
 
 func synthesizeLocalEdgeCLIMP3(ctx context.Context, text, voice string) ([]byte, error) {
@@ -579,4 +662,15 @@ func (s *Server) handleAITTS(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(mp3)
+}
+
+func (s *Server) handleAITTSPrewarm(w http.ResponseWriter, r *http.Request) {
+	if !s.isAllowedOrigin(r) {
+		http.Error(w, "forbidden origin", http.StatusForbidden)
+		return
+	}
+	if s.aiMgr != nil && s.aiMgr.snapshot(false).Config.SpeakReplies {
+		prewarmEdgeTTSSocketAsync()
+	}
+	writeJSONNoStore(w, http.StatusOK, map[string]any{"ok": true})
 }

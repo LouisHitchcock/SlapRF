@@ -96,30 +96,6 @@ export class Sidebar extends Component {
               </button>
             </div>
           </div>
-          <div class="sidebar-ai-row" data-sidebar-ai-row data-testid="sidebar-ai-dock" hidden>
-            <button
-              type="button"
-              class="sidebar-ai-open-btn"
-              data-ai-dock-action="open"
-              data-testid="sidebar-ai-open"
-              title="Open SlapRF AI (Ctrl+K)"
-              aria-label="Open SlapRF AI"
-            >
-              <span class="sidebar-ai-open-icon" data-sidebar-ai-icon>${icons.sparkles(15)}</span>
-              <span class="sidebar-ai-open-label">SlapRF AI</span>
-            </button>
-            <button
-              type="button"
-              class="sidebar-ai-mic-btn"
-              data-ai-dock-action="voice"
-              data-sidebar-ai-mic
-              data-testid="sidebar-ai-mic"
-              title="Speak a command to SlapRF AI"
-              aria-label="Speak a command to SlapRF AI"
-            >
-              ${icons.mic(14)}
-            </button>
-          </div>
         </nav>
       </div>
       <div class="mobile-more-drawer-overlay" data-mobile-more-overlay hidden>
@@ -212,16 +188,6 @@ export class Sidebar extends Component {
         e.preventDefault();
         e.stopPropagation();
         this.closeMoreDrawer();
-        return;
-      }
-      const aiDockBtn = target?.closest<HTMLButtonElement>("button[data-ai-dock-action]");
-      if (aiDockBtn) {
-        e.preventDefault();
-        if (aiDockBtn.dataset.aiDockAction === "voice") {
-          this.aiSvc.openDrawer({ startVoice: true });
-        } else {
-          this.aiSvc.openDrawer();
-        }
         return;
       }
       const themeBtn = target?.closest<HTMLButtonElement>("button[data-set-theme]");
@@ -649,26 +615,6 @@ export class Sidebar extends Component {
     this.el.querySelectorAll<HTMLElement>('[data-route="flasher"]').forEach((a) => {
       a.style.display = hideUsbFlasher ? "none" : "";
     });
-
-    const aiSnap = this.aiSvc.snapshot;
-    const aiRow = this.el.querySelector<HTMLElement>("[data-sidebar-ai-row]");
-    const aiMicBtn = this.el.querySelector<HTMLButtonElement>("[data-sidebar-ai-mic]");
-    const aiIconEl = this.el.querySelector<HTMLElement>("[data-sidebar-ai-icon]");
-    const showTuckedAi = Boolean(
-      isPortable && !lockedOut && aiSnap.available && aiSnap.config.enabled && !aiSnap.drawerOpen
-    );
-    if (aiRow) {
-      aiRow.hidden = !showTuckedAi;
-      aiRow.classList.toggle("is-busy", aiSnap.busy);
-    }
-    if (aiMicBtn) {
-      aiMicBtn.hidden = !aiSnap.voiceSupported;
-    }
-    if (aiIconEl) {
-      aiIconEl.innerHTML = aiSnap.busy
-        ? '<span class="ai-tool-spinner" aria-hidden="true"></span>'
-        : icons.sparkles(15);
-    }
 
     this.el.querySelectorAll<HTMLAnchorElement>("a[data-route]").forEach((a) => {
       const disabled =

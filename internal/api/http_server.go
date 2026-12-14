@@ -83,8 +83,9 @@ type ServerHooks struct {
 	OnChannelsUpdated func()
 	OnStorageReset    func()
 	OnStorageImport   func()
-	OnLogLevelChanged func(level string)
-	OnUICommand       func(cmd UICommandRequest) int
+	OnLogLevelChanged  func(level string)
+	OnUICommand        func(cmd UICommandRequest) int
+	ConnectedUIClients func() int
 }
 
 // StreamEnvelope wraps a typed real-time message sent to the TypeScript SPA
@@ -108,6 +109,8 @@ type Server struct {
 	hooks       ServerHooks
 	simPoeMu    sync.Mutex
 	simPoe      simPoeBridgeState
+	uiStateMu   sync.RWMutex
+	uiState     UIViewContext
 }
 
 // NewServer creates the request router with separate simulation and real-world engines.
@@ -435,8 +438,18 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /v1/logs/config", s.handlePutLogsConfig)
 	mux.HandleFunc("POST /v1/logs:clear", s.handleLogsClear)
 
-	// Remote UI Navigation, Announcer & Theme Broadcast (`/v1/ui/command` -> `/v1/ws/stream` `"ui_command"`)
+	// Remote UI State & Navigation, Announcer & Theme Broadcast (`/v1/ui/state`, `/v1/ui/command` -> `/v1/ws/stream` `"ui_command"`)
+	mux.HandleFunc("GET /v1/ui/state", s.handleGetUIState)
+	mux.HandleFunc("PUT /v1/ui/state", s.handlePutUIState)
 	mux.HandleFunc("POST /v1/ui/command", s.handlePostUICommand)
+
+	// Pilot Statistics, Lap Analytics & Race Heat Lap Resources
+	mux.HandleFunc("GET /v1/analytics/laps", s.handleGetLapAnalytics)
+	mux.HandleFunc("GET /v1/practice/sessions/{sessionId}/analytics", s.handleGetPracticeSessionAnalytics)
+	mux.HandleFunc("GET /v1/race/sessions/{sessionId}/analytics", s.handleGetRaceSessionAnalytics)
+	mux.HandleFunc("GET /v1/race/sessions/{sessionId}/heats/{heatId}/laps", s.handleGetRaceSessionHeatLaps)
+	mux.HandleFunc("PATCH /v1/race/sessions/{sessionId}/heats/{heatId}/pilots/{slotIndex}/laps/{crossingId}", wrap(s.handlePatchRaceSessionHeatPilotLap))
+	mux.HandleFunc("DELETE /v1/race/sessions/{sessionId}/heats/{heatId}/pilots/{slotIndex}/laps/{crossingId}", wrap(s.handleDeleteRaceSessionHeatPilotLap))
 }
 
 // Handler builds the HTTP multiplexer for the application's `/v1/*` routes.

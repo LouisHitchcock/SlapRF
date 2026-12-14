@@ -1027,25 +1027,6 @@ export class TopBar extends Component {
             </button>
           </div>
         </div>
-        ${
-          caps.portable &&
-          !lockedOut &&
-          sharedAiAssistantService.snapshot.available &&
-          sharedAiAssistantService.snapshot.config.enabled &&
-          !sharedAiAssistantService.snapshot.drawerOpen
-            ? `<div class="sidebar-ai-row">
-                 <button type="button" class="sidebar-ai-open-btn" data-action="open-ai-drawer" title="Open SlapRF AI (Ctrl+K)" aria-label="Open SlapRF AI">
-                   <span class="sidebar-ai-open-icon">${icons.sparkles(15)}</span>
-                   <span class="sidebar-ai-open-label">SlapRF AI</span>
-                 </button>
-                 ${
-                   sharedAiAssistantService.snapshot.voiceSupported
-                     ? `<button type="button" class="sidebar-ai-mic-btn" data-action="ai-voice-quick" title="Speak a command to SlapRF AI" aria-label="Speak a command to SlapRF AI">${icons.mic(14)}</button>`
-                     : ""
-                 }
-               </div>`
-            : ""
-        }
       </nav>
       ${
         caps.demoMode && !lockedOut

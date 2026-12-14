@@ -558,10 +558,18 @@ func (s *Server) handleStreamWS(w http.ResponseWriter, r *http.Request) {
 					Type    string          `json:"type"`
 					Payload json.RawMessage `json:"payload"`
 				}
-				if json.Unmarshal(raw, &env) == nil && env.Type == "ui_rpc_response" {
-					var resp uiRPCResponsePayload
-					if json.Unmarshal(env.Payload, &resp) == nil {
-						s.stream.resolveUIRPC(resp)
+				if json.Unmarshal(raw, &env) == nil {
+					switch env.Type {
+					case "ui_rpc_response":
+						var resp uiRPCResponsePayload
+						if json.Unmarshal(env.Payload, &resp) == nil {
+							s.stream.resolveUIRPC(resp)
+						}
+					case "ui_context":
+						var uiCtx api.UIViewContext
+						if json.Unmarshal(env.Payload, &uiCtx) == nil && s.apiSrv != nil {
+							s.apiSrv.SetUIViewContext(uiCtx)
+						}
 					}
 				}
 			}

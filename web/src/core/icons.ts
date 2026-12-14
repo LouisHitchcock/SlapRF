@@ -344,4 +344,14 @@ export const icons = {
     ),
   send: (s?: number) =>
     svg(`<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>`, s),
+  keyboard: (s?: number) =>
+    svg(
+      `<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M7 13h.01M12 13h.01M17 13h.01M8 16h8"/>`,
+      s
+    ),
+  history: (s?: number) =>
+    svg(
+      `<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/>`,
+      s
+    ),
 };

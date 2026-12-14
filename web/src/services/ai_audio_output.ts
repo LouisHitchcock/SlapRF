@@ -15,6 +15,7 @@ export interface AIAudioOutputSnapshot {
 }
 
 const AI_SINK_STORAGE_KEY = "slaprf.ai.audio_sink.v1";
+const ENVELOPE_HZ = 50;
 
 type SetSinkIdAudioElement = HTMLAudioElement & {
   setSinkId?: (sinkId: string) => Promise<void>;
@@ -23,6 +24,12 @@ type SetSinkIdAudioElement = HTMLAudioElement & {
 type SetSinkIdAudioContext = AudioContext & {
   setSinkId?: (sinkId: string) => Promise<void>;
 };
+
+interface FetchedTTSChunk {
+  text: string;
+  buf: ArrayBuffer | null;
+  mimeType: string;
+}
 
 function supportsAudioSetSinkId(): boolean {
   if (typeof HTMLMediaElement === "undefined") return false;
@@ -51,8 +58,90 @@ function writeStoredSinkId(sinkId: string): void {
   }
 }
 
+function cleanSpeechChunk(raw: string): string {
+  return raw
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/^#+\s+/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 /**
- * Dedicated audio output controller for the SlapRF In-App AI Assistant.
+ * Splits streaming assistant text into complete speakable sentences while preserving
+ * decimal numbers (like `12.43s` or `v1.0`) so Sentence 1 begins synthesizing immediately
+ * while the LLM is still streaming Sentence 2.
+ */
+export function extractCompletedSpeechSentences(
+  rawText: string,
+  alreadyConsumedChars: number,
+  flushRemainder: boolean
+): { sentences: string[]; nextConsumedChars: number } {
+  const sentences: string[] = [];
+  let cursor = Math.max(0, Math.min(alreadyConsumedChars, rawText.length));
+
+  while (cursor < rawText.length) {
+    // Skip leading whitespace
+    while (cursor < rawText.length && /\s/.test(rawText[cursor])) {
+      cursor++;
+    }
+    if (cursor >= rawText.length) break;
+
+    let splitAt = -1;
+    for (let i = cursor; i < rawText.length; i++) {
+      const ch = rawText[i];
+      const next = i + 1 < rawText.length ? rawText[i + 1] : "";
+      const prev = i > 0 ? rawText[i - 1] : "";
+
+      if (ch === "\n" && i - cursor >= 14) {
+        splitAt = i + 1;
+        break;
+      }
+
+      if (ch === "." || ch === "!" || ch === "?") {
+        // Don't split inside decimals (`12.48`) or abbreviations without trailing whitespace
+        if (ch === "." && /\d/.test(prev) && /\d/.test(next)) {
+          continue;
+        }
+        if (/\s/.test(next) && i - cursor >= 12) {
+          splitAt = i + 1;
+          break;
+        }
+      }
+
+      // Split long clauses at em-dash / colon / semicolon once >= 48 chars accumulated
+      if ((ch === ";" || ch === ":" || ch === "—") && /\s/.test(next) && i - cursor >= 48) {
+        splitAt = i + 1;
+        break;
+      }
+    }
+
+    if (splitAt < 0) {
+      if (flushRemainder) {
+        const tail = cleanSpeechChunk(rawText.slice(cursor));
+        if (tail) {
+          sentences.push(tail);
+        }
+        cursor = rawText.length;
+      }
+      break;
+    }
+
+    const piece = cleanSpeechChunk(rawText.slice(cursor, splitAt));
+    cursor = splitAt;
+    if (piece) {
+      sentences.push(piece);
+    }
+  }
+
+  return { sentences, nextConsumedChars: cursor };
+}
+
+/**
+ * Dedicated audio output controller for the built-in AI Assistant.
  *
  * Completely isolated from the PA `Announcer` (`announcer.ts`) so conversations with the AI
  * Assistant during an active race or practice route directly to the Race Director's chosen
@@ -68,8 +157,19 @@ export class AiAudioOutputService {
   private activeBlobUrl = "";
   private activeAbort: AbortController | null = null;
   private offlineCtx: SetSinkIdAudioContext | null = null;
+  private decodeCtx: AudioContext | null = null;
+  private activeEnvelope: Float32Array | null = null;
   private offlinePiper: PiperNeuralTts | null = null;
   private deviceListenerAttached = false;
+
+  // Streaming sentence-pipeline state
+  private streamAbort: AbortController | null = null;
+  private streamConsumedChars = 0;
+  private streamSpokenCharsTotal = 0;
+  private streamQueue: Array<Promise<FetchedTTSChunk>> = [];
+  private streamActive = false;
+  private streamDraining = false;
+
   private readonly listeners = new Set<(snap: AIAudioOutputSnapshot) => void>();
 
   public get snapshot(): AIAudioOutputSnapshot {
@@ -93,6 +193,30 @@ export class AiAudioOutputService {
     for (const fn of this.listeners) {
       fn(snap);
     }
+  }
+
+  /**
+   * Returns instantaneous normalized speech amplitude (`0..1`) at 60 FPS so the WebGL
+   * AI Assistant orb pulses organically in sync with the spoken reply.
+   */
+  public getOutputLevel(): number {
+    if (!this.speaking) return 0;
+    if (this.activeEnvelope && this.audioEl && !this.audioEl.paused) {
+      const idx = Math.floor((this.audioEl.currentTime || 0) * ENVELOPE_HZ);
+      if (idx >= 0 && idx < this.activeEnvelope.length) {
+        return this.activeEnvelope[idx];
+      }
+    }
+    const t = (typeof performance !== "undefined" ? performance.now() : Date.now()) * 0.001;
+    return 0.36 + 0.28 * Math.abs(Math.sin(t * 7.8)) + 0.16 * Math.abs(Math.sin(t * 13.3 + 1.1));
+  }
+
+  /**
+   * Pre-warms the backend Edge Read-Aloud TLS+WebSocket connection while the user is
+   * speaking into the microphone so first-sentence TTS synthesis has zero handshake delay.
+   */
+  public prewarm(): void {
+    void fetch(resolveBackendUrl("/v1/ai/tts/prewarm"), { method: "POST" }).catch(() => undefined);
   }
 
   private ensureDeviceChangeListener(): void {
@@ -199,10 +323,19 @@ export class AiAudioOutputService {
   }
 
   public stopSpeaking(): void {
+    this.streamActive = false;
+    this.streamQueue = [];
+    this.streamConsumedChars = 0;
+    this.streamSpokenCharsTotal = 0;
+    if (this.streamAbort) {
+      this.streamAbort.abort();
+      this.streamAbort = null;
+    }
     if (this.activeAbort) {
       this.activeAbort.abort();
       this.activeAbort = null;
     }
+    this.activeEnvelope = null;
     if (this.audioEl) {
       try {
         this.audioEl.pause();
@@ -226,6 +359,119 @@ export class AiAudioOutputService {
     }
   }
 
+  /**
+   * Starts a pipelined multi-sentence TTS stream so each sentence begins synthesizing
+   * the instant its punctuation arrives rather than waiting for the full LLM turn to finish.
+   */
+  public beginSpeechStream(): void {
+    this.stopSpeaking();
+    this.streamActive = true;
+    this.streamAbort = new AbortController();
+    this.streamConsumedChars = 0;
+    this.streamSpokenCharsTotal = 0;
+    this.streamQueue = [];
+  }
+
+  public pushSpeechStreamText(accumulatedRawText: string): void {
+    if (!this.streamActive || !this.streamAbort) return;
+    if (this.streamSpokenCharsTotal >= 340) return;
+
+    const { sentences, nextConsumedChars } = extractCompletedSpeechSentences(
+      accumulatedRawText,
+      this.streamConsumedChars,
+      false
+    );
+    this.streamConsumedChars = nextConsumedChars;
+    this.enqueueSpeechSentences(sentences, this.streamAbort.signal);
+  }
+
+  public finishSpeechStream(finalRawText: string): void {
+    if (!this.streamActive || !this.streamAbort) return;
+    if (this.streamSpokenCharsTotal < 340) {
+      const { sentences, nextConsumedChars } = extractCompletedSpeechSentences(
+        finalRawText,
+        this.streamConsumedChars,
+        true
+      );
+      this.streamConsumedChars = nextConsumedChars;
+      this.enqueueSpeechSentences(sentences, this.streamAbort.signal);
+    }
+    this.streamActive = false;
+  }
+
+  private enqueueSpeechSentences(sentences: string[], signal: AbortSignal): void {
+    if (sentences.length === 0 || signal.aborted) return;
+    for (const s of sentences) {
+      if (!s || this.streamSpokenCharsTotal >= 340) break;
+      const budget = 360 - this.streamSpokenCharsTotal;
+      const clipped = s.length > budget ? `${s.slice(0, budget)}...` : s;
+      this.streamSpokenCharsTotal += clipped.length;
+      // Launch TTS HTTP fetch immediately in parallel so sentence N+1 prefetches while sentence N plays!
+      this.streamQueue.push(this.fetchTTSChunk(clipped, signal));
+    }
+    if (!this.streamDraining) {
+      void this.drainSpeechStreamQueue(signal);
+    }
+  }
+
+  private async fetchTTSChunk(text: string, signal: AbortSignal): Promise<FetchedTTSChunk> {
+    try {
+      const res = await fetch(resolveBackendUrl("/v1/ai/tts"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text }),
+        signal,
+      });
+      if (signal.aborted) {
+        return { text, buf: null, mimeType: "audio/mpeg" };
+      }
+      if (res.ok) {
+        const buf = await res.arrayBuffer();
+        if (!signal.aborted && buf.byteLength > 0) {
+          return {
+            text,
+            buf,
+            mimeType: res.headers.get("content-type") || "audio/mpeg",
+          };
+        }
+      }
+    } catch {
+      // Handled via offline fallback in drain loop
+    }
+    return { text, buf: null, mimeType: "audio/mpeg" };
+  }
+
+  private async drainSpeechStreamQueue(signal: AbortSignal): Promise<void> {
+    this.streamDraining = true;
+    try {
+      while (this.streamQueue.length > 0 && !signal.aborted) {
+        const nextPromise = this.streamQueue.shift()!;
+        const chunk = await nextPromise;
+        if (signal.aborted) break;
+
+        if (!this.speaking) {
+          this.speaking = true;
+          this.emit();
+        }
+
+        if (chunk.buf && chunk.buf.byteLength > 0) {
+          await this.playAudioBytes(chunk.buf, chunk.mimeType, signal);
+        } else {
+          await this.playOfflineFallback(chunk.text, signal).catch(() => undefined);
+        }
+      }
+    } finally {
+      this.streamDraining = false;
+      if (!signal.aborted && this.streamQueue.length === 0 && !this.streamActive) {
+        this.activeEnvelope = null;
+        if (this.speaking) {
+          this.speaking = false;
+          this.emit();
+        }
+      }
+    }
+  }
+
   public async speak(text: string): Promise<void> {
     const clean = (text || "").trim();
     if (!clean) return;
@@ -237,23 +483,14 @@ export class AiAudioOutputService {
     this.emit();
 
     try {
-      const res = await fetch(resolveBackendUrl("/v1/ai/tts"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: clean }),
-        signal: abortCtrl.signal,
-      });
-
+      const chunk = await this.fetchTTSChunk(clean, abortCtrl.signal);
       if (abortCtrl.signal.aborted) return;
 
-      if (res.ok) {
-        const buf = await res.arrayBuffer();
-        if (abortCtrl.signal.aborted || buf.byteLength === 0) return;
-        await this.playAudioBytes(buf, res.headers.get("content-type") || "audio/mpeg", abortCtrl.signal);
+      if (chunk.buf && chunk.buf.byteLength > 0) {
+        await this.playAudioBytes(chunk.buf, chunk.mimeType, abortCtrl.signal);
         return;
       }
 
-      // Offline field fallback: synthesize locally via isolated Piper ONNX AudioContext routed to selected headset sink
       await this.playOfflineFallback(clean, abortCtrl.signal);
     } catch {
       if (!abortCtrl.signal.aborted) {
@@ -262,9 +499,57 @@ export class AiAudioOutputService {
     } finally {
       if (this.activeAbort === abortCtrl) {
         this.activeAbort = null;
+        this.activeEnvelope = null;
         this.speaking = false;
         this.emit();
       }
+    }
+  }
+
+  private decodeEnvelopeAsync(buf: ArrayBuffer, signal: AbortSignal): void {
+    this.activeEnvelope = null;
+    if (typeof window === "undefined" || buf.byteLength < 64) return;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+
+    try {
+      if (!this.decodeCtx) {
+        this.decodeCtx = new AudioCtx();
+      }
+      const copy = buf.slice(0);
+      void this.decodeCtx
+        .decodeAudioData(copy)
+        .then((decoded) => {
+          if (signal.aborted || decoded.length === 0) return;
+          const sr = decoded.sampleRate || 24000;
+          const ch0 = decoded.getChannelData(0);
+          const samplesPerBin = Math.max(1, Math.floor(sr / ENVELOPE_HZ));
+          const bins = Math.ceil(ch0.length / samplesPerBin);
+          const env = new Float32Array(bins);
+          let peak = 0.04;
+          for (let b = 0; b < bins; b++) {
+            const start = b * samplesPerBin;
+            const end = Math.min(ch0.length, start + samplesPerBin);
+            let sumSq = 0;
+            for (let i = start; i < end; i++) {
+              sumSq += ch0[i] * ch0[i];
+            }
+            const rms = Math.sqrt(sumSq / Math.max(1, end - start));
+            env[b] = rms;
+            if (rms > peak) peak = rms;
+          }
+          for (let b = 0; b < bins; b++) {
+            env[b] = Math.min(1, Math.pow(env[b] / peak, 0.72));
+          }
+          this.activeEnvelope = env;
+        })
+        .catch(() => {
+          // Synthetic test bytes or unsupported codec; cadence fallback remains active
+        });
+    } catch {
+      // Ignore AudioContext limits
     }
   }
 
@@ -276,6 +561,8 @@ export class AiAudioOutputService {
     }
     await this.applySinkToActiveOutputs();
     if (signal.aborted) return;
+
+    this.decodeEnvelopeAsync(buf, signal);
 
     const blob = new Blob([buf], { type: mimeType });
     const url = URL.createObjectURL(blob);

@@ -2,7 +2,7 @@ import { parseHashState, resetRouterStateForTest, Router } from "../core/router"
 import { SectionAnchorTracker } from "../core/section_anchors";
 import { getAppTheme, setAppTheme } from "../core/theme";
 import { Announcer } from "../services/announcer";
-import { AiAudioOutputService } from "../services/ai_audio_output";
+import { AiAudioOutputService, extractCompletedSpeechSentences } from "../services/ai_audio_output";
 import { AiAssistantService } from "../services/ai_assistant_service";
 import { ApiClient } from "../services/api_client";
 import { probeCapabilities } from "../services/capabilities";
@@ -432,24 +432,28 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       const portableCard = new McpSettingsCard(portableSettingsEl, aiSvc);
       const drawer = new AiAssistantDrawer(drawerEl, aiSvc);
 
-      const sidebarDock = sidebarEl.querySelector<HTMLElement>('[data-testid="sidebar-ai-dock"]')!;
-      expect(sidebarDock.hidden).toBe(true);
+      // Not tucked under sidebar Theme anymore; floating orb stays hidden until signed into Antigravity or Claude
+      expect(sidebarEl.querySelector('[data-testid="sidebar-ai-dock"]')).toBe(null);
+      expect(drawerEl.hidden).toBe(true);
       expect(portableSettingsEl.querySelector('[data-testid="inapp-ai-settings-section"]')).toBe(null);
 
-      // 3. Sign into Antigravity -> tucked dock appears right below Theme switcher!
+      // 3. Sign into Antigravity -> floating WebGL Siri-style AI Assistant orb appears automatically!
       agyLoggedIn = true;
       await aiSvc.refreshNow(true);
       expect(aiSvc.snapshot.available).toBe(true);
-      expect(sidebarDock.hidden).toBe(false);
-      expect(sidebarDock.previousElementSibling?.hasAttribute("data-theme-toggler-row")).toBe(true);
+      expect(drawerEl.hidden).toBe(false);
+      expect(drawerEl.getAttribute("aria-label")).toBe("AI Assistant");
+      expect(drawerEl.textContent?.includes("SlapRF AI")).toBe(false);
       expect(portableSettingsEl.querySelector('[data-testid="inapp-ai-settings-section"]') !== null).toBe(true);
 
-      // Click tucked dock below Theme -> pops out floating overlay & hides tucked dock while open
-      sidebarEl.querySelector<HTMLButtonElement>('[data-testid="sidebar-ai-open"]')!.click();
-      expect(drawerEl.hidden).toBe(false);
-      expect(sidebarDock.hidden).toBe(true);
+      // By default, type input & history popovers are hidden (voice-first orb UX, no audio selector inside orb)
+      const typePopover = drawerEl.querySelector<HTMLElement>('[data-testid="ai-type-popover"]')!;
+      const historyPopover = drawerEl.querySelector<HTMLElement>('[data-testid="ai-history-popover"]')!;
+      expect(typePopover.hidden).toBe(true);
+      expect(historyPopover.hidden).toBe(true);
+      expect(drawerEl.querySelector('[data-testid="ai-drawer-audio-bar"]')).toBe(null);
 
-      // Drag the overlay header across the screen
+      // Drag the orb grip across the screen
       const headEl = drawerEl.querySelector<HTMLElement>("[data-ai-drag-handle]")!;
       headEl.dispatchEvent(
         new PointerEvent("pointerdown", { pointerId: 1, button: 0, clientX: 40, clientY: 500, bubbles: true })
@@ -463,16 +467,22 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       expect(drawerEl.style.left !== "").toBe(true);
       expect(drawerEl.style.top !== "").toBe(true);
 
-      // Stream SSE tool calls & reply
+      // Stream SSE tool calls & reply -> latest message appears in floating caption pill above orb
       await aiSvc.sendPrompt("Create a 6-pilot Double Elimination race");
       expect(aiSvc.snapshot.activeConversationId).toBe("conv-7");
-      expect(drawerEl.textContent?.includes("race_manage_session")).toBe(true);
-      expect(drawerEl.textContent?.includes("Created your 6-pilot Double Elimination race.")).toBe(true);
+      const captionPill = drawerEl.querySelector<HTMLElement>('[data-testid="ai-latest-message-pill"]')!;
+      expect(captionPill.hidden).toBe(false);
+      expect(captionPill.textContent?.includes("Created your 6-pilot Double Elimination race.")).toBe(true);
 
-      // Dismiss overlay -> tucks itself right back below the Theme switcher!
-      drawerEl.querySelector<HTMLButtonElement>('[data-testid="ai-drawer-dismiss-btn"]')!.click();
-      expect(drawerEl.hidden).toBe(true);
-      expect(sidebarDock.hidden).toBe(false);
+      // Edge satellite History button toggles conversation history popover (with tool execution chips)
+      drawerEl.querySelector<HTMLButtonElement>('[data-testid="ai-orb-history-btn"]')!.click();
+      expect(historyPopover.hidden).toBe(false);
+      expect(historyPopover.textContent?.includes("race_manage_session")).toBe(true);
+
+      // Edge satellite Type button toggles compact prompt input pill on demand
+      drawerEl.querySelector<HTMLButtonElement>('[data-testid="ai-orb-type-btn"]')!.click();
+      expect(typePopover.hidden).toBe(false);
+      expect(historyPopover.hidden).toBe(true);
 
       drawer.destroy();
       portableCard.destroy();
@@ -757,17 +767,15 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       const host = mountHtml(`<div data-card></div><div data-drawer></div>`);
       const card = new McpSettingsCard(host.querySelector("[data-card]")!, aiSvc);
       const drawer = new AiAssistantDrawer(host.querySelector("[data-drawer]")!, aiSvc);
-      aiSvc.openDrawer();
 
-      // 1 output device -> drawer output selector stays hidden; SKILL.md install & download controls rendered
-      const audioBar = host.querySelector<HTMLElement>('[data-testid="ai-drawer-audio-bar"]')!;
-      expect(audioBar.hidden).toBe(true);
+      // Audio output selector lives strictly in Settings (never inside the floating orb overlay); SKILL.md controls rendered
+      expect(host.querySelector('[data-testid="ai-drawer-audio-bar"]')).toBe(null);
       expect(host.querySelector('[data-testid="mcp-skill-snippet"]') !== null).toBe(true);
       expect(host.querySelector('[data-testid="download-skill-md-link"]')?.getAttribute("href")).toBe(
         "/v1/specs/SKILL.md"
       );
 
-      // Plug in a second audio output (USB Racing Headset) -> Output dropdown appears in both AI Drawer & Settings!
+      // Plug in a second audio output (USB Racing Headset) -> Output dropdown appears in Settings!
       mockDevices = [
         { deviceId: "default", groupId: "g1", kind: "audiooutput", label: "PA Speakers", toJSON: () => ({}) },
         {
@@ -779,13 +787,31 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
         },
       ];
       await audioOut.refreshDevices(false);
-      expect(audioBar.hidden).toBe(false);
       expect(host.querySelector('[data-testid="inapp-ai-sink-select"]') !== null).toBe(true);
 
-      // Select headset and play AI spoken reply -> routes to setSinkId("usb-headset-1") via /v1/ai/tts
+      // Verify sentence-pipelined TTS splitter preserves decimal lap times ("11.84s") while splitting sentences early!
+      const splitMid = extractCompletedSpeechSentences(
+        "Din has the fastest lap at 11.84s. Deleted Pilot 3's 1.92s short",
+        0,
+        false
+      );
+      expect(splitMid.sentences.length).toBe(1);
+      expect(splitMid.sentences[0]).toBe("Din has the fastest lap at 11.84s.");
+      const splitEnd = extractCompletedSpeechSentences(
+        "Din has the fastest lap at 11.84s. Deleted Pilot 3's 1.92s short lap.",
+        splitMid.nextConsumedChars,
+        true
+      );
+      expect(splitEnd.sentences.length).toBe(1);
+      expect(splitEnd.sentences[0]).toBe("Deleted Pilot 3's 1.92s short lap.");
+
+      // Select headset and stream 2 sentences via pipelined speech stream -> routes to setSinkId("usb-headset-1")
       await aiSvc.setAudioSinkId("usb-headset-1");
-      await audioOut.speak("Switched to Run tab.");
-      expect(ttsCalls).toBe(1);
+      audioOut.beginSpeechStream();
+      audioOut.pushSpeechStreamText("Din has the fastest lap at 11.84s. Deleted ");
+      audioOut.finishSpeechStream("Din has the fastest lap at 11.84s. Deleted Pilot 3's short lap.");
+      await new Promise<void>((r) => window.setTimeout(r, 80));
+      expect(ttsCalls).toBe(2);
       expect(appliedSinks.includes("usb-headset-1")).toBe(true);
 
       drawer.destroy();

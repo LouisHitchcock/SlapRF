@@ -61,12 +61,13 @@ Choose Streamable HTTP (`/mcp`) or `slaprf mcp` (`stdio`). When `slaprf` is runn
   - For RotorHazard, ImmersionRC LapRF 8-Way, or FPVGate timers, use `external_hardware_manage`.
   - To flash or inspect an ESP32-C5 timer over USB, ensure a SlapRF browser tab is open and call `firmware_manage` (`confirm: true` for flash/erase).
 
-### C. Practice Sessions
+### C. Practice Sessions & Lap Curation
 1. List or create a session with `practice_list_sessions` and `practice_manage_session(action="create", name=...)`.
 2. Enable active pilots in the session with `practice_manage_pilots(action="add", sessionId=..., slotIndex=...)`.
 3. Start, pause, resume, or stop timing with `practice_control_session(action="start"|"pause"|"resume"|"stop", sessionId=...)`.
+4. Query pilot statistics, fastest lap, consistency, and individual lap times with `pilot_analytics(scope="practice", sessionId=...)`, and delete or invalidate specific laps with `practice_manage_laps(action="delete_lap"|"set_invalidated", sessionId=..., lapId=...)`.
 
-### D. Tournament Races & RESTful Bracket Editing
+### D. Tournament Races, RESTful Bracket Editing & Lap Analytics
 1. **Create & Check In Roster**:
    - Create a race via `race_manage_session(action="create", name=...)`.
    - Check `race_manage_roster` and set `checkedIn: true` on the exact pilots competing in this race (and `checkedIn: false` on inactive directory pilots).
@@ -76,13 +77,15 @@ Choose Streamable HTTP (`/mcp`) or `slaprf mcp` (`stdio`). When `slaprf` is runn
    - **Stages**: `race_manage_stages` (`list`, `create`, `update`, `delete`, `activate`, `pause`, `resume`, `complete`, `advance`, `list_connections`, `upsert_connection`, `seed_connection`, `get_queue`, `enqueue_pilot`, `dequeue_pilot`).
    - **Rounds**: `race_manage_rounds` (`list`, `create`, `update`, `delete`, `duplicate`, `reshuffle`, `list_connections`, `upsert_connection`, `seed_connection`).
    - **Heats & Seats**: `race_manage_heats` (`list`, `add_heat`, `update_heat`, `delete_heat`, `get_seat`, `update_seat`, `clear_seat`, `unlock_seat`, `swap_seats`, `auto_assign_seats`).
-4. **Run Live Heats**:
+4. **Run Live Heats & Curate Laps**:
    - Select, start, pause, stop, confirm, or reset heats with `race_control_heat`.
-   - Marshal pilot placements, DNS/DNF, or lap adjustments with `race_marshal_pilot`, and inspect results with `race_get_standings`.
+   - Query race-wide or heat-level fastest laps, consecutive windows, and pilot lap lists with `pilot_analytics(scope="race", sessionId=..., heatId=...)` (or `race_marshal_pilot(action="list_laps", heatId=...)`).
+   - Delete or invalidate an individual race lap via `race_marshal_pilot(action="delete_lap"|"set_lap_invalidated", heatId=..., slotIndex=..., crossingId=...)` (or `lapNumber`), marshal placements/DNS/DNF with `race_marshal_pilot(action="marshal", ...)`, and inspect standings with `race_get_standings`.
 
-## 4. Navigate Every UI View, Subtab & Subsection (`ui_control`)
+## 4. Inspect Current UI Screen & Navigate Every View, Subtab & Subsection (`ui_control`)
 
-Use `ui_control(action="navigate", view=..., tab=..., section=...)` to show the user any screen, workspace subtab, or scrollable subsection live:
+- Call `ui_control(action="get_state")` (or check `uiScreen` in `system_get_overview`) to see which page, subtab, session, race, stage, heat, or pilot the user currently has open in their browser tab.
+- Use `ui_control(action="navigate", view=..., tab=..., section=...)` to show the user any screen, workspace subtab, or scrollable subsection live:
 
 | `view` | Supported `tab` Values | Supported `section` Values (Scrolls Into View) |
 | :--- | :--- | :--- |

@@ -9040,6 +9040,254 @@ paths:
               example:
                 error: "invalid simulator pilot speed or noise level"
 
+  /v1/ui/state:
+    get:
+      tags: [System]
+      summary: Get the live UI page, subtab, session, race, stage, heat, or pilot currently open in the user's browser tab
+      operationId: getUIState
+      responses:
+        "200":
+          description: Current active browser UI view context
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+    put:
+      tags: [System]
+      summary: Report the open browser tab's current UI page, subtab, session, race, stage, heat, or focused pilot
+      operationId: putUIState
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        "200":
+          description: Updated UI view context
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+
+  /v1/analytics/laps:
+    get:
+      tags: [Practice, Races]
+      summary: Query pilot lap statistics, fastest lap leaderboard, consecutive windows, consistency, and individual lap IDs across Practice or Race
+      operationId: getLapAnalytics
+      parameters:
+        - name: scope
+          in: query
+          schema:
+            type: string
+            enum: [auto, practice, race]
+        - name: sessionId
+          in: query
+          schema:
+            type: string
+        - name: heatId
+          in: query
+          schema:
+            type: string
+        - name: stageIndex
+          in: query
+          schema:
+            type: integer
+        - name: slotIndex
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Session & per-pilot lap analytics
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+
+  /v1/practice/sessions/{sessionId}/analytics:
+    get:
+      tags: [Practice]
+      summary: Query pilot lap statistics, fastest lap, consistency, and individual laps for a practice session
+      operationId: getPracticeSessionAnalytics
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: slotIndex
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Practice session lap analytics
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+
+  /v1/race/sessions/{sessionId}/analytics:
+    get:
+      tags: [Races]
+      summary: Query pilot lap statistics, fastest lap, consecutive windows, consistency, and individual laps across a race session
+      operationId: getRaceSessionAnalytics
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: heatId
+          in: query
+          schema:
+            type: string
+        - name: stageIndex
+          in: query
+          schema:
+            type: integer
+        - name: slotIndex
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Race session lap analytics
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+
+  /v1/race/sessions/{sessionId}/heats/{heatId}/laps:
+    get:
+      tags: [Races]
+      summary: List recorded laps and statistics for a specific race heat (`current`, `all`, or a heat ID)
+      operationId: getRaceSessionHeatLaps
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: heatId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: slotIndex
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Race heat laps and statistics
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+
+  /v1/race/sessions/{sessionId}/heats/{heatId}/pilots/{slotIndex}/laps/{crossingId}:
+    patch:
+      tags: [Races]
+      summary: Set invalidated state on a pilot's recorded lap in a race heat (pass numeric `crossingId` or `lap-N`)
+      operationId: patchRaceSessionHeatPilotLap
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: heatId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: slotIndex
+          in: path
+          required: true
+          schema:
+            type: integer
+        - name: crossingId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [invalidated]
+              properties:
+                invalidated:
+                  type: boolean
+                autoUnlock:
+                  type: boolean
+      responses:
+        "200":
+          description: Updated engine state
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+    delete:
+      tags: [Races]
+      summary: Delete a pilot's recorded lap crossing from a race heat (pass numeric `crossingId` or `lap-N`)
+      operationId: deleteRaceSessionHeatPilotLap
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: heatId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: slotIndex
+          in: path
+          required: true
+          schema:
+            type: integer
+        - name: crossingId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: autoUnlock
+          in: query
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: Updated engine state
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+
   /v1/ui/command:
     post:
       tags: [System]

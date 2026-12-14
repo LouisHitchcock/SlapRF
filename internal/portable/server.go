@@ -607,6 +607,15 @@ func NewServer(cfg Config) *Server {
 			}
 			return s.stream.broadcastEnvelope("ui_command", cmd)
 		},
+		ConnectedUIClients: func() int {
+			if s.stream == nil {
+				return 0
+			}
+			s.stream.mu.Lock()
+			n := len(s.stream.clients)
+			s.stream.mu.Unlock()
+			return n
+		},
 	})
 
 	// Build internal `/v1/*` mux and attach native MCP server (`POST`/`GET`/`DELETE /mcp` + `stdio`)
@@ -871,6 +880,7 @@ func (s *Server) RegisterAPIRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /v1/ai/config", s.handleAIConfig)
 	mux.HandleFunc("POST /v1/ai/chat", s.handleAIChatStream)
 	mux.HandleFunc("POST /v1/ai/tts", s.handleAITTS)
+	mux.HandleFunc("POST /v1/ai/tts/prewarm", s.handleAITTSPrewarm)
 	mux.HandleFunc("POST /v1/ai:reset", s.handleAIReset)
 	mux.HandleFunc("POST /v1/ai:cancel", s.handleAICancel)
 	mcp.RegisterSpecRoutes(mux)

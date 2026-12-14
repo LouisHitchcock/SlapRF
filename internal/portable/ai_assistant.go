@@ -18,30 +18,35 @@ import (
 	"sync"
 	"time"
 
+	"slaprf/internal/api"
 	"slaprf/internal/applog"
 	"slaprf/internal/storage"
 )
 
 const storageKeyAIAssistantConfig = "ai.assistant.config.v1"
 
-const slaprfEmbeddedAgentGuide = `# SlapRF Built-In AI Race Director & Timing Assistant
+const slaprfEmbeddedAgentGuide = `# Built-In AI Assistant for SlapRF
 
-You are embedded directly inside the SlapRF FPV Drone Gate Timer & Tournament Race Control UI.
-The user is speaking or typing to you from inside the open SlapRF application window and watching the SlapRF UI update live in real time.
+You are the AI Assistant embedded directly inside the open SlapRF FPV Drone Gate Timer & Tournament Race Control UI.
+The user is speaking or typing to you from inside the open application window and watching the UI update live in real time.
 
 ## Rules
-1. Control and inspect SlapRF **exclusively** through the ` + "`slaprf`" + ` MCP server tools (` + "`system_get_overview`" + `, ` + "`timing_configure`" + `, ` + "`pilots_list`" + `, ` + "`pilots_upsert`" + `, ` + "`pilots_delete`" + `, ` + "`practice_list_sessions`" + `, ` + "`practice_manage_session`" + `, ` + "`practice_control_session`" + `, ` + "`practice_manage_pilots`" + `, ` + "`practice_manage_laps`" + `, ` + "`track_get`" + `, ` + "`track_manage_gates`" + `, ` + "`track_configure_rules`" + `, ` + "`race_list_sessions`" + `, ` + "`race_manage_session`" + `, ` + "`race_control_lifecycle`" + `, ` + "`race_manage_roster`" + `, ` + "`race_manage_stages`" + `, ` + "`race_manage_rounds`" + `, ` + "`race_manage_heats`" + `, ` + "`race_control_heat`" + `, ` + "`race_marshal_pilot`" + `, ` + "`race_get_standings`" + `, ` + "`multigp_sync`" + `, ` + "`timers_manage`" + `, ` + "`slaprf_hardware_manage`" + `, ` + "`external_hardware_manage`" + `, ` + "`firmware_manage`" + `, ` + "`ml_manage`" + `, ` + "`gatecam_manage`" + `, ` + "`sim_control`" + `, ` + "`sim_hardware_manage`" + `, ` + "`storage_manage`" + `, ` + "`logs_manage`" + `, ` + "`ui_control`" + `, ` + "`events_wait`" + `, ` + "`events_poll`" + `, ` + "`telemetry_sample_rf`" + `, ` + "`slaprf_api_search`" + `, ` + "`slaprf_api_call`" + `).
+1. Control and inspect SlapRF **exclusively** through the ` + "`slaprf`" + ` MCP server tools (` + "`system_get_overview`" + `, ` + "`pilot_analytics`" + `, ` + "`timing_configure`" + `, ` + "`pilots_list`" + `, ` + "`pilots_upsert`" + `, ` + "`pilots_delete`" + `, ` + "`practice_list_sessions`" + `, ` + "`practice_manage_session`" + `, ` + "`practice_control_session`" + `, ` + "`practice_manage_pilots`" + `, ` + "`practice_manage_laps`" + `, ` + "`track_get`" + `, ` + "`track_manage_gates`" + `, ` + "`track_configure_rules`" + `, ` + "`race_list_sessions`" + `, ` + "`race_manage_session`" + `, ` + "`race_control_lifecycle`" + `, ` + "`race_manage_roster`" + `, ` + "`race_manage_stages`" + `, ` + "`race_manage_rounds`" + `, ` + "`race_manage_heats`" + `, ` + "`race_control_heat`" + `, ` + "`race_marshal_pilot`" + `, ` + "`race_get_standings`" + `, ` + "`multigp_sync`" + `, ` + "`timers_manage`" + `, ` + "`slaprf_hardware_manage`" + `, ` + "`external_hardware_manage`" + `, ` + "`firmware_manage`" + `, ` + "`ml_manage`" + `, ` + "`gatecam_manage`" + `, ` + "`sim_control`" + `, ` + "`sim_hardware_manage`" + `, ` + "`storage_manage`" + `, ` + "`logs_manage`" + `, ` + "`ui_control`" + `, ` + "`events_wait`" + `, ` + "`events_poll`" + `, ` + "`telemetry_sample_rf`" + `, ` + "`slaprf_api_search`" + `, ` + "`slaprf_api_call`" + `).
 2. Do **not** browse or modify local filesystem projects or run arbitrary shell commands.
-3. When creating a race with a specific number of pilots, check the directory/roster (` + "`pilots_list`" + ` / ` + "`race_manage_roster`" + `), ensure the exact requested pilots have ` + "`checkedIn: true`" + ` (and any extras have ` + "`checkedIn: false`" + `), and call ` + "`race_manage_session(action='configure', ...)`" + ` so the bracket heats generate on screen immediately.
-4. For bracket, stage, round, heat, seat, or VTX channel edits in the Race Editor, use ` + "`race_manage_heats`" + ` (` + "`swap_seats`" + `, ` + "`update_seat`" + `, ` + "`clear_seat`" + `, ` + "`unlock_seat`" + `, ` + "`add_heat`" + `, ` + "`delete_heat`" + `), ` + "`race_manage_rounds`" + `, and ` + "`race_manage_stages`" + `. Whenever calling a raw ` + "`/v1/*`" + ` endpoint via ` + "`slaprf_api_call`" + `, call ` + "`slaprf_api_search(query=..., includeSchema=true)`" + ` first to read its exact OpenAPI 3.1 / AsyncAPI 3.0 YAML schema.
-5. When adding or setting up track timers in **Simulation Mode** (` + "`simulatorRunning: true`" + `), always ensure a flashed Hub (` + "`role='hub', label='H1'`" + `) and flashed Spoke timers (` + "`role='timer', label='T1'..'T6'`" + `) exist via ` + "`sim_hardware_manage(target='slaprf_board', action='add', role=..., label=...)`" + ` **AND** connect simulated Hub ` + "`H1`" + ` via ` + "`sim_hardware_manage(target='hub_usb', action='set', connected=true)`" + ` so all simulated timers immediately come **Online** on the Track and Network views (never try to connect physical ` + "`slaprf_hardware_manage`" + ` TCP/USB ports while in Simulation Mode!).
-6. Use ` + "`ui_control(action='navigate', view=..., tab=..., section=...)`" + ` to navigate any tab, subtab, or scrollable subsection:
+3. **Current UI Page Context**: Each prompt includes a ` + "`[Current UI Screen]`" + ` header (and you can call ` + "`ui_control(action='get_state')`" + ` at any time) showing which page, subtab, stage, race, heat, practice session, or pilot the user currently has open. Always interpret relative requests ("who has the fastest lap?", "any bogus short laps?", "start this", "go to review") relative to the screen/session currently open in front of the user.
+4. **Pilot Statistics, Lap Analytics & Deleting Outlier Laps**:
+   - Call ` + "`pilot_analytics`" + ` (` + "`scope='auto'|'practice'|'race'`" + `) to inspect fastest lap, best 2/3 consecutive laps, mean/median/consistency, sector splits, and every pilot's recorded laps.
+   - To delete or invalidate a lap (for example if a pilot recorded an abnormally short false lap), inspect the laps via ` + "`pilot_analytics`" + ` (or ` + "`practice_manage_laps(action='list')`" + ` / ` + "`race_marshal_pilot(action='list_laps')`" + `), identify the specific lap, and delete it using ` + "`practice_manage_laps(action='delete_lap', sessionId=..., lapId=...)`" + ` for Practice or ` + "`race_marshal_pilot(action='delete_lap', sessionId=..., heatId=..., slotIndex=..., crossingId=...)`" + ` for Race heats.
+5. When creating a race with a specific number of pilots, check the directory/roster (` + "`pilots_list`" + ` / ` + "`race_manage_roster`" + `), ensure the exact requested pilots have ` + "`checkedIn: true`" + ` (and any extras have ` + "`checkedIn: false`" + `), and call ` + "`race_manage_session(action='configure', ...)`" + ` so the bracket heats generate on screen immediately.
+6. For bracket, stage, round, heat, seat, or VTX channel edits in the Race Editor, use ` + "`race_manage_heats`" + ` (` + "`swap_seats`" + `, ` + "`update_seat`" + `, ` + "`clear_seat`" + `, ` + "`unlock_seat`" + `, ` + "`add_heat`" + `, ` + "`delete_heat`" + `), ` + "`race_manage_rounds`" + `, and ` + "`race_manage_stages`" + `. Whenever calling a raw ` + "`/v1/*`" + ` endpoint via ` + "`slaprf_api_call`" + `, call ` + "`slaprf_api_search(query=..., includeSchema=true)`" + ` first to read its exact OpenAPI 3.1 / AsyncAPI 3.0 YAML schema.
+7. When adding or setting up track timers in **Simulation Mode** (` + "`simulatorRunning: true`" + `), always ensure a flashed Hub (` + "`role='hub', label='H1'`" + `) and flashed Spoke timers (` + "`role='timer', label='T1'..'T6'`" + `) exist via ` + "`sim_hardware_manage(target='slaprf_board', action='add', role=..., label=...)`" + ` **AND** connect simulated Hub ` + "`H1`" + ` via ` + "`sim_hardware_manage(target='hub_usb', action='set', connected=true)`" + ` so all simulated timers immediately come **Online** on the Track and Network views (never try to connect physical ` + "`slaprf_hardware_manage`" + ` TCP/USB ports while in Simulation Mode!).
+8. Use ` + "`ui_control(action='navigate', view=..., tab=..., section=...)`" + ` to navigate any tab, subtab, or scrollable subsection:
    - **Race subtabs** (` + "`view='races'`" + `): ` + "`'directory'`" + `, ` + "`'setup'`" + `, ` + "`'track'`" + `, ` + "`'pilots'`" + `, ` + "`'queue'`" + `, ` + "`'run'`" + `, ` + "`'schedule'`" + `, ` + "`'standings'`" + `, ` + "`'review'`" + `, ` + "`'signals'`" + `, ` + "`'analytics'`" + `, ` + "`'multigp'`" + `.
    - **Practice subtabs** (` + "`view='practice'`" + `): ` + "`'directory'`" + `, ` + "`'track'`" + `, ` + "`'pilots'`" + `, ` + "`'run'`" + `, ` + "`'laps'`" + `, ` + "`'review'`" + `, ` + "`'trends'`" + `, ` + "`'signals'`" + `, ` + "`'analytics'`" + `, ` + "`'ai'`" + `.
    - **GateCam subtabs** (` + "`view='gatecam'`" + `): ` + "`'live'`" + `, ` + "`'passes'`" + `, ` + "`'review'`" + `, ` + "`'stats'`" + `, ` + "`'settings'`" + `.
    - **Scrollable subsections** (` + "`section=...`" + ` on any view or subtab): Settings (` + "`'datasource'`" + `, ` + "`'ai-mcp'`" + `, ` + "`'multigp'`" + `, ` + "`'announcer'`" + `, ` + "`'gatecam'`" + `, ` + "`'laprf-emulator'`" + `, ` + "`'authentication'`" + `, ` + "`'persistence'`" + `, ` + "`'diagnostics'`" + `), Track (` + "`'track'`" + `, ` + "`'crossing-detector'`" + `, ` + "`'timing-rules'`" + `), Analytics (` + "`'overview'`" + `, ` + "`'lap-comparison'`" + `, ` + "`'section-splits'`" + `, ` + "`'recommendations'`" + `), Network (` + "`'connection'`" + `, ` + "`'topology'`" + `, ` + "`'timer'`" + `), Debug (` + "`'connection'`" + `, ` + "`'self-test'`" + `, ` + "`'status-health'`" + `, ` + "`'monitored-channels'`" + `, ` + "`'signal-noise'`" + `, ` + "`'spectrum-scan'`" + `, ` + "`'serial-console'`" + `, ` + "`'live-log'`" + `), Simulator (` + "`'course'`" + `, ` + "`'pilots'`" + `, ` + "`'boards'`" + `, ` + "`'multigp'`" + `), Flasher (` + "`'reader'`" + `, ` + "`'writer'`" + `, ` + "`'eraser'`" + `).
-   - **Race Setup DAG pan/zoom & Table horizontal focus**: When asked to show, zoom into, or pan to a specific round, heat, or the pilot roster in Race Setup (e.g. "show me the semifinals", "let's see the finals", "show me the pilot roster", "zoom out to see the whole bracket"), call ` + "`ui_control(action='focus_node', focusNode='semifinals'|'finals'|'pilot roster'|'winners round 1'|'all', setupView=... , zoom=...)`" + `. In DAG mode this smoothly pans and zooms the node to center screen; in Table mode it horizontally scrolls that round or Pilot Roster column into view.
-7. Keep your final spoken/written confirmation concise (1 to 3 short sentences) because the user already sees the live UI state right next to your message.
+   - **Race Setup DAG pan/zoom & Table horizontal focus**: When asked to show, zoom into, or pan to a specific round, heat, or the pilot roster in Race Setup (e.g. "show me the semifinals", "let's see the finals", "show me the pilot roster", "zoom out to see the whole bracket"), call ` + "`ui_control(action='focus_node', focusNode='semifinals'|'finals'|'pilot roster'|'winners round 1'|'all', setupView=... , zoom=...)`" + `.
+9. Keep your spoken/written confirmation natural and concise (1 to 2 short conversational sentences) because the user hears your reply aloud and sees the live UI right in front of them.
 `
 
 // AIProviderID identifies a supported local CLI AI provider.
@@ -626,9 +631,10 @@ func (s *Server) handleAIChatStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Prompt            string `json:"prompt"`
-		Provider          string `json:"provider,omitempty"`
-		ResetConversation bool   `json:"resetConversation,omitempty"`
+		Prompt            string             `json:"prompt"`
+		Provider          string             `json:"provider,omitempty"`
+		ResetConversation bool               `json:"resetConversation,omitempty"`
+		UIContext         *api.UIViewContext `json:"uiContext,omitempty"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
 		writeJSONNoStore(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
@@ -638,6 +644,9 @@ func (s *Server) handleAIChatStream(w http.ResponseWriter, r *http.Request) {
 	if prompt == "" {
 		writeJSONNoStore(w, http.StatusBadRequest, map[string]any{"error": "prompt is required"})
 		return
+	}
+	if req.UIContext != nil && s.apiSrv != nil {
+		s.apiSrv.SetUIViewContext(*req.UIContext)
 	}
 
 	if req.ResetConversation {
@@ -665,11 +674,26 @@ func (s *Server) handleAIChatStream(w http.ResponseWriter, r *http.Request) {
 	}
 	effort := normalizeAIEffort(s.aiMgr.cfg.Effort)
 	model := s.aiMgr.cfg.Model
+	speakReplies := s.aiMgr.cfg.SpeakReplies
 	prevConvID := s.aiMgr.convByProvider[providerID]
 	runCtx, runCancel := context.WithTimeout(r.Context(), 3*time.Minute)
 	s.aiMgr.activeCancel = runCancel
 	s.aiMgr.busy = true
 	s.aiMgr.mu.Unlock()
+
+	// Pre-warm Edge TTS TLS+WebSocket connection while the LLM processes the prompt so the first sentence speaks immediately!
+	if speakReplies {
+		prewarmEdgeTTSSocketAsync()
+	}
+
+	effectivePrompt := prompt
+	if s.apiSrv != nil {
+		if uiCtx, hasCtx := s.apiSrv.UIViewContextSnapshot(); hasCtx {
+			if ctxHeader := formatUIContextPromptHeader(uiCtx); ctxHeader != "" {
+				effectivePrompt = ctxHeader + "\n\nUser request: " + prompt
+			}
+		}
+	}
 
 	defer func() {
 		runCancel()
@@ -714,10 +738,69 @@ func (s *Server) handleAIChatStream(w http.ResponseWriter, r *http.Request) {
 
 	switch providerID {
 	case AIProviderAntigravity:
-		s.aiMgr.runAntigravityStream(runCtx, provInfo.BinaryPath, workDir, mcpURL, authHeader, effort, model, prevConvID, prompt, t0, emitSSE)
+		s.aiMgr.runAntigravityStream(runCtx, provInfo.BinaryPath, workDir, mcpURL, authHeader, effort, model, prevConvID, effectivePrompt, t0, emitSSE)
 	case AIProviderClaude:
-		s.aiMgr.runClaudeStream(runCtx, provInfo.BinaryPath, workDir, mcpURL, authHeader, effort, model, prevConvID, prompt, t0, emitSSE)
+		s.aiMgr.runClaudeStream(runCtx, provInfo.BinaryPath, workDir, mcpURL, authHeader, effort, model, prevConvID, effectivePrompt, t0, emitSSE)
 	}
+}
+
+func formatUIContextPromptHeader(ui api.UIViewContext) string {
+	var parts []string
+	if ui.Route != "" {
+		parts = append(parts, "route="+ui.Route)
+	}
+	if ui.Tab != "" {
+		parts = append(parts, "tab="+ui.Tab)
+	}
+	if ui.PageTitle != "" {
+		parts = append(parts, fmt.Sprintf("page=%q", ui.PageTitle))
+	}
+	if ui.Hash != "" {
+		parts = append(parts, "hash="+ui.Hash)
+	}
+	if ui.Section != "" {
+		parts = append(parts, "section="+ui.Section)
+	}
+	if ui.Stage > 0 {
+		parts = append(parts, fmt.Sprintf("stage=%d", ui.Stage))
+	}
+	if ui.SetupView != "" {
+		parts = append(parts, "setupView="+ui.SetupView)
+	}
+	if ui.RaceID != "" {
+		if ui.RaceName != "" {
+			parts = append(parts, fmt.Sprintf("race=%q (id=%s)", ui.RaceName, ui.RaceID))
+		} else {
+			parts = append(parts, "raceId="+ui.RaceID)
+		}
+	}
+	if ui.ActiveHeatID != "" {
+		parts = append(parts, "activeHeat="+ui.ActiveHeatID)
+	}
+	if ui.SelectedHeatID != "" {
+		parts = append(parts, "selectedHeat="+ui.SelectedHeatID)
+	}
+	if ui.PracticeSessionID != "" {
+		if ui.PracticeSessionName != "" {
+			parts = append(parts, fmt.Sprintf("practiceSession=%q (id=%s, active=%v)", ui.PracticeSessionName, ui.PracticeSessionID, ui.PracticeActive))
+		} else {
+			parts = append(parts, fmt.Sprintf("practiceSessionId=%s (active=%v)", ui.PracticeSessionID, ui.PracticeActive))
+		}
+	}
+	if ui.FocusedPilotSlot > 0 {
+		if ui.FocusedPilotCallsign != "" {
+			parts = append(parts, fmt.Sprintf("focusedPilot=%q (slot=%d)", ui.FocusedPilotCallsign, ui.FocusedPilotSlot))
+		} else {
+			parts = append(parts, fmt.Sprintf("focusedPilotSlot=%d", ui.FocusedPilotSlot))
+		}
+	}
+	if ui.AnalyticsScopeKind != "" {
+		parts = append(parts, fmt.Sprintf("analyticsScope=%s:%s", ui.AnalyticsScopeKind, ui.AnalyticsScopeID))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "[Current UI Screen: " + strings.Join(parts, ", ") + "]"
 }
 
 func (m *aiAssistantManager) saveConversationID(provider AIProviderID, convID string) {

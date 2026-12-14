@@ -55,6 +55,8 @@ channels:
         $ref: "#/components/messages/UIRpcRequestMessage"
       uiRpcResponseEvent:
         $ref: "#/components/messages/UIRpcResponseMessage"
+      uiContextEvent:
+        $ref: "#/components/messages/UIContextMessage"
       telemetryBinaryBatch:
         $ref: "#/components/messages/TelemetryBinaryBatchMessage"
 
@@ -123,9 +125,10 @@ operations:
     action: send
     channel:
       $ref: "#/channels/liveStream"
-    summary: Return the outcome of a `ui_rpc_request` executed inside the open SlapRF browser UI tab.
+    summary: Return the outcome of a `ui_rpc_request` or report active `ui_context` from the open SlapRF browser UI tab.
     messages:
       - $ref: "#/channels/liveStream/messages/uiRpcResponseEvent"
+      - $ref: "#/channels/liveStream/messages/uiContextEvent"
 
   subscribeUsbConsole:
     action: receive
@@ -308,6 +311,14 @@ components:
       contentType: application/json
       payload:
         $ref: "#/components/schemas/UIRpcResponseEnvelope"
+
+    UIContextMessage:
+      name: ui_context
+      title: Tab-to-Server Active UI Screen Context (JSON Text Frame)
+      summary: Sent by the open SlapRF browser tab whenever the active route, subtab, stage, session, race, heat, or focused pilot changes so AI/MCP tools know which screen the user is viewing.
+      contentType: application/json
+      payload:
+        $ref: "#/components/schemas/UIContextEnvelope"
 
     TelemetryBinaryBatchMessage:
       name: telemetryBatch
@@ -757,4 +768,54 @@ components:
               type: object
               additionalProperties: true
             error:
+              type: string
+
+    UIContextEnvelope:
+      type: object
+      required: [type, payload]
+      properties:
+        type:
+          type: string
+          const: ui_context
+        payload:
+          type: object
+          properties:
+            route:
+              type: string
+            hash:
+              type: string
+            pageTitle:
+              type: string
+            tab:
+              type: string
+            section:
+              type: string
+            stage:
+              type: integer
+            setupView:
+              type: string
+              enum: [graph, table]
+            raceId:
+              type: string
+            raceName:
+              type: string
+            activeHeatId:
+              type: string
+            selectedHeatId:
+              type: string
+            practiceSessionId:
+              type: string
+            practiceSessionName:
+              type: string
+            practiceActive:
+              type: boolean
+            focusedPilotSlot:
+              type: integer
+            focusedPilotCallsign:
+              type: string
+            analyticsScopeKind:
+              type: string
+            analyticsScopeId:
+              type: string
+            theme:
               type: string

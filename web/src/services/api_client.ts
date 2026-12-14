@@ -2684,6 +2684,21 @@ export class ApiClient {
   }
 
   /**
+   * Pushes the browser tab's live UI screen/subtab/session context over `/v1/ws/stream`
+   * (falling back to `PUT /v1/ui/state` when running in-browser WASM without a WebSocket).
+   */
+  public reportUIViewContext(ctx: unknown): boolean {
+    if (this.transport.sendStreamMessage?.({ type: "ui_context", payload: ctx })) {
+      return true;
+    }
+    if (!this.transport.isStreamConnected) {
+      void this.transport.request("PUT", "/v1/ui/state", ctx).catch(() => undefined);
+      return true;
+    }
+    return false;
+  }
+
+  /**
    * Coalesces incoming `"state_sync"` push notifications from `/v1/ws/stream` (or WASM `onStream`)
    * so any external AI / MCP / REST mutation reflects in the open browser tab immediately (`~12 ms`)
    * without waiting for the 2-second `pollStatus()` interval or issuing overlapping fetches.

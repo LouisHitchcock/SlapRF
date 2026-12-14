@@ -986,14 +986,88 @@ func TestMCPBracketEditorControlsAndFullSpecDiscovery(t *testing.T) {
 		t.Fatalf("expected out-of-range zoom=4.5 to return validation error")
 	}
 
-	// 9. Verify GET /v1/specs/SKILL.md and byte-for-byte parity with repo-root skills/slaprf/SKILL.md
-	skillCall, isErr, txt := callTool(t, ts.URL, sid, 16, "slaprf_api_call", map[string]any{
+	// 9. Verify UI page context sync (`PUT /v1/ui/state`, `ui_control(action='get_state')`, and `system_get_overview.uiScreen`)
+	_, isErr, txt = callTool(t, ts.URL, sid, 16, "slaprf_api_call", map[string]any{
+		"method": "PUT",
+		"path":   "/v1/ui/state",
+		"body": map[string]any{
+			"route":    "races",
+			"hash":     "#/races/editor-test-cup/review",
+			"tab":      "review",
+			"raceId":   "current",
+			"raceName": "Editor Test Cup",
+		},
+	})
+	if isErr {
+		t.Fatalf("PUT /v1/ui/state failed: %s", txt)
+	}
+	uiStateRes, isErr, txt := callTool(t, ts.URL, sid, 17, "ui_control", map[string]any{
+		"action": "get_state",
+	})
+	uiCtxMap, _ := uiStateRes["context"].(map[string]any)
+	if isErr || uiCtxMap == nil || uiCtxMap["route"] != "races" || uiCtxMap["tab"] != "review" {
+		t.Fatalf("expected ui_control get_state to return races/review UI context, got: %s", txt)
+	}
+	ovRes, isErr, txt := callTool(t, ts.URL, sid, 18, "system_get_overview", map[string]any{})
+	if isErr || ovRes["uiScreen"] == nil {
+		t.Fatalf("expected system_get_overview to expose uiScreen, got: %s", txt)
+	}
+
+	// 10. Switch back to real workspace (where Editor Test Cup lives) and verify pilot_analytics + race_marshal_pilot(delete_lap)
+	_, isErr, txt = callTool(t, ts.URL, sid, 19, "sim_control", map[string]any{
+		"action":  "configure",
+		"running": false,
+	})
+	if isErr {
+		t.Fatalf("sim_control disable failed: %s", txt)
+	}
+	// Add two manual laps to seat 1 pilot so we can inspect analytics and delete a lap
+	seat0Slot := int(afterHeats[0].(map[string]any)["seats"].([]any)[0].(map[string]any)["pilotSlotIndex"].(float64))
+	for n := 0; n < 2; n++ {
+		_, isErr, txt = callTool(t, ts.URL, sid, 20+n, "race_marshal_pilot", map[string]any{
+			"action":        "marshal",
+			"heatId":        h0ID,
+			"slotIndex":     seat0Slot,
+			"marshalAction": "add_lap",
+		})
+		if isErr {
+			t.Fatalf("add_lap %d failed: %s", n+1, txt)
+		}
+	}
+	analyticsRes, isErr, txt := callTool(t, ts.URL, sid, 22, "pilot_analytics", map[string]any{
+		"scope": "race",
+	})
+	if isErr || analyticsRes["fastestLap"] == nil || int(analyticsRes["totalValidLaps"].(float64)) != 2 {
+		t.Fatalf("expected pilot_analytics to report 2 valid race laps and fastestLap, got: %s", txt)
+	}
+	fastestMap := analyticsRes["fastestLap"].(map[string]any)
+	targetCid := int(fastestMap["crossingId"].(float64))
+
+	_, isErr, txt = callTool(t, ts.URL, sid, 23, "race_marshal_pilot", map[string]any{
+		"action":     "delete_lap",
+		"heatId":     h0ID,
+		"slotIndex":  seat0Slot,
+		"crossingId": targetCid,
+	})
+	if isErr {
+		t.Fatalf("race_marshal_pilot delete_lap failed: %s", txt)
+	}
+	afterAnalytics, isErr, txt := callTool(t, ts.URL, sid, 24, "pilot_analytics", map[string]any{
+		"scope":  "race",
+		"heatId": h0ID,
+	})
+	if isErr || int(afterAnalytics["totalValidLaps"].(float64)) != 1 {
+		t.Fatalf("expected 1 remaining valid lap after delete_lap, got: %s", txt)
+	}
+
+	// 11. Verify GET /v1/specs/SKILL.md and byte-for-byte parity with repo-root skills/slaprf/SKILL.md
+	skillCall, isErr, txt := callTool(t, ts.URL, sid, 25, "slaprf_api_call", map[string]any{
 		"method": "GET",
 		"path":   "/v1/specs/SKILL.md",
 	})
 	skillText, _ := skillCall["text"].(string)
-	if isErr || !strings.Contains(skillText, "name: slaprf") || !strings.Contains(skillText, "focus_node") {
-		t.Fatalf("GET /v1/specs/SKILL.md failed or missing focus_node docs: %s", txt)
+	if isErr || !strings.Contains(skillText, "name: slaprf") || !strings.Contains(skillText, "pilot_analytics") {
+		t.Fatalf("GET /v1/specs/SKILL.md failed or missing pilot_analytics docs: %s", txt)
 	}
 	rootSkillBytes, err := os.ReadFile(filepath.Join("..", "..", "skills", "slaprf", "SKILL.md"))
 	if err != nil {

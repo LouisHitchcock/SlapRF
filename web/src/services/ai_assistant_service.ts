@@ -11,6 +11,7 @@ import {
   resolveBackendUrl,
   subscribeCapabilities,
 } from "./capabilities";
+import { getLatestUIViewContext } from "./ui_context_tracker";
 
 export type { AIAudioOutputDevice, AIAudioOutputSnapshot };
 
@@ -78,6 +79,7 @@ export interface AIAssistantSnapshot {
   messages: AIChatMessage[];
   voiceSupported: boolean;
   listening: boolean;
+  holdToTalk: boolean;
   interimTranscript: string;
   voiceError: string;
   audioOutput: AIAudioOutputSnapshot;
@@ -168,6 +170,7 @@ export class AiAssistantService {
   private drawerOpen = false;
   private messages: AIChatMessage[] = [];
   private listening = false;
+  private holdToTalk = false;
   private interimTranscript = "";
   private voiceError = "";
 
@@ -175,6 +178,16 @@ export class AiAssistantService {
   private activeAbort: AbortController | null = null;
   private recognition: SpeechRecognitionLike | null = null;
   private replySpeaker: ((phrase: string) => void) | null = null;
+
+  // Live microphone analyser for 60 FPS WebGL orb & waveform visualizer
+  private micStream: MediaStream | null = null;
+  private micAudioCtx: AudioContext | null = null;
+  private micAnalyser: AnalyserNode | null = null;
+  private micFreqBuf: Uint8Array<ArrayBuffer> | null = null;
+  private micTimeBuf: Uint8Array<ArrayBuffer> | null = null;
+  private micSessionSeq = 0;
+  private lastTranscriptPulseAt = 0;
+
   private readonly listeners = new Set<Listener>();
 
   constructor(audioOutput: AiAudioOutputService = sharedAiAudioOutput) {
@@ -209,6 +222,81 @@ export class AiAssistantService {
     this.replySpeaker = fn;
   }
 
+  /**
+   * Samples live microphone RMS energy (`0..1`) at 60 FPS while listening,
+   * blending real Web Audio `AnalyserNode` levels with transcript cadence pulses.
+   */
+  public getMicLevel(): number {
+    if (!this.listening) return 0;
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    let level = 0;
+
+    if (this.micAnalyser && this.micTimeBuf) {
+      this.micAnalyser.getByteTimeDomainData(this.micTimeBuf);
+      let sumSq = 0;
+      for (let i = 0; i < this.micTimeBuf.length; i++) {
+        const centered = (this.micTimeBuf[i] - 128) / 128;
+        sumSq += centered * centered;
+      }
+      const rms = Math.sqrt(sumSq / this.micTimeBuf.length);
+      level = Math.min(1, Math.pow(rms * 5.2, 0.78));
+    }
+
+    const sinceWordMs = now - this.lastTranscriptPulseAt;
+    if (sinceWordMs >= 0 && sinceWordMs < 360) {
+      const decay = 1 - sinceWordMs / 360;
+      const pulse = decay * (0.45 + 0.3 * Math.abs(Math.sin(now * 0.022)));
+      if (pulse > level) level = pulse;
+    }
+
+    return Math.max(0.08, level);
+  }
+
+  /**
+   * Populates `bars` (`0..1` per bar) with real-time speech-band frequency bars
+   * for the floating Push-to-Talk live transcription waveform pill.
+   */
+  public sampleMicWaveformBars(bars: Float32Array): void {
+    const n = bars.length;
+    if (n === 0) return;
+    if (!this.listening) {
+      bars.fill(0.08);
+      return;
+    }
+
+    const now = (typeof performance !== "undefined" ? performance.now() : Date.now()) * 0.001;
+    if (this.micAnalyser && this.micFreqBuf) {
+      this.micAnalyser.getByteFrequencyData(this.micFreqBuf);
+      // Focus on human speech bands (~120 Hz .. 4.2 kHz -> lower 45% of bins)
+      const usableBins = Math.max(n, Math.floor(this.micFreqBuf.length * 0.46));
+      let anyEnergy = false;
+      for (let i = 0; i < n; i++) {
+        // Mirror outward from center so vocal fundamental sits prominently in the middle
+        const distFromCenter = Math.abs(i - (n - 1) / 2) / Math.max(1, (n - 1) / 2);
+        const binIdx = Math.min(
+          usableBins - 1,
+          Math.floor(distFromCenter * (usableBins - 1) * 0.85) + 1
+        );
+        const raw = this.micFreqBuf[binIdx] / 255;
+        const shaped = Math.min(1, Math.pow(raw * 1.45, 0.82));
+        if (shaped > 0.06) anyEnergy = true;
+        bars[i] = Math.max(0.1, shaped);
+      }
+      if (anyEnergy) return;
+    }
+
+    // Fallback animated ambient/transcript waveform when browser hasn't attached raw getUserMedia stream yet
+    const base = this.getMicLevel();
+    for (let i = 0; i < n; i++) {
+      const centerWeight = 1 - 0.55 * Math.abs(i - (n - 1) / 2) / Math.max(1, (n - 1) / 2);
+      const wave =
+        0.5 +
+        0.32 * Math.sin(now * 8.4 + i * 0.62) +
+        0.18 * Math.cos(now * 13.1 - i * 0.95);
+      bars[i] = Math.min(1, Math.max(0.1, base * centerWeight * (0.55 + 0.75 * wave)));
+    }
+  }
+
   public get snapshot(): AIAssistantSnapshot {
     const eligible = this.isRuntimeEligible();
     const supported = eligible && this.serverSupported;
@@ -225,6 +313,7 @@ export class AiAssistantService {
       messages: this.messages,
       voiceSupported: this.isVoiceSupported(),
       listening: this.listening,
+      holdToTalk: this.holdToTalk,
       interimTranscript: this.interimTranscript,
       voiceError: this.voiceError,
       audioOutput: this.audioOutput.snapshot,
@@ -280,6 +369,7 @@ export class AiAssistantService {
     if (patch.enabled === false) {
       this.drawerOpen = false;
       this.stopVoiceListening();
+      this.audioOutput.stopSpeaking();
     }
     this.emit();
     try {
@@ -346,13 +436,78 @@ export class AiAssistantService {
 
   public toggleVoiceListening(): void {
     if (this.listening) {
-      this.stopVoiceListening();
+      this.finishVoiceListening();
     } else {
       this.startVoiceListening();
     }
   }
 
-  public startVoiceListening(): void {
+  private startMicAnalyser(): void {
+    this.stopMicAnalyser();
+    if (typeof window === "undefined" || typeof navigator === "undefined") return;
+    if (!navigator.mediaDevices?.getUserMedia) return;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+
+    const seq = ++this.micSessionSeq;
+    void navigator.mediaDevices
+      .getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      })
+      .then(async (stream) => {
+        if (seq !== this.micSessionSeq || !this.listening) {
+          for (const t of stream.getTracks()) t.stop();
+          return;
+        }
+        this.micStream = stream;
+        const ctx = new AudioCtx();
+        this.micAudioCtx = ctx;
+        if (ctx.state === "suspended") {
+          await ctx.resume().catch(() => undefined);
+        }
+        const source = ctx.createMediaStreamSource(stream);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 128;
+        analyser.smoothingTimeConstant = 0.72;
+        source.connect(analyser);
+        this.micAnalyser = analyser;
+        this.micFreqBuf = new Uint8Array(analyser.frequencyBinCount);
+        this.micTimeBuf = new Uint8Array(analyser.fftSize);
+      })
+      .catch(() => {
+        // SpeechRecognition still runs cleanly even if raw getUserMedia stream isn't attached
+      });
+  }
+
+  private stopMicAnalyser(): void {
+    this.micSessionSeq++;
+    this.micAnalyser = null;
+    this.micFreqBuf = null;
+    this.micTimeBuf = null;
+    if (this.micStream) {
+      for (const track of this.micStream.getTracks()) {
+        try {
+          track.stop();
+        } catch {
+          // Ignore
+        }
+      }
+      this.micStream = null;
+    }
+    if (this.micAudioCtx) {
+      const ctx = this.micAudioCtx;
+      this.micAudioCtx = null;
+      void ctx.close().catch(() => undefined);
+    }
+  }
+
+  public startVoiceListening(opts?: { holdToTalk?: boolean }): void {
     const Ctor = getSpeechRecognitionCtor();
     if (!Ctor) {
       this.voiceError = "Browser voice input is not available in this browser.";
@@ -364,8 +519,12 @@ export class AiAssistantService {
     }
     this.stopVoiceListening();
     this.audioOutput.stopSpeaking();
+    if (this.config.speakReplies) {
+      this.audioOutput.prewarm();
+    }
     this.voiceError = "";
     this.interimTranscript = "";
+    this.holdToTalk = Boolean(opts?.holdToTalk);
     void this.audioOutput.refreshDevices(false);
 
     let rec: SpeechRecognitionLike;
@@ -378,7 +537,8 @@ export class AiAssistantService {
     }
 
     rec.lang = (typeof navigator !== "undefined" && navigator.language) || "en-US";
-    rec.continuous = false;
+    // Keep recognition open continuously so hold-to-talk pauses don't prematurely stop capture
+    rec.continuous = Boolean(opts?.holdToTalk);
     rec.interimResults = true;
     rec.maxAlternatives = 1;
 
@@ -392,19 +552,23 @@ export class AiAssistantService {
         const res = ev.results[i];
         const piece = res?.[0]?.transcript ?? "";
         if (res.isFinal) {
-          finalTranscript += piece;
+          finalTranscript += " " + piece;
         } else {
           interim += piece;
         }
       }
-      latestInterim = (finalTranscript + " " + interim).trim();
+      latestInterim = (finalTranscript + " " + interim).replace(/\s+/g, " ").trim();
       this.interimTranscript = latestInterim;
+      this.lastTranscriptPulseAt =
+        typeof performance !== "undefined" ? performance.now() : Date.now();
       this.emit();
     };
 
     rec.onerror = (ev) => {
       this.listening = false;
+      this.holdToTalk = false;
       this.recognition = null;
+      this.stopMicAnalyser();
       if (ev.error === "aborted" || ev.error === "no-speech") {
         this.interimTranscript = "";
         this.emit();
@@ -424,8 +588,10 @@ export class AiAssistantService {
       if (wasActive) {
         this.recognition = null;
         this.listening = false;
+        this.holdToTalk = false;
+        this.stopMicAnalyser();
       }
-      const textToSend = (finalTranscript || latestInterim).trim();
+      const textToSend = (finalTranscript.trim() || latestInterim).trim();
       this.interimTranscript = "";
       this.emit();
       if (!submitted && wasActive && textToSend) {
@@ -436,7 +602,7 @@ export class AiAssistantService {
 
     this.recognition = rec;
     this.listening = true;
-    this.drawerOpen = true;
+    this.startMicAnalyser();
     this.emit();
 
     try {
@@ -444,16 +610,51 @@ export class AiAssistantService {
     } catch {
       this.recognition = null;
       this.listening = false;
+      this.holdToTalk = false;
+      this.stopMicAnalyser();
       this.voiceError = "Unable to start microphone capture.";
       this.emit();
     }
   }
 
+  /**
+   * Upgrades an in-flight click-started session into Push-to-Talk hold mode once the user
+   * has held the orb down past the hold threshold.
+   */
+  public setHoldToTalkActive(held: boolean): void {
+    if (!this.listening) return;
+    if (this.holdToTalk !== held) {
+      this.holdToTalk = held;
+      this.emit();
+    }
+  }
+
+  /**
+   * Cleanly finishes voice capture (on Push-to-Talk release or second tap) so any
+   * recognized speech is finalized and sent immediately as a prompt.
+   */
+  public finishVoiceListening(): void {
+    const rec = this.recognition;
+    if (!rec) return;
+    this.holdToTalk = false;
+    this.stopMicAnalyser();
+    try {
+      rec.stop();
+    } catch {
+      this.stopVoiceListening();
+    }
+  }
+
+  /**
+   * Aborts voice capture without sending any partial transcript (used on Esc / cancel).
+   */
   public stopVoiceListening(): void {
     const rec = this.recognition;
     this.recognition = null;
-    if (this.listening || this.interimTranscript) {
+    this.stopMicAnalyser();
+    if (this.listening || this.interimTranscript || this.holdToTalk) {
       this.listening = false;
+      this.holdToTalk = false;
       this.interimTranscript = "";
       this.emit();
     }
@@ -490,8 +691,8 @@ export class AiAssistantService {
       return;
     }
     this.stopVoiceListening();
+    this.audioOutput.stopSpeaking();
     this.voiceError = "";
-    this.drawerOpen = true;
 
     const provider = this.config.provider;
     const userMsg: AIChatMessage = {
@@ -515,13 +716,24 @@ export class AiAssistantService {
     this.clientStreaming = true;
     const abortCtrl = new AbortController();
     this.activeAbort = abortCtrl;
+
+    const streamTTS = Boolean(opts?.viaVoice && this.config.speakReplies && !this.replySpeaker);
+    if (streamTTS) {
+      this.audioOutput.beginSpeechStream();
+    }
     this.emit();
+
+    const uiContext = getLatestUIViewContext();
 
     try {
       const res = await fetch(resolveBackendUrl("/v1/ai/chat"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt, provider }),
+        body: JSON.stringify({
+          prompt,
+          provider,
+          ...(uiContext ? { uiContext } : {}),
+        }),
         signal: abortCtrl.signal,
       });
 
@@ -533,6 +745,7 @@ export class AiAssistantService {
         } catch {
           // Ignore parse error
         }
+        if (streamTTS) this.audioOutput.stopSpeaking();
         assistantMsg.error = errText;
         assistantMsg.streaming = false;
         this.emit();
@@ -540,6 +753,7 @@ export class AiAssistantService {
       }
 
       if (!res.body) {
+        if (streamTTS) this.audioOutput.stopSpeaking();
         assistantMsg.error = "Empty response stream from server.";
         assistantMsg.streaming = false;
         this.emit();
@@ -562,7 +776,7 @@ export class AiAssistantService {
           if (line.startsWith("data:")) {
             const payload = line.slice(5).trim();
             if (payload) {
-              this.applySSEPayload(payload, assistantMsg, () => `tool-${toolSeq++}`);
+              this.applySSEPayload(payload, assistantMsg, () => `tool-${toolSeq++}`, streamTTS);
             }
           }
           nlIdx = buf.indexOf("\n");
@@ -573,7 +787,7 @@ export class AiAssistantService {
       if (tail.startsWith("data:")) {
         const payload = tail.slice(5).trim();
         if (payload) {
-          this.applySSEPayload(payload, assistantMsg, () => `tool-${toolSeq++}`);
+          this.applySSEPayload(payload, assistantMsg, () => `tool-${toolSeq++}`, streamTTS);
         }
       }
 
@@ -583,10 +797,15 @@ export class AiAssistantService {
       }
       this.emit();
 
-      if (opts?.viaVoice && this.config.speakReplies && assistantMsg.text && !assistantMsg.error) {
+      if (assistantMsg.error) {
+        if (streamTTS) this.audioOutput.stopSpeaking();
+      } else if (streamTTS) {
+        this.audioOutput.finishSpeechStream(assistantMsg.text);
+      } else if (opts?.viaVoice && this.config.speakReplies && assistantMsg.text && this.replySpeaker) {
         this.speakText(assistantMsg.text);
       }
     } catch (err) {
+      if (streamTTS) this.audioOutput.stopSpeaking();
       if (abortCtrl.signal.aborted) {
         assistantMsg.streaming = false;
         if (!assistantMsg.text && !assistantMsg.error) {
@@ -610,7 +829,8 @@ export class AiAssistantService {
   private applySSEPayload(
     payload: string,
     assistantMsg: AIChatMessage,
-    nextToolId: () => string
+    nextToolId: () => string,
+    streamTTS: boolean
   ): void {
     let ev: {
       type?: string;
@@ -664,6 +884,9 @@ export class AiAssistantService {
       case "delta": {
         if (ev.text) {
           assistantMsg.text += ev.text;
+          if (streamTTS) {
+            this.audioOutput.pushSpeechStreamText(assistantMsg.text);
+          }
           this.emit();
         }
         break;

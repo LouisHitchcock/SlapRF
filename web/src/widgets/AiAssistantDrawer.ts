@@ -110,7 +110,7 @@ export class AiAssistantDrawer extends Component {
     window.addEventListener("pointerup", this.handleGlobalPointerUp);
     window.addEventListener("pointercancel", this.handleGlobalPointerUp);
     window.addEventListener("resize", this.handleWindowResize);
-    document.addEventListener("keydown", this.handleGlobalKeyDown);
+    window.addEventListener("keydown", this.handleGlobalKeyDown, true);
 
     this.observeSidebarThemeAnchor();
 
@@ -127,7 +127,7 @@ export class AiAssistantDrawer extends Component {
       window.removeEventListener("pointerup", this.handleGlobalPointerUp);
       window.removeEventListener("pointercancel", this.handleGlobalPointerUp);
       window.removeEventListener("resize", this.handleWindowResize);
-      document.removeEventListener("keydown", this.handleGlobalKeyDown);
+      window.removeEventListener("keydown", this.handleGlobalKeyDown, true);
     });
 
     this.onDispose(
@@ -618,6 +618,7 @@ export class AiAssistantDrawer extends Component {
 
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "k") {
       e.preventDefault();
+      e.stopImmediatePropagation();
       if (e.shiftKey || !snap.voiceSupported) {
         if (snap.drawerOpen) {
           this.svc.closeDrawer();
@@ -636,6 +637,7 @@ export class AiAssistantDrawer extends Component {
     if (e.key === "Escape") {
       if (snap.listening) {
         e.preventDefault();
+        e.stopImmediatePropagation();
         if (snap.drawerOpen && this.dictatingIntoInput) {
           this.chatInputEl.value = this.dictationBaseInput;
           this.dictatingIntoInput = false;
@@ -646,8 +648,24 @@ export class AiAssistantDrawer extends Component {
         return;
       }
       if (snap.drawerOpen) {
-        e.preventDefault();
-        this.svc.closeDrawer();
+        const targetNode = e.target instanceof Node ? e.target : null;
+        const focusedInsideAssistant =
+          (targetNode !== null && this.el.contains(targetNode)) ||
+          (typeof document !== "undefined" &&
+            document.activeElement !== null &&
+            this.el.contains(document.activeElement));
+        const hasOpenModalUnderneath =
+          typeof document !== "undefined" &&
+          Boolean(
+            document.querySelector(
+              ".slaprf-modal-backdrop:not([hidden]):not(.is-closing), .confirm-modal-backdrop:not([hidden]):not(.is-closing), .modal-backdrop:not([hidden]):not(.is-closing)"
+            )
+          );
+        if (focusedInsideAssistant || !hasOpenModalUnderneath) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          this.svc.closeDrawer();
+        }
       }
     }
   };

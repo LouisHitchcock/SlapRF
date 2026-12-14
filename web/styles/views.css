@@ -3347,12 +3347,14 @@ html[data-theme="light"] .bar-time {
   }
 }
 
-/* Subtle Microphone Circle (Underneath Sidebar Theme) & Mutually Exclusive Wider Chat Window */
+/* Subtle Microphone Circle (Underneath Sidebar Theme) & Mutually Exclusive Wider Chat Window.
+   Always layered above all modals, sheets, and popovers (.slaprf-modal-backdrop 9999, .rc-cselect-popover 10050)
+   so the user can keep talking to or typing in the AI Assistant to control any open modal (e.g. Lap RSSI Editor). */
 .ai-orb-dock {
   position: fixed;
   left: 16px;
   bottom: 16px;
-  z-index: 620;
+  z-index: 20000;
   pointer-events: none;
   user-select: none;
 }

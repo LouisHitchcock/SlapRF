@@ -972,7 +972,11 @@ export class AppShell extends Component {
       const openModalBackdrop = document.querySelector<HTMLElement>(
         ".slaprf-modal-backdrop:not([hidden]):not(.is-closing), .confirm-modal-backdrop:not([hidden]):not(.is-closing), .modal-backdrop:not([hidden]):not(.is-closing), .mobile-more-drawer-overlay:not([hidden]):not(.is-closing), .pilot-dir-mobile-drawer-overlay:not([hidden]):not(.is-closing), .practice-pilot-drawer-overlay:not([hidden]):not(.is-closing), .device-conn-drawer-overlay:not([hidden]):not(.is-closing)"
       );
-      if (openModalBackdrop && !canScrollInsideModalDialog(e.target, openModalBackdrop)) {
+      if (
+        openModalBackdrop &&
+        !(e.target instanceof Element && e.target.closest(".ai-orb-dock")) &&
+        !canScrollInsideModalDialog(e.target, openModalBackdrop)
+      ) {
         if (e.cancelable) {
           e.preventDefault();
         }

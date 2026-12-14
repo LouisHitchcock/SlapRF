@@ -1790,6 +1790,52 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       expect(chatInput.value).toBe("");
       expect(sentPrompts).toEqual(["Swap Ramon and OneEye", "Start the heat"]);
 
+      // Flow 3: Full-screen Lap RSSI Editor modal (.slaprf-modal-backdrop.lap-editor-backdrop) opens:
+      // AI Assistant orb AND chat window MUST stay hit-testable on top (z-index > modal) and Escape inside AI Assistant must not close the modal!
+      aiSvc.closeDrawer();
+      const modalBackdrop = document.createElement("div");
+      modalBackdrop.className = "slaprf-modal-backdrop lap-editor-backdrop is-entered";
+      modalBackdrop.innerHTML = `<div class="slaprf-modal card rc-modal-xl lap-editor-modal"><h3>Lap RSSI Editor</h3></div>`;
+      let modalClosedByEsc = false;
+      const onModalKeyDown = (ev: KeyboardEvent) => {
+        if (ev.key === "Escape") {
+          modalClosedByEsc = true;
+        }
+      };
+      window.addEventListener("keydown", onModalKeyDown, true);
+      document.body.appendChild(modalBackdrop);
+
+      try {
+        const orbZ = Number(window.getComputedStyle(drawerEl).zIndex);
+        const modalZ = Number(window.getComputedStyle(modalBackdrop).zIndex);
+        expect(orbZ > modalZ).toBe(true);
+
+        const orbBtn = drawerEl.querySelector<HTMLButtonElement>('[data-testid="ai-orb-btn"]')!;
+        const orbRect = orbBtn.getBoundingClientRect();
+        const hitAtOrb = document.elementFromPoint(
+          orbRect.left + orbRect.width * 0.5,
+          orbRect.top + orbRect.height * 0.5
+        );
+        expect(hitAtOrb !== null && drawerEl.contains(hitAtOrb)).toBe(true);
+
+        // Open Chat Window on top of the RSSI modal -> hit-test hits chat window, and Escape while focused inside chat closes chat without closing modal!
+        aiSvc.openDrawer();
+        chatInput.focus();
+        const inputRect = chatInput.getBoundingClientRect();
+        const hitAtInput = document.elementFromPoint(
+          inputRect.left + inputRect.width * 0.5,
+          inputRect.top + inputRect.height * 0.5
+        );
+        expect(hitAtInput === chatInput).toBe(true);
+
+        chatInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        expect(aiSvc.snapshot.drawerOpen).toBe(false);
+        expect(modalClosedByEsc).toBe(false);
+      } finally {
+        window.removeEventListener("keydown", onModalKeyDown, true);
+        modalBackdrop.remove();
+      }
+
       drawer.destroy();
     } finally {
       winAny.SpeechRecognition = origSR;

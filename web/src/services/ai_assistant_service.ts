@@ -219,6 +219,12 @@ export class AiAssistantService {
     if (getAndroidBridge() || isIosHostApp()) {
       return false;
     }
+    if (
+      typeof navigator !== "undefined" &&
+      /\b(Android|iPhone|iPod|Mobile)\b/i.test(navigator.userAgent || "")
+    ) {
+      return false;
+    }
     const caps = capabilitiesSnapshot();
     return Boolean(caps.portable && !isServerDisconnectedLockout());
   }

@@ -455,9 +455,20 @@ export class AiAssistantDrawer extends Component {
     this.svc.toggleVoiceListening();
   }
 
+  private isMobileViewport(): boolean {
+    return typeof window !== "undefined" && window.innerWidth > 0 && window.innerWidth <= 860;
+  }
+
   private handleWindowResize = (): void => {
-    if (this.el.hidden) return;
-    this.applyPosition(this.svc.snapshot.drawerOpen);
+    if (this.isMobileViewport()) {
+      if (this.svc.snapshot.drawerOpen) {
+        this.svc.closeDrawer();
+      }
+      this.el.hidden = true;
+      this.orbRenderer?.setRunning(false);
+      return;
+    }
+    this.sync(this.svc.snapshot);
   };
 
   private computeDefaultThemeUnderneathPos(): { left: number; top: number } | null {
@@ -613,6 +624,7 @@ export class AiAssistantDrawer extends Component {
   }
 
   private handleGlobalKeyDown = (e: KeyboardEvent): void => {
+    if (this.isMobileViewport()) return;
     const snap = this.svc.snapshot;
     if (!snap.available || !snap.config.enabled) return;
 
@@ -798,7 +810,7 @@ export class AiAssistantDrawer extends Component {
   }
 
   private sync(snap: AIAssistantSnapshot): void {
-    const visible = Boolean(snap.available && snap.config.enabled);
+    const visible = Boolean(snap.available && snap.config.enabled && !this.isMobileViewport());
     this.el.hidden = !visible;
 
     if (!visible) {

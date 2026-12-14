@@ -3920,9 +3920,9 @@ html[data-theme="light"] .ai-chat-send-btn {
 }
 
 @media (max-width: 860px) {
-  .ai-orb-dock:not(.has-custom-pos) {
-    left: 14px;
-    bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+  .ai-orb-dock,
+  [data-testid="inapp-ai-settings-section"] {
+    display: none !important;
   }
 }
 .poe-netcfg-field {

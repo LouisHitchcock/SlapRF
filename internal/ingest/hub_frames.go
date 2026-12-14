@@ -472,7 +472,11 @@ func (r *HubFrameDecoder) applyHello(slot uint8, hello helloInfo) bool {
 		r.mu.Unlock()
 		return false
 	}
-	if cur, ok := r.slots[slot]; ok && cur.fingerprint == hello.fingerprint && strings.TrimSpace(cur.label) == hello.label && (r.engine == nil || r.engine.HasDetectedTimerFingerprint(cur.timerID, hello.fpHex)) {
+	wantInterval := SampleIntervalUs
+	if hz := hello.sweepHz; hz > 0 {
+		wantInterval = 1_000_000 / uint64(hz)
+	}
+	if cur, ok := r.slots[slot]; ok && cur.fingerprint == hello.fingerprint && cur.intervalUs == wantInterval && strings.TrimSpace(cur.label) == hello.label && (r.engine == nil || r.engine.HasDetectedTimerFingerprint(cur.timerID, hello.fpHex)) {
 		r.mu.Unlock()
 		if r.engine != nil {
 			r.engine.MarkTimerSeen(cur.timerID) // Keeps the collector Hub (HELLO-only) online

@@ -352,6 +352,9 @@ func TestBLEHubSingleAndCoalescedSpokeFrames(t *testing.T) {
 	rx := NewHubFrameDecoder(eng)
 
 	// BLE Hub H1 sweeps at 50 Hz (20 ms), while unchanged ESP-NOW Spokes T1 and T2 sweep at 100 Hz (10 ms).
+	// Regression: even if H1 was briefly seen on 100 Hz USB firmware first, re-binding with sweepHz=50
+	// must update its timeline intervalUs from 10,000 us -> 20,000 us so the RSSI chart never bunches/jumps.
+	rx.BindSlotHello(1, "AFD6BE61", true, 100, "H1")
 	rx.BindSlotHello(1, "AFD6BE61", true, 50, "H1")
 	rx.BindSlotHello(2, "B0153F45", false, 100, "T1")
 	rx.BindSlotHello(3, "7B1C4D9C", false, 100, "T2")
@@ -420,6 +423,12 @@ func TestBLEHubSingleAndCoalescedSpokeFrames(t *testing.T) {
 
 	if len(hubFrames) != 50 {
 		t.Fatalf("expected 50 Hub frames (50 Hz), got %d", len(hubFrames))
+	}
+	for i := 1; i < len(hubFrames); i++ {
+		dt := hubFrames[i].TimestampUs - hubFrames[i-1].TimestampUs
+		if dt < 19_000 || dt > 21_000 {
+			t.Fatalf("H1 sample %d->%d expected ~20000 us step after 100Hz->50Hz reflash, got %d us", i-1, i, dt)
+		}
 	}
 	if len(t1Frames) != 100 {
 		t.Fatalf("expected 100 T1 frames (100 Hz with ESP-NOW gap recovery), got %d", len(t1Frames))

@@ -28,55 +28,55 @@
 const PRECACHE = [
   {
     "url": "dist/app.js",
-    "rev": "bb4f58b18848c3a9"
+    "rev": "96a4a3b382c81f8b"
   },
   {
     "url": "firmware/slaprf-p4-poe-bridge.bin",
-    "rev": "d83313e2415c4420"
+    "rev": "a47a93f0317239b2"
   },
   {
     "url": "firmware/slaprf-s3-eth-poe-bridge.bin",
-    "rev": "4947f1bcae5faa4e"
+    "rev": "bfbb3cb37e9a5db2"
   },
   {
     "url": "firmware/slaprf-waveshare-c5-mini-kit-ble.bin",
-    "rev": "345103a75d6fcd8b"
+    "rev": "51f33f1bb77d53f1"
   },
   {
     "url": "firmware/slaprf-waveshare-c5-mini-kit-usb.bin",
-    "rev": "7d173885ea63eeb0"
+    "rev": "0808639daa86e8d8"
   },
   {
     "url": "firmware/slaprf-waveshare-c5-pico-ble.bin",
-    "rev": "6dfaa47c7079d1cf"
+    "rev": "5db1361f89170fa6"
   },
   {
     "url": "firmware/slaprf-waveshare-c5-pico-usb.bin",
-    "rev": "ee4a1ad2b3936f8f"
+    "rev": "b1adb144428c066c"
   },
   {
     "url": "firmware/slaprf-waveshare-c5-wifi6-kit-ble.bin",
-    "rev": "4768a192a3d44d95"
+    "rev": "d887684d46a6732d"
   },
   {
     "url": "firmware/slaprf-waveshare-c5-wifi6-kit-usb.bin",
-    "rev": "9c0dc5da80099918"
+    "rev": "4a32b3c15e0a3668"
   },
   {
     "url": "firmware/slaprf-waveshare-c5-zero-ble.bin",
-    "rev": "adedc26f8f4201b2"
+    "rev": "46eb64f7aed8dd78"
   },
   {
     "url": "firmware/slaprf-waveshare-c5-zero-usb.bin",
-    "rev": "2e3ebf4d608fadb2"
+    "rev": "3c1008b0d5b54c93"
   },
   {
     "url": "firmware/slaprf-xiao-c5-ble.bin",
-    "rev": "fc9ae4560f83b660"
+    "rev": "8cc3e8f2f55489e4"
   },
   {
     "url": "firmware/slaprf-xiao-c5.bin",
-    "rev": "374a23daf4f1c04c"
+    "rev": "39ede209dee0df15"
   },
   {
     "url": "icons/icon.svg",
@@ -124,14 +124,14 @@ const PRECACHE = [
   },
   {
     "url": "wasm/slaprf.wasm",
-    "rev": "655f753a9a5efded"
+    "rev": "047b29c595008cd7"
   },
   {
     "url": "wasm/wasm_exec.js",
     "rev": "0c949f4996f9a896"
   }
 ];
-const VERSION = "0a8d7f7112b7f054";
+const VERSION = "8008050196b6e7af";
 
 const CACHE_PREFIX = "slaprf-precache-";
 const CACHE_NAME = CACHE_PREFIX + VERSION;

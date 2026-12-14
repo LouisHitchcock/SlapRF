@@ -204,6 +204,7 @@ func extraCLIPaths() []string {
 			}
 			if localApp := os.Getenv("LOCALAPPDATA"); localApp != "" {
 				dirs = append(dirs,
+					filepath.Join(localApp, "agy", "bin"),
 					filepath.Join(localApp, "Programs", "Antigravity", "bin"),
 					filepath.Join(localApp, "Antigravity", "bin"),
 					filepath.Join(localApp, "Programs", "claude"),

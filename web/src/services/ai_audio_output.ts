@@ -1,5 +1,5 @@
 import { resolveBackendUrl } from "./capabilities";
-import { PIPER_VOICES, PiperNeuralTts } from "./piper_tts";
+import { FOLA_PIPER_VOICE_URI, ORUS_PIPER_VOICE_URI, PiperNeuralTts } from "./piper_tts";
 
 export interface AIAudioOutputDevice {
   deviceId: string;
@@ -415,28 +415,36 @@ export class AiAudioOutputService {
   }
 
   private async fetchTTSChunk(text: string, signal: AbortSignal): Promise<FetchedTTSChunk> {
-    try {
-      const res = await fetch(resolveBackendUrl("/v1/ai/tts"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text }),
-        signal,
-      });
+    for (let attempt = 0; attempt < 2; attempt++) {
       if (signal.aborted) {
         return { text, buf: null, mimeType: "audio/mpeg" };
       }
-      if (res.ok) {
-        const buf = await res.arrayBuffer();
-        if (!signal.aborted && buf.byteLength > 0) {
-          return {
-            text,
-            buf,
-            mimeType: res.headers.get("content-type") || "audio/mpeg",
-          };
+      try {
+        const res = await fetch(resolveBackendUrl("/v1/ai/tts"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text }),
+          signal,
+        });
+        if (signal.aborted) {
+          return { text, buf: null, mimeType: "audio/mpeg" };
         }
+        if (res.ok) {
+          const buf = await res.arrayBuffer();
+          if (!signal.aborted && buf.byteLength > 0) {
+            return {
+              text,
+              buf,
+              mimeType: res.headers.get("content-type") || "audio/mpeg",
+            };
+          }
+        }
+      } catch {
+        // Retry once on transient network hiccup unless aborted
       }
-    } catch {
-      // Handled via offline fallback in drain loop
+      if (attempt === 0 && !signal.aborted && typeof window !== "undefined") {
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 140));
+      }
     }
     return { text, buf: null, mimeType: "audio/mpeg" };
   }
@@ -596,6 +604,24 @@ export class AiAudioOutputService {
     }
   }
 
+  private resolveDistinctOfflineVoiceUri(): string {
+    // Always use a different voice from the active Race Announcer (`gate-timer.announcer`, default Orus)
+    // so even when 100% offline at a field without internet, AI Assistant and Race Announcer never sound identical!
+    let announcerVoice = ORUS_PIPER_VOICE_URI;
+    try {
+      const raw = typeof window !== "undefined" ? window.localStorage.getItem("gate-timer.announcer") : null;
+      if (raw) {
+        const parsed = JSON.parse(raw) as { voiceURI?: string };
+        if (typeof parsed?.voiceURI === "string" && parsed.voiceURI.trim()) {
+          announcerVoice = parsed.voiceURI.trim();
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return announcerVoice === FOLA_PIPER_VOICE_URI ? ORUS_PIPER_VOICE_URI : FOLA_PIPER_VOICE_URI;
+  }
+
   private async playOfflineFallback(text: string, signal: AbortSignal): Promise<void> {
     if (signal.aborted || typeof window === "undefined") return;
     const AudioCtx =
@@ -613,9 +639,9 @@ export class AiAudioOutputService {
     if (!this.offlinePiper) {
       this.offlinePiper = new PiperNeuralTts(() => undefined);
     }
-    const defaultVoiceUri = PIPER_VOICES[0]?.uri || "piper:en_US-lessac-medium";
+    const distinctVoiceUri = this.resolveDistinctOfflineVoiceUri();
     if (!signal.aborted) {
-      await this.offlinePiper.speak(text, defaultVoiceUri, 1.05, 0.95, this.offlineCtx);
+      await this.offlinePiper.speak(text, distinctVoiceUri, 1.04, 0.95, this.offlineCtx);
     }
   }
 }

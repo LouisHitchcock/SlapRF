@@ -75,6 +75,11 @@ export class AiAssistantDrawer extends Component {
   private lastFeedSig = "";
   private lastProvidersSig = "";
 
+  // Chat Window dictation-to-textbox state (streams spoken words directly into chatInputEl; only sends on Send)
+  private dictatingIntoInput = false;
+  private dictationBaseInput = "";
+  private lastSyncedDictationTranscript = "";
+
   // Drag / click gesture state (shared for dragging the orb itself OR dragging the chat window header)
   private customOrbPos: { left: number; top: number } | null = null;
   private customChatPos: { left: number; top: number } | null = null;
@@ -564,6 +569,49 @@ export class AiAssistantDrawer extends Component {
     this.errorPillEl.style.setProperty("--ai-error-shift-x", `${Math.round(errShift)}px`);
   }
 
+  private applyFinalChatDictation(finalText: string): void {
+    const cleanFinal = finalText.trim();
+    const combined = [this.dictationBaseInput, cleanFinal].filter(Boolean).join(" ").trim();
+    if (combined) {
+      this.chatInputEl.value = combined;
+    }
+    this.dictatingIntoInput = false;
+    this.dictationBaseInput = "";
+    this.lastSyncedDictationTranscript = "";
+    if (this.svc.snapshot.drawerOpen) {
+      this.chatInputEl.focus();
+      const end = this.chatInputEl.value.length;
+      try {
+        this.chatInputEl.setSelectionRange(end, end);
+      } catch {
+        // Ignore selection errors in non-interactive environments
+      }
+      this.chatInputEl.scrollLeft = this.chatInputEl.scrollWidth;
+    }
+  }
+
+  private toggleChatVoiceDictation(): void {
+    const snap = this.svc.snapshot;
+    if (snap.listening) {
+      // Clicking the mic icon while transcribing in the Chat Window stops recording WITHOUT sending,
+      // depositing the transcribed text into the text box so the user only sends when clicking Send!
+      this.svc.finishVoiceListening({
+        autoSend: false,
+        viaVoice: false,
+        onFinalText: (finalText) => this.applyFinalChatDictation(finalText),
+      });
+      return;
+    }
+    this.dictationBaseInput = this.chatInputEl.value.trim();
+    this.dictatingIntoInput = true;
+    this.lastSyncedDictationTranscript = "";
+    this.svc.startVoiceListening({
+      autoSend: false,
+      viaVoice: false,
+      onFinalText: (finalText) => this.applyFinalChatDictation(finalText),
+    });
+  }
+
   private handleGlobalKeyDown = (e: KeyboardEvent): void => {
     const snap = this.svc.snapshot;
     if (!snap.available || !snap.config.enabled) return;
@@ -577,6 +625,8 @@ export class AiAssistantDrawer extends Component {
           this.svc.openDrawer();
           window.setTimeout(() => this.chatInputEl.focus(), 16);
         }
+      } else if (snap.drawerOpen) {
+        this.toggleChatVoiceDictation();
       } else {
         this.svc.toggleVoiceListening();
       }
@@ -586,6 +636,12 @@ export class AiAssistantDrawer extends Component {
     if (e.key === "Escape") {
       if (snap.listening) {
         e.preventDefault();
+        if (snap.drawerOpen && this.dictatingIntoInput) {
+          this.chatInputEl.value = this.dictationBaseInput;
+          this.dictatingIntoInput = false;
+          this.dictationBaseInput = "";
+          this.lastSyncedDictationTranscript = "";
+        }
         this.svc.stopVoiceListening();
         return;
       }
@@ -613,22 +669,45 @@ export class AiAssistantDrawer extends Component {
       e.preventDefault();
       const act = actBtn.dataset.aiAction;
       if (act === "open-chat") {
+        if (this.svc.snapshot.listening) {
+          this.dictationBaseInput = this.chatInputEl.value.trim();
+          this.dictatingIntoInput = true;
+          this.lastSyncedDictationTranscript = "";
+          this.svc.setActiveVoiceSessionPolicy({
+            autoSend: false,
+            viaVoice: false,
+            onFinalText: (finalText) => this.applyFinalChatDictation(finalText),
+          });
+        }
         this.svc.openDrawer();
         window.setTimeout(() => this.chatInputEl.focus(), 16);
       } else if (act === "close-chat") {
+        if (this.svc.snapshot.listening) {
+          this.dictatingIntoInput = false;
+          this.dictationBaseInput = "";
+          this.lastSyncedDictationTranscript = "";
+          this.svc.setActiveVoiceSessionPolicy({
+            autoSend: true,
+            viaVoice: true,
+            onFinalText: undefined,
+          });
+        }
         this.svc.closeDrawer();
       } else if (act === "toggle-voice") {
         const snap = this.svc.snapshot;
         if (snap.busy) {
           this.svc.cancelActive();
         } else {
-          this.svc.toggleVoiceListening();
+          this.toggleChatVoiceDictation();
         }
       } else if (act === "dismiss-error") {
         this.dismissedErrorKey = this.currentErrorKey(this.svc.snapshot);
         this.sync(this.svc.snapshot);
       } else if (act === "reset") {
         this.dismissedErrorKey = "";
+        this.dictatingIntoInput = false;
+        this.dictationBaseInput = "";
+        this.lastSyncedDictationTranscript = "";
         void this.svc.resetChat();
       } else if (act === "settings") {
         this.svc.closeDrawer();
@@ -652,6 +731,29 @@ export class AiAssistantDrawer extends Component {
     const snap = this.svc.snapshot;
     if (snap.busy) {
       this.svc.cancelActive();
+      return;
+    }
+    if (snap.listening) {
+      // Clicking Send while actively transcribing automatically stops the recording
+      // and sends whatever has been transcribed so far!
+      const prefix = this.dictatingIntoInput ? this.dictationBaseInput : "";
+      const capturedInterim = snap.interimTranscript.trim();
+      const currentBoxText = this.chatInputEl.value.trim();
+      const liveFallback =
+        currentBoxText || [prefix, capturedInterim].filter(Boolean).join(" ").trim();
+      this.dictatingIntoInput = false;
+      this.dictationBaseInput = "";
+      this.lastSyncedDictationTranscript = "";
+      this.chatInputEl.value = "";
+      this.dismissedErrorKey = "";
+      this.svc.finishVoiceListening({
+        autoSend: true,
+        viaVoice: false,
+        prefixText: prefix,
+        fallbackText: liveFallback,
+        capturedInterim,
+        onFinalText: undefined,
+      });
       return;
     }
     const text = this.chatInputEl.value.trim();
@@ -754,17 +856,32 @@ export class AiAssistantDrawer extends Component {
     this.chatMicBtnEl.hidden = !snap.voiceSupported;
     this.chatMicBtnEl.classList.toggle("is-listening", snap.listening);
     this.chatMicBtnEl.title = snap.listening
-      ? "Listening — click to stop and send"
-      : "Click to talk";
+      ? "Listening — click to stop recording into text box"
+      : "Dictate into message box";
+    this.chatMicBtnEl.setAttribute(
+      "aria-label",
+      snap.listening ? "Stop voice dictation" : "Toggle voice input"
+    );
+
+    this.chatLiveStripEl.hidden = true;
+    this.chatLiveTextEl.textContent = "";
+    this.chatInputEl.classList.toggle("is-dictating", snap.listening);
+    this.chatInputEl.placeholder = snap.listening ? "Listening…" : "Message AI Assistant...";
 
     const chatTranscript = snap.interimTranscript.trim();
     if (snap.listening) {
-      this.chatLiveStripEl.hidden = false;
-      this.chatLiveTextEl.textContent = chatTranscript || "Listening…";
-      this.chatLiveTextEl.scrollLeft = this.chatLiveTextEl.scrollWidth;
-    } else {
-      this.chatLiveStripEl.hidden = true;
-      this.chatLiveTextEl.textContent = "";
+      if (!this.dictatingIntoInput) {
+        this.dictatingIntoInput = true;
+        this.dictationBaseInput = this.chatInputEl.value.trim();
+        this.lastSyncedDictationTranscript = "";
+      }
+      if (chatTranscript !== this.lastSyncedDictationTranscript) {
+        this.lastSyncedDictationTranscript = chatTranscript;
+        this.chatInputEl.value = [this.dictationBaseInput, chatTranscript]
+          .filter(Boolean)
+          .join(" ");
+        this.chatInputEl.scrollLeft = this.chatInputEl.scrollWidth;
+      }
     }
 
     if (snap.busy) {

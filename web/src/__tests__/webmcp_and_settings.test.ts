@@ -1654,4 +1654,153 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       await probeCapabilities();
     }
   });
+
+  it("dictates into the Chat Window input without auto-sending on Mic stop, and auto-stops & sends when clicking Send while recording", async () => {
+    const prevSaved = window.localStorage.getItem("slaprf.backend.url");
+    const winAny = window as unknown as {
+      SpeechRecognition?: unknown;
+      webkitSpeechRecognition?: unknown;
+    };
+    const origSR = winAny.SpeechRecognition;
+    const origWebkitSR = winAny.webkitSpeechRecognition;
+
+    class MockSpeechRecognition {
+      public static latest: MockSpeechRecognition | null = null;
+      public lang = "en-US";
+      public continuous = false;
+      public interimResults = false;
+      public maxAlternatives = 1;
+      public onresult: ((ev: unknown) => void) | null = null;
+      public onerror: ((ev: unknown) => void) | null = null;
+      public onend: (() => void) | null = null;
+
+      constructor() {
+        MockSpeechRecognition.latest = this;
+      }
+      public start(): void {}
+      public stop(): void {
+        this.onend?.();
+      }
+      public abort(): void {
+        this.onend?.();
+      }
+      public emitTranscript(text: string, isFinal: boolean): void {
+        const resultItem = Object.assign([{ transcript: text }], { isFinal, length: 1 });
+        this.onresult?.({
+          resultIndex: 0,
+          results: Object.assign([resultItem], { length: 1 }),
+        });
+      }
+    }
+
+    winAny.SpeechRecognition = MockSpeechRecognition;
+    winAny.webkitSpeechRecognition = MockSpeechRecognition;
+
+    const sentPrompts: string[] = [];
+    const fetchSpy = spyOn(window, "fetch");
+    fetchSpy.mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method || "GET").toUpperCase();
+
+      if (url.endsWith("/v1/capabilities")) {
+        return new Response(JSON.stringify({ portable: true, usbSerial: true, version: "test" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/v1/ai/status")) {
+        return new Response(
+          JSON.stringify({
+            supported: true,
+            available: true,
+            config: { enabled: true, provider: "antigravity", effort: "low", speakReplies: true },
+            providers: [
+              {
+                id: "antigravity",
+                name: "Antigravity",
+                binaryName: "agy",
+                installed: true,
+                loggedIn: true,
+                detail: "Ready",
+              },
+            ],
+            busy: false,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.endsWith("/v1/ai/chat") && method === "POST") {
+        const parsed = JSON.parse(String(init?.body || "{}")) as { prompt?: string };
+        sentPrompts.push(parsed.prompt || "");
+        const sse = [
+          `data: ${JSON.stringify({ type: "start", provider: "antigravity", conversationId: "conv-dictate" })}`,
+          `data: ${JSON.stringify({ type: "done", text: "Done.", durationMs: 50 })}`,
+          "",
+        ].join("\n");
+        return new Response(sse, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+      }
+      return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+    }) as typeof window.fetch);
+
+    try {
+      window.localStorage.removeItem("slaprf.backend.url");
+      await probeCapabilities();
+
+      const audioOut = new AiAudioOutputService();
+      const aiSvc = new AiAssistantService(audioOut);
+      await aiSvc.refreshNow(true);
+
+      const host = mountHtml(`<div data-drawer></div>`);
+      const drawerEl = host.querySelector<HTMLElement>("[data-drawer]")!;
+      const drawer = new AiAssistantDrawer(drawerEl, aiSvc);
+
+      // Open Chat Window
+      drawerEl.querySelector<HTMLButtonElement>('[data-testid="ai-orb-chat-btn"]')!.click();
+      const chatInput = drawerEl.querySelector<HTMLInputElement>('[data-testid="ai-drawer-input"]')!;
+      const chatMicBtn = drawerEl.querySelector<HTMLButtonElement>('[data-testid="ai-chat-mic-btn"]')!;
+      const chatForm = drawerEl.querySelector<HTMLFormElement>("[data-ai-composer]")!;
+
+      // Flow 1: Start recording in Chat Window -> speak -> click Mic icon again -> stops recording WITHOUT sending, text stays in box!
+      chatMicBtn.click();
+      expect(aiSvc.snapshot.listening).toBe(true);
+      MockSpeechRecognition.latest!.emitTranscript("Swap Ramon and OneEye", true);
+      expect(chatInput.value).toBe("Swap Ramon and OneEye");
+      expect(sentPrompts.length).toBe(0);
+
+      chatMicBtn.click();
+      expect(aiSvc.snapshot.listening).toBe(false);
+      expect(sentPrompts.length).toBe(0);
+      expect(chatInput.value).toBe("Swap Ramon and OneEye");
+
+      // Only sends when the user explicitly submits / clicks Send
+      chatForm.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await new Promise<void>((r) => window.setTimeout(r, 20));
+      expect(sentPrompts).toEqual(["Swap Ramon and OneEye"]);
+      expect(chatInput.value).toBe("");
+
+      // Flow 2: Start recording in Chat Window -> speak -> click Send directly WITHOUT stopping Mic first -> auto-stops & sends!
+      chatMicBtn.click();
+      expect(aiSvc.snapshot.listening).toBe(true);
+      MockSpeechRecognition.latest!.emitTranscript("Start the heat", false);
+      expect(chatInput.value).toBe("Start the heat");
+
+      chatForm.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await new Promise<void>((r) => window.setTimeout(r, 20));
+      expect(aiSvc.snapshot.listening).toBe(false);
+      expect(chatInput.value).toBe("");
+      expect(sentPrompts).toEqual(["Swap Ramon and OneEye", "Start the heat"]);
+
+      drawer.destroy();
+    } finally {
+      winAny.SpeechRecognition = origSR;
+      winAny.webkitSpeechRecognition = origWebkitSR;
+      fetchSpy.restore();
+      if (prevSaved === null) {
+        window.localStorage.removeItem("slaprf.backend.url");
+      } else {
+        window.localStorage.setItem("slaprf.backend.url", prevSaved);
+      }
+      await probeCapabilities();
+    }
+  });
 });

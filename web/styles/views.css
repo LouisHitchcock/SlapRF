@@ -3850,6 +3850,12 @@ html[data-theme="light"] .ai-msg-card {
 .ai-chat-input:focus {
   border-color: var(--border-strong);
 }
+.ai-chat-input.is-dictating {
+  border-color: rgba(248, 113, 113, 0.48);
+}
+html[data-theme="light"] .ai-chat-input.is-dictating {
+  border-color: rgba(220, 38, 38, 0.42);
+}
 .ai-chat-input::placeholder {
   color: var(--text-3);
 }

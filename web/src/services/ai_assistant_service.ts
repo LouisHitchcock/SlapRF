@@ -85,6 +85,15 @@ export interface AIAssistantSnapshot {
   audioOutput: AIAudioOutputSnapshot;
 }
 
+export interface VoiceSessionFinishPolicy {
+  autoSend?: boolean;
+  viaVoice?: boolean;
+  prefixText?: string;
+  fallbackText?: string;
+  capturedInterim?: string;
+  onFinalText?: (finalText: string) => void;
+}
+
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
 }
@@ -506,6 +515,16 @@ export class AiAssistantService {
   }
 
   private userRequestedVoiceStop = false;
+  private voiceFinishPolicy: VoiceSessionFinishPolicy = { autoSend: true, viaVoice: true };
+  private voiceStopSafetyTimer: number | null = null;
+  private activeVoiceFinalizer: (() => void) | null = null;
+
+  private clearVoiceStopSafetyTimer(): void {
+    if (this.voiceStopSafetyTimer !== null && typeof window !== "undefined") {
+      window.clearTimeout(this.voiceStopSafetyTimer);
+    }
+    this.voiceStopSafetyTimer = null;
+  }
 
   private autoSelectRaceVisualNodesIfPrompted(): void {
     if (typeof document === "undefined") return;
@@ -517,7 +536,11 @@ export class AiAssistantService {
     confirmBtn?.click();
   }
 
-  public startVoiceListening(opts?: { holdToTalk?: boolean }): void {
+  public setActiveVoiceSessionPolicy(patch: VoiceSessionFinishPolicy): void {
+    this.voiceFinishPolicy = { ...this.voiceFinishPolicy, ...patch };
+  }
+
+  public startVoiceListening(opts?: { holdToTalk?: boolean } & VoiceSessionFinishPolicy): void {
     const Ctor = getSpeechRecognitionCtor();
     if (!Ctor) {
       this.voiceError = "Browser voice input is not available in this browser.";
@@ -530,13 +553,23 @@ export class AiAssistantService {
     this.stopVoiceListening();
     this.audioOutput.stopSpeaking();
     this.autoSelectRaceVisualNodesIfPrompted();
-    if (this.config.speakReplies) {
+    const autoSendDefault = opts?.autoSend ?? true;
+    const viaVoiceDefault = opts?.viaVoice ?? autoSendDefault;
+    if (viaVoiceDefault && this.config.speakReplies) {
       this.audioOutput.prewarm();
     }
     this.voiceError = "";
     this.interimTranscript = "";
     this.holdToTalk = Boolean(opts?.holdToTalk);
     this.userRequestedVoiceStop = false;
+    this.voiceFinishPolicy = {
+      autoSend: autoSendDefault,
+      viaVoice: viaVoiceDefault,
+      prefixText: opts?.prefixText,
+      fallbackText: opts?.fallbackText,
+      capturedInterim: opts?.capturedInterim,
+      onFinalText: opts?.onFinalText,
+    };
     void this.audioOutput.refreshDevices(false);
 
     let rec: SpeechRecognitionLike;
@@ -550,7 +583,7 @@ export class AiAssistantService {
 
     rec.lang = (typeof navigator !== "undefined" && navigator.language) || "en-US";
     // Always run continuous recognition so click-to-talk stays listening across natural pauses
-    // until the user clicks the microphone circle again to finish and send.
+    // until the user clicks the microphone button again (or hits Send in the chat composer).
     rec.continuous = true;
     rec.interimResults = true;
     rec.maxAlternatives = 1;
@@ -558,7 +591,59 @@ export class AiAssistantService {
     let accumulatedFinal = "";
     let sessionFinal = "";
     let latestCombined = "";
-    let submitted = false;
+    let finalized = false;
+
+    const finalizeVoiceSession = () => {
+      if (finalized) return;
+      finalized = true;
+      this.clearVoiceStopSafetyTimer();
+      if (this.activeVoiceFinalizer === finalizeVoiceSession) {
+        this.activeVoiceFinalizer = null;
+      }
+      const wasActive = this.recognition === rec;
+      if (wasActive) {
+        this.recognition = null;
+        this.listening = false;
+        this.holdToTalk = false;
+        this.stopMicAnalyser();
+      }
+      const rawFinal = (
+        `${accumulatedFinal} ${sessionFinal}`.replace(/\s+/g, " ").trim() || latestCombined
+      ).trim();
+      const policy = this.voiceFinishPolicy;
+      this.voiceFinishPolicy = { autoSend: true, viaVoice: true };
+      this.interimTranscript = "";
+
+      if (!wasActive) {
+        this.emit();
+        return;
+      }
+
+      if (policy.autoSend === false) {
+        policy.onFinalText?.(rawFinal);
+        this.emit();
+        return;
+      }
+
+      const prefix = (policy.prefixText ?? "").trim();
+      const fallback = (policy.fallbackText ?? "").trim();
+      const capturedInterim = policy.capturedInterim?.trim();
+      const hasNewFlushedWords = Boolean(
+        rawFinal && capturedInterim !== undefined && rawFinal !== capturedInterim
+      );
+      const fromSpeech = [prefix, rawFinal].filter(Boolean).join(" ").trim();
+      const textToSend = (
+        hasNewFlushedWords ? fromSpeech || fallback : fallback || fromSpeech
+      ).trim();
+
+      if (textToSend) {
+        void this.sendPrompt(textToSend, { viaVoice: policy.viaVoice ?? true });
+        return;
+      }
+      this.emit();
+    };
+
+    this.activeVoiceFinalizer = finalizeVoiceSession;
 
     rec.onresult = (ev) => {
       let currentSessionFinal = "";
@@ -587,9 +672,15 @@ export class AiAssistantService {
         // Keep listening through quiet thinking pauses until user clicks again
         return;
       }
+      this.clearVoiceStopSafetyTimer();
+      if (this.activeVoiceFinalizer === finalizeVoiceSession) {
+        this.activeVoiceFinalizer = null;
+      }
+      finalized = true;
       this.listening = false;
       this.holdToTalk = false;
       this.recognition = null;
+      this.voiceFinishPolicy = { autoSend: true, viaVoice: true };
       this.stopMicAnalyser();
       if (ev.error === "aborted" || ev.error === "no-speech") {
         this.interimTranscript = "";
@@ -620,22 +711,7 @@ export class AiAssistantService {
           // Fall through and finalize if restart is disallowed
         }
       }
-      if (wasActive) {
-        this.recognition = null;
-        this.listening = false;
-        this.holdToTalk = false;
-        this.stopMicAnalyser();
-      }
-      const textToSend = (
-        `${accumulatedFinal} ${sessionFinal}`.replace(/\s+/g, " ").trim() || latestCombined
-      ).trim();
-      this.interimTranscript = "";
-      if (!submitted && wasActive && textToSend) {
-        submitted = true;
-        void this.sendPrompt(textToSend, { viaVoice: true });
-        return;
-      }
-      this.emit();
+      finalizeVoiceSession();
     };
 
     this.recognition = rec;
@@ -646,9 +722,12 @@ export class AiAssistantService {
     try {
       rec.start();
     } catch {
+      this.clearVoiceStopSafetyTimer();
+      this.activeVoiceFinalizer = null;
       this.recognition = null;
       this.listening = false;
       this.holdToTalk = false;
+      this.voiceFinishPolicy = { autoSend: true, viaVoice: true };
       this.stopMicAnalyser();
       this.voiceError = "Unable to start microphone capture.";
       this.emit();
@@ -668,27 +747,44 @@ export class AiAssistantService {
   }
 
   /**
-   * Cleanly finishes voice capture (on Push-to-Talk release or second tap) so any
-   * recognized speech is finalized and sent immediately as a prompt.
+   * Cleanly finishes voice capture (either auto-sending in Orb Mode / Send-while-recording,
+   * or depositing finalized dictated text into the Chat Window input box without sending).
    */
-  public finishVoiceListening(): void {
+  public finishVoiceListening(override?: VoiceSessionFinishPolicy): void {
+    if (override) {
+      this.voiceFinishPolicy = { ...this.voiceFinishPolicy, ...override };
+    }
     const rec = this.recognition;
     if (!rec) return;
     this.userRequestedVoiceStop = true;
     this.holdToTalk = false;
     this.stopMicAnalyser();
+    this.clearVoiceStopSafetyTimer();
+    const finalizer = this.activeVoiceFinalizer;
+    if (finalizer && typeof window !== "undefined") {
+      this.voiceStopSafetyTimer = window.setTimeout(() => {
+        finalizer();
+      }, 240);
+    }
     try {
       rec.stop();
     } catch {
-      this.stopVoiceListening();
+      if (finalizer) {
+        finalizer();
+      } else {
+        this.stopVoiceListening();
+      }
     }
   }
 
   /**
-   * Aborts voice capture without sending any partial transcript (used on Esc / cancel).
+   * Aborts voice capture without sending or committing any partial transcript (used on Esc / cancel).
    */
   public stopVoiceListening(): void {
     this.userRequestedVoiceStop = true;
+    this.clearVoiceStopSafetyTimer();
+    this.activeVoiceFinalizer = null;
+    this.voiceFinishPolicy = { autoSend: true, viaVoice: true };
     const rec = this.recognition;
     this.recognition = null;
     this.stopMicAnalyser();

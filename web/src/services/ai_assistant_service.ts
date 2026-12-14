@@ -215,6 +215,8 @@ export class AiAssistantService {
   private loginPollTimer: number | null = null;
 
   private syncedOnce = false;
+  private focusListenersBound = false;
+  private lastFocusRefreshAt = 0;
   private activeAbort: AbortController | null = null;
   private recognition: SpeechRecognitionLike | null = null;
   private replySpeaker: ((phrase: string) => void) | null = null;
@@ -375,7 +377,28 @@ export class AiAssistantService {
   }
 
   public start(): void {
+    this.bindWindowFocusListeners();
     void this.syncFromServer(false);
+  }
+
+  private bindWindowFocusListeners(): void {
+    if (this.focusListenersBound || typeof window === "undefined") return;
+    this.focusListenersBound = true;
+    const onResume = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        return;
+      }
+      const now = Date.now();
+      if (now - this.lastFocusRefreshAt < 2500) return;
+      this.lastFocusRefreshAt = now;
+      if (this.isRuntimeEligible()) {
+        void this.refreshNow(false);
+      }
+    };
+    window.addEventListener("focus", onResume);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onResume);
+    }
   }
 
   public async refreshNow(rescanBinaries = false): Promise<void> {
@@ -1025,6 +1048,9 @@ export class AiAssistantService {
         assistantMsg.error = errText;
         assistantMsg.streaming = false;
         this.emit();
+        if (res.status === 422) {
+          void this.refreshNow(true);
+        }
         return;
       }
 

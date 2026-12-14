@@ -186,12 +186,7 @@ export class McpSettingsCard extends Component {
       if (provBtn) {
         const next = provBtn.dataset.aiSelectProvider;
         if (isKnownProviderId(next)) {
-          const info = this.aiSnap.providers.find((p) => p.id === next);
-          if (info && info.installed && !info.loggedIn) {
-            void this.aiSvc.startProviderLogin(next);
-          } else {
-            void this.aiSvc.updateConfig({ provider: next });
-          }
+          void this.aiSvc.updateConfig({ provider: next });
         }
         return;
       }
@@ -320,12 +315,12 @@ export class McpSettingsCard extends Component {
       return "";
     }
 
-    const activeProv =
-      loggedInProviders.find((p) => p.id === snap.config.provider) ?? loggedInProviders[0];
-    const activeLabel = providerDisplayTitle(activeProv.id);
-    const providerSummary = activeProv.account
-      ? `${activeLabel} (${activeProv.account})`
-      : activeLabel;
+    const selectedProv =
+      installedProviders.find((p) => p.id === snap.config.provider) ?? loggedInProviders[0];
+    const selectedLabel = providerDisplayTitle(selectedProv.id);
+    const connectionStatusLine = selectedProv.loggedIn
+      ? `Connected to ${selectedProv.account ? `${selectedLabel} (${selectedProv.account})` : selectedLabel}.`
+      : `${selectedLabel} is selected, not signed in yet.`;
 
     const isEnabled = Boolean(snap.config.enabled);
 
@@ -342,7 +337,7 @@ export class McpSettingsCard extends Component {
           <div class="segmented" role="group" aria-label="Active AI provider">
             ${chooserProviders
               .map((p) => {
-                const isSelected = snap.config.provider === p.id && p.loggedIn;
+                const isSelected = selectedProv.id === p.id;
                 const title = providerDisplayTitle(p.id);
                 return `
               <button
@@ -350,7 +345,7 @@ export class McpSettingsCard extends Component {
                 data-ai-select-provider="${esc(p.id)}"
                 data-testid="ai-provider-option-${esc(p.id)}"
                 class="${isSelected ? "is-active" : ""}"
-                title="${p.loggedIn ? `Switch to ${esc(title)}` : `Sign in to ${esc(title)} to activate`}"
+                title="Switch to ${esc(title)}"
               >${esc(title)}</button>`;
               })
               .join("")}
@@ -385,7 +380,7 @@ export class McpSettingsCard extends Component {
           <div class="option-row">
             <div>
               <div class="option-title">AI Assistant</div>
-              <div class="option-sub">Connected to ${esc(providerSummary)}. Show the floating voice-first AI Assistant button below Theme (<code class="mono">Ctrl+K</code> to talk).</div>
+              <div class="option-sub">${esc(connectionStatusLine)} Show the floating voice-first AI Assistant button below Theme (<code class="mono">Ctrl+K</code> to talk).</div>
             </div>
             <div class="option-actions mcp-inapp-ai-actions">
               <label class="switch switch-lg">
@@ -630,14 +625,16 @@ export class McpSettingsCard extends Component {
 
     const aiAssistantCardHtml = this.aiSnap.available ? this.renderInAppAiCard() : "";
 
-    // Render dedicated boxes ONLY for providers detected (`p.installed === true`) on this machine, while AI Assistant is enabled
+    // Render ONLY the single box for the currently selected detected AI backend while AI Assistant is enabled
     let providerBoxesHtml = "";
     if (this.aiSnap.supported && this.aiSnap.available && this.aiSnap.config.enabled) {
-      for (const pid of ["antigravity", "claude", "codex"] as const) {
-        const prov = this.aiSnap.providers.find((p) => p.id === pid && p.installed);
-        if (prov) {
-          providerBoxesHtml += this.renderProviderBox(prov);
-        }
+      const installed = this.aiSnap.providers.filter((p) => p.installed);
+      const selectedProv =
+        installed.find((p) => p.id === this.aiSnap.config.provider) ??
+        installed.find((p) => p.loggedIn) ??
+        installed[0];
+      if (selectedProv) {
+        providerBoxesHtml = this.renderProviderBox(selectedProv);
       }
     }
 

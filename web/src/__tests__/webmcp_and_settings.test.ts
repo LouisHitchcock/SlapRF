@@ -2065,6 +2065,7 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
     let aiEnabled = true;
     let claudeLoggedIn = false;
     let codexInstalled = false;
+    let codexLoggedIn = false;
     let activeProvider: "antigravity" | "claude" | "codex" = "antigravity";
     const providerSettings: Record<
       "antigravity" | "claude" | "codex",
@@ -2129,10 +2130,10 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
           name: "Codex",
           binaryName: "codex",
           installed: codexInstalled,
-          loggedIn: codexInstalled,
-          account: codexInstalled ? "ChatGPT" : "",
+          loggedIn: codexInstalled && codexLoggedIn,
+          account: codexInstalled && codexLoggedIn ? "ChatGPT" : "",
           version: codexInstalled ? "codex-cli 0.177.4" : "",
-          detail: codexInstalled ? "Signed in via ChatGPT." : "Not installed.",
+          detail: codexInstalled && codexLoggedIn ? "Signed in via ChatGPT." : "Not signed in.",
           models: [
             { id: "", label: "Automatic (Default)" },
             { id: "gpt-6-luna", label: "GPT-6-Luna" },
@@ -2211,22 +2212,29 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       const aiSvc = new AiAssistantService();
       await aiSvc.refreshNow(true);
 
-      const host = mountHtml(`<div class="settings-cards" data-slot="ai-mcp"></div>`);
+      const host = mountHtml(
+        `<div class="settings-cards" data-slot="ai-mcp"></div><div data-drawer></div>`
+      );
       const card = new McpSettingsCard(host.querySelector('[data-slot="ai-mcp"]')!, aiSvc);
+      const drawerEl = host.querySelector<HTMLElement>("[data-drawer]")!;
+      const drawer = new AiAssistantDrawer(drawerEl, aiSvc);
 
-      // Four distinct `.card` boxes rendered in order: AI Assistant -> Gemini -> Claude -> Native MCP
-      const cards = Array.from(host.querySelectorAll(".card"));
-      expect(cards.length).toBe(4);
+      // Only 3 `.card` boxes render at any moment: AI Assistant -> ONLY the selected provider (Gemini) -> Native MCP
+      const cards = Array.from(host.querySelectorAll('[data-slot="ai-mcp"] .card'));
+      expect(cards.length).toBe(3);
       expect(cards[0].getAttribute("data-testid")).toBe("inapp-ai-settings-section");
       expect(cards[1].getAttribute("data-testid")).toBe("ai-provider-card-antigravity");
-      expect(cards[2].getAttribute("data-testid")).toBe("ai-provider-card-claude");
-      expect(cards[3].getAttribute("data-testid")).toBe("mcp-settings-card");
+      expect(cards[2].getAttribute("data-testid")).toBe("mcp-settings-card");
+      expect(host.querySelector('[data-testid="ai-provider-card-claude"]')).toBe(null);
 
-      // Active AI backend chooser shows ONLY detected providers (Codex is NOT installed yet -> NO Codex box or option!)
+      // Active AI backend chooser shows ONLY detected providers (Codex is NOT installed yet -> NO Codex option!)
       expect(host.querySelector('[data-testid="ai-provider-option-antigravity"]') !== null).toBe(true);
       expect(host.querySelector('[data-testid="ai-provider-option-claude"]') !== null).toBe(true);
       expect(host.querySelector('[data-testid="ai-provider-option-codex"]')).toBe(null);
-      expect(host.querySelector('[data-testid="ai-provider-card-codex"]')).toBe(null);
+
+      // Gemini is signed in -> floating orb shows normal microphone icon (NOT cut off)
+      expect(drawerEl.classList.contains("is-provider-cutoff")).toBe(false);
+      expect(drawerEl.querySelector("[data-ai-mic-icon] line")).toBe(null);
 
       // Select Gemini 4 Neon + High effort inside the Gemini box
       const geminiModelSel = host.querySelector<HTMLSelectElement>(
@@ -2243,7 +2251,25 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       await new Promise<void>((r) => window.setTimeout(r, 10));
       expect(providerSettings.antigravity.effort).toBe("high");
 
-      // Configure Claude Opus 5.5 + Max effort + Haiku fallback independently without affecting Gemini
+      // Switch chooser to Claude (currently NOT signed in):
+      // 1) Gemini box disappears and ONLY the Claude box renders with `Sign in with Claude`
+      // 2) Floating orb shows strikethrough microphone (`is-provider-cutoff` + `<line x1="2" y1="2" x2="22" y2="22">`)
+      host.querySelector<HTMLButtonElement>('[data-testid="ai-provider-option-claude"]')!.click();
+      await new Promise<void>((r) => window.setTimeout(r, 10));
+      expect(host.querySelector('[data-testid="ai-provider-card-antigravity"]')).toBe(null);
+      expect(host.querySelector('[data-testid="ai-provider-card-claude"]') !== null).toBe(true);
+      expect(drawerEl.classList.contains("is-provider-cutoff")).toBe(true);
+      expect(drawerEl.querySelector("[data-ai-mic-icon] line") !== null).toBe(true);
+
+      // Switching back to Gemini immediately restores the normal microphone icon
+      host.querySelector<HTMLButtonElement>('[data-testid="ai-provider-option-antigravity"]')!.click();
+      await new Promise<void>((r) => window.setTimeout(r, 10));
+      expect(drawerEl.classList.contains("is-provider-cutoff")).toBe(false);
+      expect(drawerEl.querySelector("[data-ai-mic-icon] line")).toBe(null);
+
+      // Switch back to Claude, configure Claude Opus 5.5, and click `Sign in with Claude`
+      host.querySelector<HTMLButtonElement>('[data-testid="ai-provider-option-claude"]')!.click();
+      await new Promise<void>((r) => window.setTimeout(r, 10));
       const claudeModelSel = host.querySelector<HTMLSelectElement>(
         '[data-testid="ai-provider-model-claude"]'
       )!;
@@ -2253,7 +2279,6 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       expect(providerSettings.claude.model).toBe("claude-opus-5-5");
       expect(providerSettings.antigravity.model).toBe("gemini-4-neon");
 
-      // Click `Sign in with Claude` -> triggers POST /v1/ai/providers/claude:login and unlocks `Use Claude`
       const loginBtn = host.querySelector<HTMLButtonElement>(
         '[data-testid="ai-provider-login-claude"]'
       )!;
@@ -2261,26 +2286,18 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       loginBtn.click();
       await new Promise<void>((r) => window.setTimeout(r, 20));
       expect(loginTriggeredFor).toBe("claude");
-
-      const useClaudeBtn = host.querySelector<HTMLButtonElement>(
-        '[data-testid="ai-provider-use-claude"]'
-      )!;
-      expect(useClaudeBtn !== null).toBe(true);
-      useClaudeBtn.click();
-      await new Promise<void>((r) => window.setTimeout(r, 10));
-      expect(aiSvc.snapshot.config.provider).toBe("claude");
       expect(host.querySelector('[data-testid="ai-provider-badge-claude"]')?.textContent).toBe(
         "Active"
       );
+      expect(drawerEl.classList.contains("is-provider-cutoff")).toBe(false);
 
-      // Toggling AI Assistant OFF hides the Gemini & Claude boxes and sub-options; toggling ON restores them
+      // Toggling AI Assistant OFF hides the selected provider box and sub-options; toggling ON restores it
       const enableToggle = host.querySelector<HTMLInputElement>(
         '[data-testid="inapp-ai-enable-toggle"]'
       )!;
       enableToggle.checked = false;
       enableToggle.dispatchEvent(new Event("change", { bubbles: true }));
       await new Promise<void>((r) => window.setTimeout(r, 10));
-      expect(host.querySelector('[data-testid="ai-provider-card-antigravity"]')).toBe(null);
       expect(host.querySelector('[data-testid="ai-provider-card-claude"]')).toBe(null);
       expect(host.querySelector('[data-testid="ai-provider-option-antigravity"]')).toBe(null);
       expect(host.querySelector('[data-testid="inapp-ai-speak-toggle"]')).toBe(null);
@@ -2293,21 +2310,33 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       reEnableToggle.checked = true;
       reEnableToggle.dispatchEvent(new Event("change", { bubbles: true }));
       await new Promise<void>((r) => window.setTimeout(r, 10));
-      expect(host.querySelector('[data-testid="ai-provider-card-antigravity"]') !== null).toBe(true);
       expect(host.querySelector('[data-testid="ai-provider-card-claude"]') !== null).toBe(true);
 
-      // Once Codex is detected locally, its dedicated Codex box and chooser option appear automatically
+      // Detect Codex signed in -> switch to Codex -> Active; then simulate external Codex logout -> refresh detects logout, shows Sign in with Codex & strikethrough mic!
       codexInstalled = true;
+      codexLoggedIn = true;
       await aiSvc.refreshNow(true);
-      expect(host.querySelector('[data-testid="ai-provider-card-codex"]') !== null).toBe(true);
       expect(host.querySelector('[data-testid="ai-provider-option-codex"]') !== null).toBe(true);
-      host.querySelector<HTMLButtonElement>('[data-testid="ai-provider-use-codex"]')!.click();
+      expect(host.querySelector('[data-testid="ai-provider-card-codex"]')).toBe(null);
+
+      host.querySelector<HTMLButtonElement>('[data-testid="ai-provider-option-codex"]')!.click();
       await new Promise<void>((r) => window.setTimeout(r, 10));
-      expect(aiSvc.snapshot.config.provider).toBe("codex");
+      expect(host.querySelector('[data-testid="ai-provider-card-claude"]')).toBe(null);
+      expect(host.querySelector('[data-testid="ai-provider-card-codex"]') !== null).toBe(true);
       expect(host.querySelector('[data-testid="ai-provider-badge-codex"]')?.textContent).toBe(
         "Active"
       );
+      expect(drawerEl.classList.contains("is-provider-cutoff")).toBe(false);
 
+      // User logs out of Codex externally and refreshes Settings
+      codexLoggedIn = false;
+      await aiSvc.refreshNow(false);
+      expect(aiSvc.snapshot.config.provider).toBe("codex");
+      expect(host.querySelector('[data-testid="ai-provider-login-codex"]') !== null).toBe(true);
+      expect(drawerEl.classList.contains("is-provider-cutoff")).toBe(true);
+      expect(drawerEl.querySelector("[data-ai-mic-icon] line") !== null).toBe(true);
+
+      drawer.destroy();
       card.destroy();
     } finally {
       fetchSpy.restore();

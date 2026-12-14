@@ -74,6 +74,7 @@ export class AiAssistantDrawer extends Component {
   private dismissedErrorKey = "";
   private lastFeedSig = "";
   private lastProvidersSig = "";
+  private lastMicCutOffState: boolean | null = null;
 
   // Chat Window dictation-to-textbox state (streams spoken words directly into chatInputEl; only sends on Send)
   private dictatingIntoInput = false;
@@ -431,9 +432,23 @@ export class AiAssistantDrawer extends Component {
     }
   };
 
+  private isSelectedProviderCutOff(snap: AIAssistantSnapshot): boolean {
+    const selected = snap.providers.find((p) => p.id === snap.config.provider);
+    return !selected || !selected.installed || !selected.loggedIn;
+  }
+
+  private selectedProviderDisplayName(id: AIProviderID): string {
+    return id === "antigravity" ? "Gemini" : id === "codex" ? "Codex" : "Claude";
+  }
+
   private activateOrbClick(): void {
     const snap = this.svc.snapshot;
     if (!snap.available || !snap.config.enabled) return;
+
+    if (this.isSelectedProviderCutOff(snap)) {
+      navigateToRouteSection("setup", "ai-mcp");
+      return;
+    }
 
     if (snap.busy) {
       this.svc.cancelActive();
@@ -638,6 +653,8 @@ export class AiAssistantDrawer extends Component {
           this.svc.openDrawer();
           window.setTimeout(() => this.chatInputEl.focus(), 16);
         }
+      } else if (this.isSelectedProviderCutOff(snap)) {
+        navigateToRouteSection("setup", "ai-mcp");
       } else if (snap.drawerOpen) {
         this.toggleChatVoiceDictation();
       } else {
@@ -821,6 +838,7 @@ export class AiAssistantDrawer extends Component {
     const chatMode = Boolean(snap.drawerOpen);
     const speaking = snap.audioOutput.speaking;
     const thinking = snap.busy || snap.audioOutput.synthesizing;
+    const providerCutOff = this.isSelectedProviderCutOff(snap);
 
     // Mutually exclusive: when expanded into Chat Mode, the orb goes away completely!
     this.orbViewEl.hidden = chatMode;
@@ -829,6 +847,7 @@ export class AiAssistantDrawer extends Component {
     this.el.classList.toggle("is-listening", snap.listening);
     this.el.classList.toggle("is-busy", thinking);
     this.el.classList.toggle("is-speaking", speaking);
+    this.el.classList.toggle("is-provider-cutoff", providerCutOff);
 
     this.applyPosition(chatMode);
     this.orbRenderer?.setRunning(!chatMode);
@@ -840,8 +859,16 @@ export class AiAssistantDrawer extends Component {
       // Center microphone SVG is visible ONLY when idle; active states draw waveform / spinner / voice bars inside the circle
       const isIdle = !snap.listening && !thinking && !speaking;
       this.orbMicIconEl.hidden = !isIdle;
+      if (this.lastMicCutOffState !== providerCutOff) {
+        this.lastMicCutOffState = providerCutOff;
+        this.orbMicIconEl.innerHTML = providerCutOff ? icons.micOff(18) : icons.mic(18);
+      }
 
-      if (snap.listening) {
+      if (providerCutOff && isIdle) {
+        const provLabel = this.selectedProviderDisplayName(snap.config.provider);
+        this.orbBtnEl.title = `${provLabel} is not signed in — click to open AI settings`;
+        this.orbBtnEl.setAttribute("aria-label", `${provLabel} is not signed in — open AI settings`);
+      } else if (snap.listening) {
         this.orbBtnEl.title = "Listening — click again to stop and send";
         this.orbBtnEl.setAttribute("aria-label", "Stop listening and send");
       } else if (thinking) {
@@ -884,19 +911,33 @@ export class AiAssistantDrawer extends Component {
     this.renderChatFeed(snap);
 
     this.chatMicBtnEl.hidden = !snap.voiceSupported;
+    this.chatMicBtnEl.disabled = providerCutOff && !snap.listening;
+    this.chatMicBtnEl.innerHTML = providerCutOff ? icons.micOff(15) : icons.mic(15);
     this.chatMicBtnEl.classList.toggle("is-listening", snap.listening);
-    this.chatMicBtnEl.title = snap.listening
-      ? "Listening — click to stop recording into text box"
-      : "Dictate into message box";
+    const provLabel = this.selectedProviderDisplayName(snap.config.provider);
+    this.chatMicBtnEl.title = providerCutOff
+      ? `${provLabel} is not signed in`
+      : snap.listening
+        ? "Listening — click to stop recording into text box"
+        : "Dictate into message box";
     this.chatMicBtnEl.setAttribute(
       "aria-label",
-      snap.listening ? "Stop voice dictation" : "Toggle voice input"
+      providerCutOff
+        ? `${provLabel} is not signed in`
+        : snap.listening
+          ? "Stop voice dictation"
+          : "Toggle voice input"
     );
 
     this.chatLiveStripEl.hidden = true;
     this.chatLiveTextEl.textContent = "";
+    this.chatInputEl.disabled = providerCutOff;
     this.chatInputEl.classList.toggle("is-dictating", snap.listening);
-    this.chatInputEl.placeholder = snap.listening ? "Listening…" : "Message AI Assistant...";
+    this.chatInputEl.placeholder = providerCutOff
+      ? `Sign in to ${provLabel} in Settings to chat…`
+      : snap.listening
+        ? "Listening…"
+        : "Message AI Assistant...";
 
     const chatTranscript = snap.interimTranscript.trim();
     if (snap.listening) {
@@ -928,8 +969,8 @@ export class AiAssistantDrawer extends Component {
   }
 
   private renderProviders(snap: AIAssistantSnapshot): void {
-    const loggedInProviders = snap.providers.filter((p) => p.installed && p.loggedIn);
-    if (loggedInProviders.length <= 1) {
+    const installedProviders = snap.providers.filter((p) => p.installed);
+    if (installedProviders.length <= 1) {
       this.providersEl.hidden = true;
       this.providersEl.innerHTML = "";
       this.lastProvidersSig = "single";
@@ -939,12 +980,12 @@ export class AiAssistantDrawer extends Component {
     const sig = JSON.stringify({
       active: snap.config.provider,
       busy: snap.busy,
-      p: loggedInProviders.map((p) => p.id),
+      p: installedProviders.map((p) => `${p.id}:${p.loggedIn}`),
     });
     if (sig === this.lastProvidersSig) return;
     this.lastProvidersSig = sig;
 
-    this.providersEl.innerHTML = loggedInProviders
+    this.providersEl.innerHTML = installedProviders
       .map((p) => {
         const isActive = snap.config.provider === p.id;
         const shortName =
@@ -957,7 +998,7 @@ export class AiAssistantDrawer extends Component {
             data-testid="ai-provider-${esc(p.id)}"
             ${snap.busy ? "disabled" : ""}
           >
-            <span class="ai-provider-dot is-online" aria-hidden="true"></span>
+            <span class="ai-provider-dot ${p.loggedIn ? "is-online" : ""}" aria-hidden="true"></span>
             <span>${esc(shortName)}</span>
           </button>`;
       })

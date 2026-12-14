@@ -3452,6 +3452,10 @@ html[data-theme="light"] .ai-orb-core-btn {
   justify-content: center;
   pointer-events: none;
 }
+.ai-orb-dock.is-provider-cutoff .ai-orb-mic-icon {
+  color: var(--text-3);
+  opacity: 0.78;
+}
 .ai-orb-mic-icon[hidden] {
   display: none !important;
 }

@@ -1,5 +1,6 @@
 import { Component } from "../core/component";
 import { Announcer } from "../services/announcer";
+import { sharedAiAssistantService } from "../services/ai_assistant_service";
 import { ApiClient } from "../services/api_client";
 import {
   capabilitiesSnapshot,
@@ -116,6 +117,10 @@ export class SetupView extends Component {
     this.onDispose(store.subscribe(["status", "config"], () => this.syncVisibility()));
     this.onDispose(subscribeCapabilities(() => this.syncVisibility()));
     this.syncVisibility();
+  }
+
+  public onActivate(): void {
+    void sharedAiAssistantService.refreshNow(false);
   }
 
   private syncVisibility(): void {

@@ -173,6 +173,7 @@ type aiAssistantManager struct {
 	mu                   sync.Mutex
 	cfg                  AIAssistantConfig
 	providers            []AIProviderInfo
+	lastLoginProbeAt     time.Time
 	convByProvider       map[AIProviderID]string
 	lastConfiguredAgyURL string
 	workDir              string
@@ -182,10 +183,11 @@ type aiAssistantManager struct {
 
 func newAIAssistantManager(store *storage.BoltStore, appLog *applog.Logger) *aiAssistantManager {
 	m := &aiAssistantManager{
-		store:          store,
-		appLog:         appLog,
-		cmdBuilder:     defaultAICommandBuilder,
-		convByProvider: make(map[AIProviderID]string),
+		store:            store,
+		appLog:           appLog,
+		cmdBuilder:       defaultAICommandBuilder,
+		convByProvider:   make(map[AIProviderID]string),
+		lastLoginProbeAt: time.Now(),
 	}
 	m.providers = discoverHostAIProviders()
 	m.loadConfig()
@@ -871,6 +873,15 @@ func (m *aiAssistantManager) anyLoggedInLocked() bool {
 	return false
 }
 
+func (m *aiAssistantManager) isProviderInstalledLocked(id AIProviderID) bool {
+	for _, p := range m.providers {
+		if p.ID == id {
+			return p.Installed
+		}
+	}
+	return false
+}
+
 func (m *aiAssistantManager) isProviderLoggedInLocked(id AIProviderID) bool {
 	for _, p := range m.providers {
 		if p.ID == id {
@@ -971,8 +982,8 @@ func (m *aiAssistantManager) loadConfig() {
 			if !saved.ExplicitSave && m.anyLoggedInLocked() {
 				saved.Enabled = true
 			}
-			// Fall back to a signed-in provider automatically if saved provider is not logged in
-			if !m.isProviderLoggedInLocked(saved.Provider) && m.anyLoggedInLocked() {
+			// Fall back to a signed-in provider automatically only if the saved provider is uninstalled (or never explicitly chosen)
+			if (!m.isProviderInstalledLocked(saved.Provider) || (!saved.ExplicitSave && !m.isProviderLoggedInLocked(saved.Provider))) && m.anyLoggedInLocked() {
 				saved.Provider = m.defaultProviderLocked()
 				ensureProviderSettingsMap(&saved)
 			}
@@ -996,6 +1007,63 @@ func isDesktopAIAssistantSupported() bool {
 	return runtime.GOOS != "android" && runtime.GOOS != "ios" && runtime.GOOS != "js"
 }
 
+func refreshInstalledProviderLogins(existing []AIProviderInfo) []AIProviderInfo {
+	out := make([]AIProviderInfo, len(existing))
+	copy(out, existing)
+	var wg sync.WaitGroup
+	for i := range out {
+		p := &out[i]
+		if !p.Installed || p.BinaryPath == "" {
+			continue
+		}
+		if _, err := os.Stat(p.BinaryPath); err != nil {
+			// Preserve synthetic mock providers in unit tests whose BinaryPath does not exist on disk
+			continue
+		}
+		wg.Add(1)
+		go func(info *AIProviderInfo) {
+			defer wg.Done()
+			switch info.ID {
+			case AIProviderAntigravity:
+				loggedIn, account := probeAgyLogin(info.BinaryPath)
+				info.LoggedIn = loggedIn
+				info.Account = account
+				if !loggedIn {
+					info.Detail = "Installed — sign in to enable Gemini."
+				} else if account != "" {
+					info.Detail = fmt.Sprintf("Signed in as %s.", account)
+				} else {
+					info.Detail = "Signed in via local Antigravity CLI."
+				}
+			case AIProviderClaude:
+				loggedIn, account := probeClaudeLogin(info.BinaryPath)
+				info.LoggedIn = loggedIn
+				info.Account = account
+				if !loggedIn {
+					info.Detail = "Detected on this machine — sign in once to link Claude."
+				} else if account != "" {
+					info.Detail = fmt.Sprintf("Signed in as %s.", account)
+				} else {
+					info.Detail = "Signed in via local Claude CLI."
+				}
+			case AIProviderCodex:
+				loggedIn, account := probeCodexLogin(info.BinaryPath)
+				info.LoggedIn = loggedIn
+				info.Account = account
+				if !loggedIn {
+					info.Detail = "Detected on this machine — sign in once to link Codex."
+				} else if account != "" {
+					info.Detail = fmt.Sprintf("Signed in via %s.", account)
+				} else {
+					info.Detail = "Signed in via local OpenAI Codex CLI."
+				}
+			}
+		}(p)
+	}
+	wg.Wait()
+	return out
+}
+
 func (m *aiAssistantManager) snapshot(refreshBinaries bool) AIAssistantStatus {
 	supported := isDesktopAIAssistantSupported()
 	if !supported {
@@ -1009,15 +1077,28 @@ func (m *aiAssistantManager) snapshot(refreshBinaries bool) AIAssistantStatus {
 	var refreshed []AIProviderInfo
 	if refreshBinaries {
 		refreshed = discoverHostAIProviders()
+	} else {
+		m.mu.Lock()
+		needLoginProbe := time.Since(m.lastLoginProbeAt) >= 2500*time.Millisecond
+		var existing []AIProviderInfo
+		if needLoginProbe {
+			existing = make([]AIProviderInfo, len(m.providers))
+			copy(existing, m.providers)
+		}
+		m.mu.Unlock()
+		if needLoginProbe {
+			refreshed = refreshInstalledProviderLogins(existing)
+		}
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if refreshBinaries {
+	if refreshed != nil {
 		m.providers = refreshed
+		m.lastLoginProbeAt = time.Now()
 		if !m.cfg.ExplicitSave && m.anyLoggedInLocked() {
 			m.cfg.Enabled = true
 		}
-		if !m.isProviderLoggedInLocked(m.cfg.Provider) && m.anyLoggedInLocked() {
+		if (!m.isProviderInstalledLocked(m.cfg.Provider) || (!m.cfg.ExplicitSave && !m.isProviderLoggedInLocked(m.cfg.Provider))) && m.anyLoggedInLocked() {
 			m.cfg.Provider = m.defaultProviderLocked()
 		}
 	}
@@ -1394,6 +1475,26 @@ func (s *Server) handleAIChatStream(w http.ResponseWriter, r *http.Request) {
 		providerID = normalizeAIProvider(AIProviderID(req.Provider))
 	}
 	provInfo, ok := s.aiMgr.providerInfoLocked(providerID)
+	if ok && provInfo.Installed && provInfo.BinaryPath != "" {
+		if _, stErr := os.Stat(provInfo.BinaryPath); stErr == nil {
+			s.aiMgr.mu.Unlock()
+			refreshed := refreshInstalledProviderLogins([]AIProviderInfo{provInfo})
+			s.aiMgr.mu.Lock()
+			if len(refreshed) == 1 {
+				for i := range s.aiMgr.providers {
+					if s.aiMgr.providers[i].ID == providerID {
+						s.aiMgr.providers[i] = refreshed[0]
+					}
+				}
+				provInfo = refreshed[0]
+			}
+			if s.aiMgr.busy {
+				s.aiMgr.mu.Unlock()
+				writeJSONNoStore(w, http.StatusConflict, map[string]any{"error": "an AI command is already running; wait for it to finish or cancel it first"})
+				return
+			}
+		}
+	}
 	if !ok || !provInfo.Installed || !provInfo.LoggedIn || provInfo.BinaryPath == "" {
 		s.aiMgr.mu.Unlock()
 		msg := fmt.Sprintf("%s CLI (%s) is not installed or not signed in on this machine", provInfo.Name, provInfo.BinaryName)

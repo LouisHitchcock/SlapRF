@@ -91,7 +91,7 @@ Choose Streamable HTTP (`/mcp`) or `slaprf mcp` (`stdio`). When `slaprf` is runn
 | :--- | :--- | :--- |
 | `races` | `directory`, `setup`, `track`, `pilots`, `queue`, `run`, `schedule`, `standings`, `review`, `signals`, `analytics`, `multigp` | On `track`: `track`, `crossing-detector`, `timing-rules`. On `analytics`: `overview`, `lap-comparison`, `section-splits`, `recommendations`. |
 | `practice` | `directory`, `track`, `pilots`, `run`, `laps`, `review`, `trends`, `signals`, `analytics`, `ai` | On `track`: `track`, `crossing-detector`, `timing-rules`. On `analytics`: `overview`, `lap-comparison`, `section-splits`, `recommendations`. |
-| `settings` | (optional) | `datasource`, `ai-mcp`, `multigp`, `announcer`, `gatecam`, `laprf-emulator`, `authentication`, `persistence`, `diagnostics` |
+| `settings` | (optional) | `datasource`, `ai-assistant`, `mcp`, `multigp`, `announcer`, `gatecam`, `laprf-emulator`, `authentication`, `persistence`, `diagnostics` |
 | `network` | (optional) | `connection`, `topology`, `timer` |
 | `debug` | (optional) | `connection`, `self-test`, `status-health`, `monitored-channels`, `signal-noise`, `spectrum-scan`, `serial-console`, `live-log` |
 | `gatecam` | `live`, `passes`, `review`, `stats`, `settings` | Any visible settings card heading |

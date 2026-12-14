@@ -123,17 +123,12 @@ function providerSubtitle(id: AIProviderID): string {
 }
 
 /**
- * Settings cards for `Settings -> AI & MCP control`:
- * - Box 1: `AI Assistant` (master enable, active AI chooser when multiple providers are available, voice replies, and headset output)
- * - Box 2: `Gemini` (dedicated box when Gemini / Antigravity is detected: account status, model selector, reasoning effort)
- * - Box 3: `Claude` (dedicated box right below Gemini when Claude is detected: account/sign-in status, model selector, reasoning effort, fallback model)
- * - Box 4: `Native MCP Server & Agent Skill` (Streamable HTTP endpoint, `slaprf mcp` stdio command, and `SKILL.md` download/install)
+ * Settings cards for the top-level `Settings -> AI Assistant` section:
+ * - Box 1: `AI Assistant` (master enable, active AI chooser when >1 local AI provider is detected, voice replies, and headset output)
+ * - Box 2: Selected AI provider box (`Gemini`, `Claude`, or `Codex`) with account status, `Sign in` / `Sign out`, model selector, and reasoning effort.
  */
-export class McpSettingsCard extends Component {
+export class AiAssistantSettingsCard extends Component {
   private readonly aiSvc: AiAssistantService;
-  private copiedKey = "";
-  private copyResetTimer: number | null = null;
-  private status: WebMCPStatus = webMCPStatusSnapshot();
   private aiSnap: AIAssistantSnapshot;
 
   constructor(el: HTMLElement, aiSvc: AiAssistantService = sharedAiAssistantService) {
@@ -217,6 +212,15 @@ export class McpSettingsCard extends Component {
         return;
       }
 
+      const logoutBtn = target.closest<HTMLButtonElement>("button[data-ai-provider-logout]");
+      if (logoutBtn) {
+        const prov = logoutBtn.dataset.aiProviderLogout;
+        if (isKnownProviderId(prov)) {
+          void this.aiSvc.logoutProvider(prov);
+        }
+        return;
+      }
+
       const aiActBtn = target.closest<HTMLButtonElement>("button[data-ai-settings-action]");
       if (aiActBtn) {
         const act = aiActBtn.dataset.aiSettingsAction;
@@ -231,41 +235,9 @@ export class McpSettingsCard extends Component {
         } else if (act === "rescan-providers") {
           void this.aiSvc.refreshNow(true);
         }
-        return;
-      }
-
-      const copyBtn = target.closest<HTMLButtonElement>("button[data-copy-key]");
-      if (copyBtn) {
-        const key = copyBtn.dataset.copyKey || "";
-        const val = copyBtn.dataset.copyValue || "";
-        if (!val) return;
-        void copyToClipboard(val).then((ok) => {
-          if (!ok) return;
-          this.copiedKey = key;
-          if (this.copyResetTimer !== null) {
-            window.clearTimeout(this.copyResetTimer);
-          }
-          this.render();
-          this.copyResetTimer = window.setTimeout(() => {
-            this.copiedKey = "";
-            this.copyResetTimer = null;
-            this.render();
-          }, 1800);
-        });
       }
     });
 
-    this.onDispose(() => {
-      if (this.copyResetTimer !== null) {
-        window.clearTimeout(this.copyResetTimer);
-      }
-    });
-    this.onDispose(
-      subscribeWebMCPStatus((next) => {
-        this.status = next;
-        this.render();
-      })
-    );
     this.onDispose(
       this.aiSvc.subscribe((next) => {
         this.aiSnap = next;
@@ -282,41 +254,18 @@ export class McpSettingsCard extends Component {
     this.render();
   }
 
-  private renderCopyButton(key: string, label: string, value: string): string {
-    const isCopied = this.copiedKey === key;
-    return `
-      <button
-        type="button"
-        class="laprf-emulator-copy-pill ${isCopied ? "is-copied" : ""}"
-        data-copy-key="${esc(key)}"
-        data-copy-value="${esc(value)}"
-      >
-        <span class="laprf-emulator-copy-icon">${isCopied ? icons.check(14) : icons.copy(14)}</span>
-        <span>${esc(isCopied ? "Copied" : label)}</span>
-      </button>`;
-  }
-
-  private renderEndpointRow(key: string, label: string, code: string): string {
-    return `
-      <div class="mcp-snippet">
-        <div class="mcp-snippet-head">
-          <span class="mcp-snippet-label">${esc(label)}</span>
-          ${this.renderCopyButton(key, "Copy", code)}
-        </div>
-        <pre class="mcp-snippet-pre mono"><code>${esc(code)}</code></pre>
-      </div>`;
-  }
-
   private renderInAppAiCard(): string {
     const snap = this.aiSnap;
     const installedProviders = snap.providers.filter((p) => p.installed);
     const loggedInProviders = installedProviders.filter((p) => p.loggedIn);
-    if (loggedInProviders.length === 0) {
+    if (installedProviders.length === 0 || (loggedInProviders.length === 0 && !snap.settingsAvailable)) {
       return "";
     }
 
     const selectedProv =
-      installedProviders.find((p) => p.id === snap.config.provider) ?? loggedInProviders[0];
+      installedProviders.find((p) => p.id === snap.config.provider) ??
+      loggedInProviders[0] ??
+      installedProviders[0];
     const selectedLabel = providerDisplayTitle(selectedProv.id);
     const connectionStatusLine = selectedProv.loggedIn
       ? `Connected to ${selectedProv.account ? `${selectedLabel} (${selectedProv.account})` : selectedLabel}.`
@@ -409,6 +358,7 @@ export class McpSettingsCard extends Component {
     const title = providerDisplayTitle(prov.id);
     const isActive = snap.config.provider === prov.id && prov.loggedIn;
     const isLoggingIn = snap.loggingInProvider === prov.id;
+    const isLoggingOut = snap.loggingOutProvider === prov.id;
 
     const models: AIModelOption[] =
       prov.models && prov.models.length > 0
@@ -445,16 +395,25 @@ export class McpSettingsCard extends Component {
       statusMetaParts.push(prov.version);
     }
 
+    const signOutBtnHtml = `
+      <button
+        type="button"
+        class="btn btn-sm"
+        data-ai-provider-logout="${esc(prov.id)}"
+        data-testid="ai-provider-logout-${esc(prov.id)}"
+        ${isLoggingOut ? "disabled" : ""}
+      >${esc(isLoggingOut ? "Signing out…" : "Sign out")}</button>`;
+
     let rightActionsHtml = "";
     if (prov.loggedIn) {
       rightActionsHtml = isActive
-        ? `<span class="badge badge-good" data-testid="ai-provider-badge-${esc(prov.id)}">Active</span>`
+        ? `<span class="badge badge-good" data-testid="ai-provider-badge-${esc(prov.id)}">Active</span>${signOutBtnHtml}`
         : `<button
              type="button"
              class="btn btn-sm"
              data-ai-select-provider="${esc(prov.id)}"
              data-testid="ai-provider-use-${esc(prov.id)}"
-           >Use ${esc(title)}</button>`;
+           >Use ${esc(title)}</button>${signOutBtnHtml}`;
     } else {
       rightActionsHtml = `
         <button
@@ -611,23 +570,16 @@ export class McpSettingsCard extends Component {
 
   private render(): void {
     const caps = capabilitiesSnapshot();
-    if (!caps.portable) {
+    if (!caps.portable || !this.aiSnap.settingsAvailable) {
       this.el.innerHTML = "";
       return;
     }
 
-    const endpointUrl = resolvePublicMcpEndpointUrl();
-    const authEnabled = Boolean(caps.authRequired);
-    const stdioCmd = authEnabled ? "slaprf mcp -auth user:pass" : "slaprf mcp";
-    const skillInstallCmd = "slaprf skill install";
-    const skillDownloadUrl = resolveBackendUrl("/v1/specs/SKILL.md");
-    const toolCount = this.status.registeredCount || this.status.catalogCount || 41;
-
-    const aiAssistantCardHtml = this.aiSnap.available ? this.renderInAppAiCard() : "";
+    const aiAssistantCardHtml = this.renderInAppAiCard();
 
     // Render ONLY the single box for the currently selected detected AI backend while AI Assistant is enabled
     let providerBoxesHtml = "";
-    if (this.aiSnap.supported && this.aiSnap.available && this.aiSnap.config.enabled) {
+    if (this.aiSnap.supported && this.aiSnap.settingsAvailable && this.aiSnap.config.enabled) {
       const installed = this.aiSnap.providers.filter((p) => p.installed);
       const selectedProv =
         installed.find((p) => p.id === this.aiSnap.config.provider) ??
@@ -640,7 +592,107 @@ export class McpSettingsCard extends Component {
 
     this.el.innerHTML = `
       ${aiAssistantCardHtml}
-      ${providerBoxesHtml}
+      ${providerBoxesHtml}`;
+
+    scanCustomSelects(this.el);
+  }
+}
+
+/**
+ * Settings card for the top-level `Settings -> MCP control` section:
+ * - `Native MCP Server & Agent Skill` (Streamable HTTP endpoint, `slaprf mcp` stdio command, and `SKILL.md` download/install).
+ */
+export class McpSettingsCard extends Component {
+  private copiedKey = "";
+  private copyResetTimer: number | null = null;
+  private status: WebMCPStatus = webMCPStatusSnapshot();
+
+  constructor(el: HTMLElement, _aiSvc?: AiAssistantService) {
+    super(el);
+
+    this.listen(el, "click", (e) => {
+      const target = e.target as HTMLElement;
+      const copyBtn = target.closest<HTMLButtonElement>("button[data-copy-key]");
+      if (copyBtn) {
+        const key = copyBtn.dataset.copyKey || "";
+        const val = copyBtn.dataset.copyValue || "";
+        if (!val) return;
+        void copyToClipboard(val).then((ok) => {
+          if (!ok) return;
+          this.copiedKey = key;
+          if (this.copyResetTimer !== null) {
+            window.clearTimeout(this.copyResetTimer);
+          }
+          this.render();
+          this.copyResetTimer = window.setTimeout(() => {
+            this.copiedKey = "";
+            this.copyResetTimer = null;
+            this.render();
+          }, 1800);
+        });
+      }
+    });
+
+    this.onDispose(() => {
+      if (this.copyResetTimer !== null) {
+        window.clearTimeout(this.copyResetTimer);
+      }
+    });
+    this.onDispose(
+      subscribeWebMCPStatus((next) => {
+        this.status = next;
+        this.render();
+      })
+    );
+    this.onDispose(
+      subscribeCapabilities(() => {
+        this.render();
+      })
+    );
+
+    this.render();
+  }
+
+  private renderCopyButton(key: string, label: string, value: string): string {
+    const isCopied = this.copiedKey === key;
+    return `
+      <button
+        type="button"
+        class="laprf-emulator-copy-pill ${isCopied ? "is-copied" : ""}"
+        data-copy-key="${esc(key)}"
+        data-copy-value="${esc(value)}"
+      >
+        <span class="laprf-emulator-copy-icon">${isCopied ? icons.check(14) : icons.copy(14)}</span>
+        <span>${esc(isCopied ? "Copied" : label)}</span>
+      </button>`;
+  }
+
+  private renderEndpointRow(key: string, label: string, code: string): string {
+    return `
+      <div class="mcp-snippet">
+        <div class="mcp-snippet-head">
+          <span class="mcp-snippet-label">${esc(label)}</span>
+          ${this.renderCopyButton(key, "Copy", code)}
+        </div>
+        <pre class="mcp-snippet-pre mono"><code>${esc(code)}</code></pre>
+      </div>`;
+  }
+
+  private render(): void {
+    const caps = capabilitiesSnapshot();
+    if (!caps.portable) {
+      this.el.innerHTML = "";
+      return;
+    }
+
+    const endpointUrl = resolvePublicMcpEndpointUrl();
+    const authEnabled = Boolean(caps.authRequired);
+    const stdioCmd = authEnabled ? "slaprf mcp -auth user:pass" : "slaprf mcp";
+    const skillInstallCmd = "slaprf skill install";
+    const skillDownloadUrl = resolveBackendUrl("/v1/specs/SKILL.md");
+    const toolCount = this.status.registeredCount || this.status.catalogCount || 41;
+
+    this.el.innerHTML = `
       <div class="card mcp-settings-card" data-testid="mcp-settings-card">
         <div class="mcp-status-grid">
           <div class="mcp-status-row">
@@ -675,7 +727,5 @@ export class McpSettingsCard extends Component {
           </div>
         </div>
       </div>`;
-
-    scanCustomSelects(this.el);
   }
 }

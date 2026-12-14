@@ -15,6 +15,7 @@ import (
 	"sync"
 	"testing"
 	"testing/fstest"
+	"time"
 )
 
 type fakeAIProcess struct {
@@ -562,5 +563,106 @@ func TestCodexModelsCacheAndExecJSONStreaming(t *testing.T) {
 	turn2Joined := strings.Join(calls[1], " ")
 	if !strings.Contains(turn2Joined, "exec resume") || !strings.Contains(turn2Joined, "01a27400-1881-7303-99c7-37dd43c68f83") {
 		t.Fatalf("unexpected codex turn 2 resume args: %q", turn2Joined)
+	}
+}
+
+func TestAIAssistantProviderLogoutEndpoint(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "ai-logout-test.db")
+	srv := NewServer(Config{
+		DBPath:   dbPath,
+		StaticFS: fstest.MapFS{"index.html": {Data: []byte("<html></html>")}},
+	})
+	defer srv.Close()
+
+	var mu sync.Mutex
+	var calls [][]string
+	srv.aiMgr.mu.Lock()
+	srv.aiMgr.providers = []AIProviderInfo{
+		{
+			ID:         AIProviderAntigravity,
+			Name:       "Antigravity",
+			BinaryName: "agy",
+			Installed:  true,
+			LoggedIn:   true,
+			Account:    "pilot@slaprf.app",
+			BinaryPath: "/mock/bin/mock-agy",
+		},
+		{
+			ID:         AIProviderClaude,
+			Name:       "Claude Code",
+			BinaryName: "claude",
+			Installed:  true,
+			LoggedIn:   true,
+			Account:    "pilot@claude.ai",
+			BinaryPath: "/mock/bin/mock-claude",
+		},
+		{
+			ID:         AIProviderCodex,
+			Name:       "Codex",
+			BinaryName: "codex",
+			Installed:  true,
+			LoggedIn:   true,
+			Account:    "ChatGPT",
+			BinaryPath: "/mock/bin/mock-codex",
+		},
+	}
+	srv.aiMgr.cfg.Enabled = true
+	srv.aiMgr.cfg.Provider = AIProviderClaude
+	srv.aiMgr.cfg.ExplicitSave = false
+	srv.aiMgr.convByProvider[AIProviderClaude] = "conv-claude-99"
+	srv.aiMgr.lastLoginProbeAt = time.Now()
+	srv.aiMgr.cmdBuilder = func(_ context.Context, binary string, args []string, _ string) aiExecProcess {
+		mu.Lock()
+		calls = append(calls, append([]string{binary}, args...))
+		mu.Unlock()
+		return &fakeAIProcess{stdoutLines: []string{"Logged out."}}
+	}
+	srv.aiMgr.mu.Unlock()
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Sign out of Claude -> runs `claude auth logout`, keeps `config.provider == "claude"`, clears conversation ID, marks Claude loggedIn=false
+	resp1, err := http.Post(ts.URL+"/v1/ai/providers/claude:logout", "application/json", nil)
+	if err != nil {
+		t.Fatalf("POST /v1/ai/providers/claude:logout: %v", err)
+	}
+	defer resp1.Body.Close()
+	if resp1.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK from claude:logout, got %d", resp1.StatusCode)
+	}
+	var st1 AIAssistantStatus
+	if err := json.NewDecoder(resp1.Body).Decode(&st1); err != nil {
+		t.Fatalf("decode claude:logout status: %v", err)
+	}
+	if st1.Config.Provider != AIProviderClaude {
+		t.Fatalf("expected selected provider to stay claude after logout, got %q", st1.Config.Provider)
+	}
+	if st1.ActiveConversationID != "" {
+		t.Fatalf("expected activeConversationId cleared, got %q", st1.ActiveConversationID)
+	}
+	for _, p := range st1.Providers {
+		if p.ID == AIProviderClaude && p.LoggedIn {
+			t.Fatalf("expected claude loggedIn=false after logout, got %+v", p)
+		}
+	}
+
+	// 2. Sign out of Codex -> runs `codex logout`
+	resp2, err := http.Post(ts.URL+"/v1/ai/providers/codex:logout", "application/json", nil)
+	if err != nil {
+		t.Fatalf("POST /v1/ai/providers/codex:logout: %v", err)
+	}
+	_ = resp2.Body.Close()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(calls) != 2 {
+		t.Fatalf("expected 2 logout CLI invocations, got %d", len(calls))
+	}
+	if strings.Join(calls[0], " ") != "/mock/bin/mock-claude auth logout" {
+		t.Fatalf("unexpected claude logout args: %v", calls[0])
+	}
+	if strings.Join(calls[1], " ") != "/mock/bin/mock-codex logout" {
+		t.Fatalf("unexpected codex logout args: %v", calls[1])
 	}
 }

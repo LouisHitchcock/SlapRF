@@ -1,6 +1,9 @@
 import { Component } from "../core/component";
 import { Announcer } from "../services/announcer";
-import { sharedAiAssistantService } from "../services/ai_assistant_service";
+import {
+  AiAssistantService,
+  sharedAiAssistantService,
+} from "../services/ai_assistant_service";
 import { ApiClient } from "../services/api_client";
 import {
   capabilitiesSnapshot,
@@ -19,15 +22,23 @@ import {
 import { DiagnosticsSettings } from "../widgets/DiagnosticsSettings";
 import { GateCamSettingsCard } from "../widgets/GateCamSettingsCard";
 import { LapRFEmulatorCard } from "../widgets/LapRFEmulatorCard";
-import { McpSettingsCard } from "../widgets/McpSettingsCard";
+import { AiAssistantSettingsCard, McpSettingsCard } from "../widgets/McpSettingsCard";
 
 /** Settings page: label/description on the left, controls on the right. */
 export class SetupView extends Component {
   private readonly store: AppStore;
+  private readonly aiSvc: AiAssistantService;
 
-  constructor(el: HTMLElement, store: AppStore, api: ApiClient, announcer: Announcer) {
+  constructor(
+    el: HTMLElement,
+    store: AppStore,
+    api: ApiClient,
+    announcer: Announcer,
+    aiSvc: AiAssistantService = sharedAiAssistantService
+  ) {
     super(el);
     this.store = store;
+    this.aiSvc = aiSvc;
 
     el.innerHTML = `
       <div class="settings">
@@ -39,12 +50,20 @@ export class SetupView extends Component {
           <div class="settings-cards" data-slot="source"></div>
         </section>
 
-        <section class="settings-section" data-section-anchor="ai-mcp" data-slot="ai-mcp-section">
+        <section class="settings-section" data-section-anchor="ai-assistant" data-slot="ai-assistant-section">
           <div class="settings-intro">
-            <h2>AI &amp; MCP control</h2>
-            <p>Control pilots, channels, practice sessions, race brackets, hardware links, and USB firmware flashing with natural language via the built-in AI assistant, Claude, Antigravity, Gemini CLI, or ChatGPT.</p>
+            <h2>AI Assistant</h2>
+            <p>Control pilots, channels, practice sessions, race brackets, and hardware links by voice or chat with a local Gemini, Claude, or Codex account.</p>
           </div>
-          <div class="settings-cards" data-slot="ai-mcp"></div>
+          <div class="settings-cards" data-slot="ai-assistant"></div>
+        </section>
+
+        <section class="settings-section" data-section-anchor="mcp" data-slot="mcp-section">
+          <div class="settings-intro">
+            <h2>MCP control</h2>
+            <p>Connect external AI agents such as Antigravity, Claude Desktop, Claude Code, or OpenAI Codex over Streamable HTTP or stdio, or install the standalone SlapRF agent skill.</p>
+          </div>
+          <div class="settings-cards" data-slot="mcp"></div>
         </section>
 
         <section class="settings-section" data-section-anchor="multigp" data-slot="multigp-section">
@@ -105,7 +124,8 @@ export class SetupView extends Component {
       </div>`;
 
     this.adopt(new DataSourceCard(this.slot("source"), store, api));
-    this.adopt(new McpSettingsCard(this.slot("ai-mcp")));
+    this.adopt(new AiAssistantSettingsCard(this.slot("ai-assistant"), aiSvc));
+    this.adopt(new McpSettingsCard(this.slot("mcp"), aiSvc));
     this.adopt(new MultiGPSettingsCard(this.slot("multigp"), store, api));
     this.adopt(new AnnouncerSettings(this.slot("announcer"), announcer));
     this.adopt(new GateCamSettingsCard(this.slot("gatecam")));
@@ -116,11 +136,12 @@ export class SetupView extends Component {
 
     this.onDispose(store.subscribe(["status", "config"], () => this.syncVisibility()));
     this.onDispose(subscribeCapabilities(() => this.syncVisibility()));
+    this.onDispose(aiSvc.subscribe(() => this.syncVisibility()));
     this.syncVisibility();
   }
 
   public onActivate(): void {
-    void sharedAiAssistantService.refreshNow(false);
+    void this.aiSvc.refreshNow(false);
   }
 
   private syncVisibility(): void {
@@ -128,14 +149,19 @@ export class SetupView extends Component {
     const lockedOut = isServerDisconnectedLockout();
     const sim = lockedOut ? false : this.store.simulatorRunning;
     const isLapRF = isLapRFMode(this.store.timingHardwareMode);
+    const aiVisible = caps.portable && this.aiSvc.snapshot.settingsAvailable;
 
     const mgpSec = this.el.querySelector<HTMLElement>('[data-slot="multigp-section"]');
     if (mgpSec) {
       mgpSec.style.display = sim || caps.portable || lockedOut ? "" : "none";
     }
-    const aiSec = this.el.querySelector<HTMLElement>('[data-slot="ai-mcp-section"]');
+    const aiSec = this.el.querySelector<HTMLElement>('[data-slot="ai-assistant-section"]');
     if (aiSec) {
-      aiSec.style.display = caps.portable ? "" : "none";
+      aiSec.style.display = aiVisible ? "" : "none";
+    }
+    const mcpSec = this.el.querySelector<HTMLElement>('[data-slot="mcp-section"]');
+    if (mcpSec) {
+      mcpSec.style.display = caps.portable ? "" : "none";
     }
     const emuSec = this.el.querySelector<HTMLElement>('[data-slot="emulator-section"]');
     if (emuSec) {

@@ -46,7 +46,7 @@ The user is speaking or typing to you from inside the open application window an
    - **Race subtabs** (` + "`view='races'`" + `): ` + "`'directory'`" + `, ` + "`'setup'`" + `, ` + "`'track'`" + `, ` + "`'pilots'`" + `, ` + "`'queue'`" + `, ` + "`'run'`" + `, ` + "`'schedule'`" + `, ` + "`'standings'`" + `, ` + "`'review'`" + `, ` + "`'signals'`" + `, ` + "`'analytics'`" + `, ` + "`'multigp'`" + `.
    - **Practice subtabs** (` + "`view='practice'`" + `): ` + "`'directory'`" + `, ` + "`'track'`" + `, ` + "`'pilots'`" + `, ` + "`'run'`" + `, ` + "`'laps'`" + `, ` + "`'review'`" + `, ` + "`'trends'`" + `, ` + "`'signals'`" + `, ` + "`'analytics'`" + `, ` + "`'ai'`" + `.
    - **GateCam subtabs** (` + "`view='gatecam'`" + `): ` + "`'live'`" + `, ` + "`'passes'`" + `, ` + "`'review'`" + `, ` + "`'stats'`" + `, ` + "`'settings'`" + `.
-   - **Scrollable subsections** (` + "`section=...`" + ` on any view or subtab): Settings (` + "`'datasource'`" + `, ` + "`'ai-mcp'`" + `, ` + "`'multigp'`" + `, ` + "`'announcer'`" + `, ` + "`'gatecam'`" + `, ` + "`'laprf-emulator'`" + `, ` + "`'authentication'`" + `, ` + "`'persistence'`" + `, ` + "`'diagnostics'`" + `), Track (` + "`'track'`" + `, ` + "`'crossing-detector'`" + `, ` + "`'timing-rules'`" + `), Analytics (` + "`'overview'`" + `, ` + "`'lap-comparison'`" + `, ` + "`'section-splits'`" + `, ` + "`'recommendations'`" + `), Network (` + "`'connection'`" + `, ` + "`'topology'`" + `, ` + "`'timer'`" + `), Debug (` + "`'connection'`" + `, ` + "`'self-test'`" + `, ` + "`'status-health'`" + `, ` + "`'monitored-channels'`" + `, ` + "`'signal-noise'`" + `, ` + "`'spectrum-scan'`" + `, ` + "`'serial-console'`" + `, ` + "`'live-log'`" + `), Simulator (` + "`'course'`" + `, ` + "`'pilots'`" + `, ` + "`'boards'`" + `, ` + "`'multigp'`" + `), Flasher (` + "`'reader'`" + `, ` + "`'writer'`" + `, ` + "`'eraser'`" + `).
+   - **Scrollable subsections** (` + "`section=...`" + ` on any view or subtab): Settings (` + "`'datasource'`" + `, ` + "`'ai-assistant'`" + `, ` + "`'mcp'`" + `, ` + "`'multigp'`" + `, ` + "`'announcer'`" + `, ` + "`'gatecam'`" + `, ` + "`'laprf-emulator'`" + `, ` + "`'authentication'`" + `, ` + "`'persistence'`" + `, ` + "`'diagnostics'`" + `), Track (` + "`'track'`" + `, ` + "`'crossing-detector'`" + `, ` + "`'timing-rules'`" + `), Analytics (` + "`'overview'`" + `, ` + "`'lap-comparison'`" + `, ` + "`'section-splits'`" + `, ` + "`'recommendations'`" + `), Network (` + "`'connection'`" + `, ` + "`'topology'`" + `, ` + "`'timer'`" + `), Debug (` + "`'connection'`" + `, ` + "`'self-test'`" + `, ` + "`'status-health'`" + `, ` + "`'monitored-channels'`" + `, ` + "`'signal-noise'`" + `, ` + "`'spectrum-scan'`" + `, ` + "`'serial-console'`" + `, ` + "`'live-log'`" + `), Simulator (` + "`'course'`" + `, ` + "`'pilots'`" + `, ` + "`'boards'`" + `, ` + "`'multigp'`" + `), Flasher (` + "`'reader'`" + `, ` + "`'writer'`" + `, ` + "`'eraser'`" + `).
    - **Race Setup Layout & DAG Pan/Zoom**: Whenever opening or configuring Race Setup, always choose **Visual Nodes** (` + "`setupView='graph'`" + `, selected automatically by ` + "`ui_control`" + ` unless the user explicitly asks for Table format). When asked to show, zoom into, or pan to a specific round, heat, or the pilot roster in Race Setup (e.g. "show me the semifinals", "let's see the finals", "show me the pilot roster", "zoom out to see the whole bracket"), call ` + "`ui_control(action='focus_node', focusNode='semifinals'|'finals'|'pilot roster'|'winners round 1'|'all', setupView='graph', zoom=...)`" + `.
 9. **Fine-Grained Live UI Control (` + "`ui_control`" + ` DOM Inspection & Widget Interaction)**:
    - Whenever the user asks to operate an on-screen button, checkbox, switch, dropdown, table row, topology node, or modal control that does not have a dedicated backend API (or asks you to visually perform it in the UI—for example selecting "All" pilots or toggling individual pilot trace checkboxes on **Signals**, clicking Hub "H1" or timer "T1" on **Network**, scrolling to a lap row and opening its "RSSI" editor in **Review**, clicking "Break" / "Add Break" or "Auto-Label" inside the RSSI editor modal, crossing out / scratching / deleting / clearing laps on **Laps**, or opening a dropdown and selecting an option):
@@ -1413,6 +1413,80 @@ func (s *Server) handleAIProviderLogin(w http.ResponseWriter, r *http.Request) {
 		"started":  true,
 		"authUrl":  authURL,
 	})
+}
+
+func (s *Server) handleAIProviderLogout(w http.ResponseWriter, r *http.Request) {
+	if !s.isAllowedOrigin(r) {
+		http.Error(w, "forbidden origin", http.StatusForbidden)
+		return
+	}
+	rawProv := strings.TrimSpace(r.PathValue("provider"))
+	rawProv = strings.TrimSuffix(rawProv, ":logout")
+	providerID := normalizeAIProvider(AIProviderID(rawProv))
+
+	s.aiMgr.mu.Lock()
+	prov, found := s.aiMgr.providerInfoLocked(providerID)
+	s.aiMgr.mu.Unlock()
+	if !found || !prov.Installed || prov.BinaryPath == "" {
+		writeJSONNoStore(w, http.StatusUnprocessableEntity, map[string]any{
+			"error": fmt.Sprintf("%s CLI is not installed on this machine", providerID),
+		})
+		return
+	}
+
+	var args []string
+	if providerID == AIProviderClaude {
+		args = []string{"auth", "logout"}
+	} else {
+		args = []string{"logout"}
+	}
+
+	logoutCtx, logoutCancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer logoutCancel()
+
+	proc := s.aiMgr.cmdBuilder(logoutCtx, prov.BinaryPath, args, "")
+	stdout, _ := proc.StdoutPipe()
+	stderr, _ := proc.StderrPipe()
+	if err := proc.Start(); err != nil {
+		writeJSONNoStore(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	if stdout != nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(stdout, 16<<10))
+	}
+	if stderr != nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(stderr, 16<<10))
+	}
+	_ = proc.Wait()
+
+	s.aiMgr.clearConversationID(providerID)
+	s.aiMgr.mu.Lock()
+	s.aiMgr.cfg.ExplicitSave = true
+	savedCfg := cloneAIConfig(s.aiMgr.cfg)
+	s.aiMgr.mu.Unlock()
+	if s.aiMgr.store != nil {
+		_ = s.aiMgr.store.PutJSON(storageKeyAIAssistantConfig, savedCfg)
+	}
+	// Update status (for real binaries on disk, re-probe immediately; for synthetic unit-test binaries, mark loggedIn=false)
+	if _, stErr := os.Stat(prov.BinaryPath); stErr == nil {
+		s.aiMgr.mu.Lock()
+		s.aiMgr.lastLoginProbeAt = time.Time{}
+		s.aiMgr.mu.Unlock()
+		s.appLog.Infof("[AI] Signed out local AI provider %s (%s)", prov.Name, prov.BinaryPath)
+		writeJSONNoStore(w, http.StatusOK, s.aiMgr.snapshot(false))
+		return
+	}
+	s.aiMgr.mu.Lock()
+	for i := range s.aiMgr.providers {
+		if s.aiMgr.providers[i].ID == providerID {
+			s.aiMgr.providers[i].LoggedIn = false
+			s.aiMgr.providers[i].Account = ""
+			s.aiMgr.providers[i].Detail = "Signed out."
+		}
+	}
+	s.aiMgr.mu.Unlock()
+	s.appLog.Infof("[AI] Signed out local AI provider %s (%s)", prov.Name, prov.BinaryPath)
+	writeJSONNoStore(w, http.StatusOK, s.aiMgr.snapshot(false))
 }
 
 func (s *Server) handleAIReset(w http.ResponseWriter, r *http.Request) {

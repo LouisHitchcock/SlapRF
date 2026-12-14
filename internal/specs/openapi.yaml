@@ -9740,6 +9740,29 @@ paths:
         "422":
           description: Selected AI CLI binary is not installed on the host machine
 
+  /v1/ai/providers/{provider}:logout:
+    post:
+      tags: [AI & MCP]
+      summary: Sign out and clear saved CLI credentials for an installed local AI provider (`agy`, `claude`, or `codex`)
+      operationId: logoutAiAssistantProvider
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [antigravity, claude, codex]
+      responses:
+        "200":
+          description: Updated In-App AI Assistant status snapshot after signing out
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "422":
+          description: Selected AI CLI binary is not installed on the host machine
+
   /v1/ai/chat:
     post:
       tags: [AI & MCP]

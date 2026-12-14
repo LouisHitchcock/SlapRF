@@ -122,7 +122,7 @@ type UICommandRequest struct {
 	Tab         string             `json:"tab,omitempty"`         // Optional subtab ("directory", "setup", "pilots", "track", "queue", "run", "schedule", "standings", "review", "signals", "analytics", "multigp")
 	Stage       int                `json:"stage,omitempty"`       // Optional 1-based race stage number
 	SlotIndex   *int               `json:"slotIndex,omitempty"`   // Optional 1-based pilot slot index when navigating to "pilot"
-	Section     string             `json:"section,omitempty"`     // Optional section anchor (e.g. "datasource", "ai-mcp", "multigp", "announcer", "gatecam", "authentication", "persistence", "diagnostics")
+	Section     string             `json:"section,omitempty"`     // Optional section anchor (e.g. "datasource", "ai-assistant", "mcp", "multigp", "announcer", "gatecam", "authentication", "persistence", "diagnostics")
 	FocusNode   string             `json:"focusNode,omitempty"`   // Optional Race Setup node/round/heat/roster target to pan, zoom, or horizontally scroll into center focus (e.g. "semifinals", "finals", "pilot roster", "winners round 1", "all")
 	SetupView   string             `json:"setupView,omitempty"`   // Optional Race Setup view mode override: "graph" (DAG) or "table"
 	Zoom        *float64           `json:"zoom,omitempty"`        // Optional explicit DAG camera zoom factor (0.25..2.0) when focusing a node

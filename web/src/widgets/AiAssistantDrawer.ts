@@ -446,7 +446,7 @@ export class AiAssistantDrawer extends Component {
     if (!snap.available || !snap.config.enabled) return;
 
     if (this.isSelectedProviderCutOff(snap)) {
-      navigateToRouteSection("setup", "ai-mcp");
+      navigateToRouteSection("setup", "ai-assistant");
       return;
     }
 
@@ -654,7 +654,7 @@ export class AiAssistantDrawer extends Component {
           window.setTimeout(() => this.chatInputEl.focus(), 16);
         }
       } else if (this.isSelectedProviderCutOff(snap)) {
-        navigateToRouteSection("setup", "ai-mcp");
+        navigateToRouteSection("setup", "ai-assistant");
       } else if (snap.drawerOpen) {
         this.toggleChatVoiceDictation();
       } else {
@@ -758,7 +758,7 @@ export class AiAssistantDrawer extends Component {
         void this.svc.resetChat();
       } else if (act === "settings") {
         this.svc.closeDrawer();
-        navigateToRouteSection("setup", "ai-mcp");
+        navigateToRouteSection("setup", "ai-assistant");
       }
       return;
     }

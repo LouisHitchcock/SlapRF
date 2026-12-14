@@ -86,6 +86,8 @@ export interface AIChatMessage {
 export interface AIAssistantSnapshot {
   supported: boolean;
   available: boolean;
+  /** True when the Settings -> AI Assistant section should be shown (either >=1 provider signed in, or user just signed out during this session so they can sign back in). */
+  settingsAvailable: boolean;
   loaded: boolean;
   config: AIAssistantConfig;
   providers: AIProviderInfo[];
@@ -100,6 +102,7 @@ export interface AIAssistantSnapshot {
   voiceError: string;
   audioOutput: AIAudioOutputSnapshot;
   loggingInProvider: AIProviderID | null;
+  loggingOutProvider: AIProviderID | null;
 }
 
 export interface VoiceSessionFinishPolicy {
@@ -212,6 +215,8 @@ export class AiAssistantService {
   private interimTranscript = "";
   private voiceError = "";
   private loggingInProvider: AIProviderID | null = null;
+  private loggingOutProvider: AIProviderID | null = null;
+  private signedOutInSession = false;
   private loginPollTimer: number | null = null;
 
   private syncedOnce = false;
@@ -350,10 +355,14 @@ export class AiAssistantService {
   public get snapshot(): AIAssistantSnapshot {
     const eligible = this.isRuntimeEligible();
     const supported = eligible && this.serverSupported;
+    const anyInstalled = this.providers.some((p) => p.installed);
     const available = supported && this.providers.some((p) => p.installed && p.loggedIn);
+    const settingsAvailable =
+      available || (supported && this.signedOutInSession && anyInstalled);
     return {
       supported,
       available,
+      settingsAvailable,
       loaded: this.loaded,
       config: { ...this.config },
       providers: this.providers.map((p) => ({ ...p })),
@@ -368,6 +377,7 @@ export class AiAssistantService {
       voiceError: this.voiceError,
       audioOutput: this.audioOutput.snapshot,
       loggingInProvider: this.loggingInProvider,
+      loggingOutProvider: this.loggingOutProvider,
     };
   }
 
@@ -519,6 +529,35 @@ export class AiAssistantService {
       window.clearTimeout(this.loginPollTimer);
     }
     this.loginPollTimer = null;
+  }
+
+  public async logoutProvider(provider: AIProviderID): Promise<void> {
+    if (!this.isRuntimeEligible() || this.loggingOutProvider) return;
+    this.stopLoginPoll();
+    if (this.loggingInProvider === provider) {
+      this.loggingInProvider = null;
+    }
+    if (this.config.provider === provider) {
+      this.cancelActive();
+    }
+    this.loggingOutProvider = provider;
+    this.emit();
+    try {
+      const res = await fetch(resolveBackendUrl(`/v1/ai/providers/${provider}:logout`), {
+        method: "POST",
+      });
+      if (!res.ok) {
+        return;
+      }
+      this.signedOutInSession = true;
+      const data = (await res.json()) as AIAssistantStatusResponse;
+      this.applyServerStatus(data);
+    } catch {
+      // Ignore transient network error
+    } finally {
+      this.loggingOutProvider = null;
+      this.emit();
+    }
   }
 
   public async updateConfig(patch: Partial<AIAssistantConfig>): Promise<void> {

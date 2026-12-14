@@ -894,6 +894,10 @@ func (s *Server) RegisterAPIRoutes(mux *http.ServeMux) {
 			s.handleAIProviderLogin(w, r)
 			return
 		}
+		if strings.HasSuffix(raw, ":logout") {
+			s.handleAIProviderLogout(w, r)
+			return
+		}
 		http.NotFound(w, r)
 	})
 	mux.HandleFunc("POST /v1/ai/chat", s.handleAIChatStream)

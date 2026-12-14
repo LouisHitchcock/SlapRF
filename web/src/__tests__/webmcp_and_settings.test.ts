@@ -24,10 +24,11 @@ import { AppStore } from "../state/store";
 import { Sidebar } from "../layout/Sidebar";
 import { RacesView } from "../views/RacesView";
 import { PracticeView } from "../views/PracticeView";
+import { SetupView } from "../views/SetupView";
 import { PracticeReviewTab } from "../views/live/PracticeReviewTab";
 import { PilotPanel } from "../views/live/PilotPanel";
 import { AiAssistantDrawer } from "../widgets/AiAssistantDrawer";
-import { McpSettingsCard } from "../widgets/McpSettingsCard";
+import { AiAssistantSettingsCard, McpSettingsCard } from "../widgets/McpSettingsCard";
 import { UIInspectResult, UIInteractResult } from "../services/ui_dom_controller";
 import {
   describe,
@@ -428,20 +429,23 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       expect(aiSvc.snapshot.available).toBe(false);
 
       const hostRoot = mountHtml(
-        `<aside class="sidebar" data-sidebar></aside><div data-card></div><div data-drawer></div>`
+        `<aside class="sidebar" data-sidebar></aside><div data-ai-card></div><div data-mcp-card></div><div data-drawer></div>`
       );
       const sidebarEl = hostRoot.querySelector<HTMLElement>("[data-sidebar]")!;
-      const portableSettingsEl = hostRoot.querySelector<HTMLElement>("[data-card]")!;
+      const aiSettingsEl = hostRoot.querySelector<HTMLElement>("[data-ai-card]")!;
+      const mcpSettingsEl = hostRoot.querySelector<HTMLElement>("[data-mcp-card]")!;
       const drawerEl = hostRoot.querySelector<HTMLElement>("[data-drawer]")!;
 
       const sidebar = new Sidebar(sidebarEl, store, router, aiSvc);
-      const portableCard = new McpSettingsCard(portableSettingsEl, aiSvc);
+      const aiCard = new AiAssistantSettingsCard(aiSettingsEl, aiSvc);
+      const portableCard = new McpSettingsCard(mcpSettingsEl, aiSvc);
       const drawer = new AiAssistantDrawer(drawerEl, aiSvc);
 
       // Not tucked under sidebar Theme anymore; floating orb stays hidden until signed into Antigravity or Claude
       expect(sidebarEl.querySelector('[data-testid="sidebar-ai-dock"]')).toBe(null);
       expect(drawerEl.hidden).toBe(true);
-      expect(portableSettingsEl.querySelector('[data-testid="inapp-ai-settings-section"]')).toBe(null);
+      expect(aiSettingsEl.querySelector('[data-testid="inapp-ai-settings-section"]')).toBe(null);
+      expect(mcpSettingsEl.querySelector('[data-testid="mcp-settings-card"]') !== null).toBe(true);
 
       // 3. Sign into Antigravity -> subtle Microphone Circle appears automatically underneath Sidebar Theme!
       agyLoggedIn = true;
@@ -450,7 +454,7 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       expect(drawerEl.hidden).toBe(false);
       expect(drawerEl.getAttribute("aria-label")).toBe("AI Assistant");
       expect(drawerEl.textContent?.includes("SlapRF AI")).toBe(false);
-      expect(portableSettingsEl.querySelector('[data-testid="inapp-ai-settings-section"]') !== null).toBe(true);
+      expect(aiSettingsEl.querySelector('[data-testid="inapp-ai-settings-section"]') !== null).toBe(true);
 
       // No bottom drag handle; orb view is visible by default with centered mic icon, while chat window is hidden
       expect(drawerEl.querySelector("[data-ai-drag-handle]")).toBe(null);
@@ -495,6 +499,7 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       expect(orbView.hidden).toBe(false);
 
       drawer.destroy();
+      aiCard.destroy();
       portableCard.destroy();
       sidebar.destroy();
     } finally {
@@ -774,8 +779,9 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       await aiSvc.refreshNow(true);
       await audioOut.refreshDevices(false);
 
-      const host = mountHtml(`<div data-card></div><div data-drawer></div>`);
-      const card = new McpSettingsCard(host.querySelector("[data-card]")!, aiSvc);
+      const host = mountHtml(`<div data-ai-card></div><div data-mcp-card></div><div data-drawer></div>`);
+      const aiCard = new AiAssistantSettingsCard(host.querySelector("[data-ai-card]")!, aiSvc);
+      const card = new McpSettingsCard(host.querySelector("[data-mcp-card]")!, aiSvc);
       const drawer = new AiAssistantDrawer(host.querySelector("[data-drawer]")!, aiSvc);
 
       // Audio output selector lives strictly in Settings (never inside the floating orb overlay); SKILL.md controls rendered
@@ -825,6 +831,7 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       expect(appliedSinks.includes("usb-headset-1")).toBe(true);
 
       drawer.destroy();
+      aiCard.destroy();
       card.destroy();
     } finally {
       playSpy.restore();
@@ -2202,6 +2209,13 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
           headers: { "Content-Type": "application/json" },
         });
       }
+      if (url.endsWith("/v1/ai/providers/claude:logout") && method === "POST") {
+        claudeLoggedIn = false;
+        return new Response(JSON.stringify(buildStatus()), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
       return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
     }) as typeof window.fetch);
 
@@ -2212,19 +2226,41 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       const aiSvc = new AiAssistantService();
       await aiSvc.refreshNow(true);
 
-      const host = mountHtml(
-        `<div class="settings-cards" data-slot="ai-mcp"></div><div data-drawer></div>`
+      const store = makeStore();
+      const api = makeMockApiClient() as unknown as ApiClient;
+      const announcer = new Announcer(store);
+      const host = mountHtml(`<div data-setup></div><div data-drawer></div>`);
+      const setupView = new SetupView(
+        host.querySelector<HTMLElement>("[data-setup]")!,
+        store,
+        api,
+        announcer,
+        aiSvc
       );
-      const card = new McpSettingsCard(host.querySelector('[data-slot="ai-mcp"]')!, aiSvc);
       const drawerEl = host.querySelector<HTMLElement>("[data-drawer]")!;
       const drawer = new AiAssistantDrawer(drawerEl, aiSvc);
 
-      // Only 3 `.card` boxes render at any moment: AI Assistant -> ONLY the selected provider (Gemini) -> Native MCP
-      const cards = Array.from(host.querySelectorAll('[data-slot="ai-mcp"] .card'));
-      expect(cards.length).toBe(3);
-      expect(cards[0].getAttribute("data-testid")).toBe("inapp-ai-settings-section");
-      expect(cards[1].getAttribute("data-testid")).toBe("ai-provider-card-antigravity");
-      expect(cards[2].getAttribute("data-testid")).toBe("mcp-settings-card");
+      // AI Assistant and MCP control are two distinct top-level `.settings-section` blocks
+      const aiSection = host.querySelector<HTMLElement>('[data-section-anchor="ai-assistant"]')!;
+      const mcpSection = host.querySelector<HTMLElement>('[data-section-anchor="mcp"]')!;
+      expect(aiSection !== null).toBe(true);
+      expect(mcpSection !== null).toBe(true);
+      expect(host.querySelector('[data-section-anchor="ai-mcp"]')).toBe(null);
+      expect(aiSection.querySelector("h2")?.textContent).toBe("AI Assistant");
+      expect(mcpSection.querySelector("h2")?.textContent).toBe("MCP control");
+      expect(aiSection.style.display).toBe("");
+      expect(mcpSection.style.display).toBe("");
+
+      // AI Assistant section renders AI Assistant card + ONLY the selected provider (Gemini), while MCP control renders Native MCP card
+      const aiCards = Array.from(aiSection.querySelectorAll('[data-slot="ai-assistant"] .card'));
+      expect(aiCards.length).toBe(2);
+      expect(aiCards[0].getAttribute("data-testid")).toBe("inapp-ai-settings-section");
+      expect(aiCards[1].getAttribute("data-testid")).toBe("ai-provider-card-antigravity");
+      expect(
+        aiSection.querySelector('[data-testid="ai-provider-logout-antigravity"]') !== null
+      ).toBe(true);
+      expect(aiSection.querySelector('[data-testid="mcp-settings-card"]')).toBe(null);
+      expect(mcpSection.querySelector('[data-testid="mcp-settings-card"]') !== null).toBe(true);
       expect(host.querySelector('[data-testid="ai-provider-card-claude"]')).toBe(null);
 
       // Active AI backend chooser shows ONLY detected providers (Codex is NOT installed yet -> NO Codex option!)
@@ -2289,7 +2325,17 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       expect(host.querySelector('[data-testid="ai-provider-badge-claude"]')?.textContent).toBe(
         "Active"
       );
+      expect(host.querySelector('[data-testid="ai-provider-logout-claude"]') !== null).toBe(true);
       expect(drawerEl.classList.contains("is-provider-cutoff")).toBe(false);
+
+      // Click `Sign out` inside the Claude box -> calls POST /v1/ai/providers/claude:logout, flips to `Sign in with Claude`, and cuts off mic orb!
+      host.querySelector<HTMLButtonElement>('[data-testid="ai-provider-logout-claude"]')!.click();
+      await new Promise<void>((r) => window.setTimeout(r, 20));
+      expect(claudeLoggedIn).toBe(false);
+      expect(aiSvc.snapshot.config.provider).toBe("claude");
+      expect(host.querySelector('[data-testid="ai-provider-logout-claude"]')).toBe(null);
+      expect(host.querySelector('[data-testid="ai-provider-login-claude"]') !== null).toBe(true);
+      expect(drawerEl.classList.contains("is-provider-cutoff")).toBe(true);
 
       // Toggling AI Assistant OFF hides the selected provider box and sub-options; toggling ON restores it
       const enableToggle = host.querySelector<HTMLInputElement>(
@@ -2302,7 +2348,7 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       expect(host.querySelector('[data-testid="ai-provider-option-antigravity"]')).toBe(null);
       expect(host.querySelector('[data-testid="inapp-ai-speak-toggle"]')).toBe(null);
       expect(host.querySelector('[data-testid="inapp-ai-settings-section"]') !== null).toBe(true);
-      expect(host.querySelector('[data-testid="mcp-settings-card"]') !== null).toBe(true);
+      expect(mcpSection.querySelector('[data-testid="mcp-settings-card"]') !== null).toBe(true);
 
       const reEnableToggle = host.querySelector<HTMLInputElement>(
         '[data-testid="inapp-ai-enable-toggle"]'
@@ -2312,7 +2358,7 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       await new Promise<void>((r) => window.setTimeout(r, 10));
       expect(host.querySelector('[data-testid="ai-provider-card-claude"]') !== null).toBe(true);
 
-      // Detect Codex signed in -> switch to Codex -> Active; then simulate external Codex logout -> refresh detects logout, shows Sign in with Codex & strikethrough mic!
+      // Detect Codex signed in -> switch to Codex -> Active + Sign out; then simulate external Codex logout -> refresh detects logout, shows Sign in with Codex & strikethrough mic!
       codexInstalled = true;
       codexLoggedIn = true;
       await aiSvc.refreshNow(true);
@@ -2326,6 +2372,7 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       expect(host.querySelector('[data-testid="ai-provider-badge-codex"]')?.textContent).toBe(
         "Active"
       );
+      expect(host.querySelector('[data-testid="ai-provider-logout-codex"]') !== null).toBe(true);
       expect(drawerEl.classList.contains("is-provider-cutoff")).toBe(false);
 
       // User logs out of Codex externally and refreshes Settings
@@ -2337,7 +2384,7 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       expect(drawerEl.querySelector("[data-ai-mic-icon] line") !== null).toBe(true);
 
       drawer.destroy();
-      card.destroy();
+      setupView.destroy();
     } finally {
       fetchSpy.restore();
       if (prevSaved === null) {

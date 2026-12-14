@@ -124,10 +124,23 @@ func (p *osExecProcess) Wait() error                        { return p.cmd.Wait(
 
 type aiCommandBuilder func(ctx context.Context, binary string, args []string, dir string) aiExecProcess
 
+func sanitizePromptForBinary(binaryPath, prompt string) string {
+	lower := strings.ToLower(binaryPath)
+	if runtime.GOOS == "windows" && (strings.HasSuffix(lower, ".cmd") || strings.HasSuffix(lower, ".bat")) {
+		// Windows `cmd.exe` batch shims (such as `%APPDATA%\npm\claude.cmd`) truncate argv at literal CR/LF characters.
+		flat := strings.ReplaceAll(prompt, "\r\n", " ")
+		flat = strings.ReplaceAll(flat, "\n", " ")
+		flat = strings.ReplaceAll(flat, "\r", " ")
+		return strings.TrimSpace(flat)
+	}
+	return prompt
+}
+
 func defaultAICommandBuilder(ctx context.Context, binary string, args []string, dir string) aiExecProcess {
 	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "NO_COLOR=1", "TERM=dumb")
+	configureAIBackgroundCmd(cmd)
 	return &osExecProcess{cmd: cmd}
 }
 
@@ -179,17 +192,29 @@ func extraCLIPaths() []string {
 	if home != "" {
 		dirs = append(dirs,
 			filepath.Join(home, ".local", "bin"),
+			filepath.Join(home, ".antigravity", "bin"),
+			filepath.Join(home, ".claude", "local"),
+			filepath.Join(home, ".claude", "bin"),
 			filepath.Join(home, "bin"),
 			filepath.Join(home, ".npm-global", "bin"),
 		)
 		if runtime.GOOS == "windows" {
+			if appData := os.Getenv("APPDATA"); appData != "" {
+				dirs = append(dirs, filepath.Join(appData, "npm"))
+			}
 			if localApp := os.Getenv("LOCALAPPDATA"); localApp != "" {
 				dirs = append(dirs,
 					filepath.Join(localApp, "Programs", "Antigravity", "bin"),
+					filepath.Join(localApp, "Antigravity", "bin"),
 					filepath.Join(localApp, "Programs", "claude"),
+					filepath.Join(localApp, "Programs", "Claude"),
+					filepath.Join(localApp, "Microsoft", "WinGet", "Links"),
 				)
 			}
 		}
+	}
+	if runtime.GOOS == "darwin" {
+		dirs = append(dirs, "/Applications/Antigravity.app/Contents/Resources/app/bin")
 	}
 	if runtime.GOOS != "windows" {
 		dirs = append(dirs, "/usr/local/bin", "/opt/homebrew/bin", "/usr/bin")
@@ -228,7 +253,9 @@ func probeCLIVersion(binPath string) string {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, binPath, "--version").CombinedOutput()
+	cmd := exec.CommandContext(ctx, binPath, "--version")
+	configureAIBackgroundCmd(cmd)
+	out, err := cmd.CombinedOutput()
 	if err != nil && len(out) == 0 {
 		return ""
 	}
@@ -245,7 +272,9 @@ func probeAgyLogin(binPath string) (bool, string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, binPath, "login", "--status").CombinedOutput()
+	cmd := exec.CommandContext(ctx, binPath, "login", "--status")
+	configureAIBackgroundCmd(cmd)
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return false, ""
 	}
@@ -270,7 +299,9 @@ func probeClaudeLogin(binPath string) (bool, string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, binPath, "auth", "status").CombinedOutput()
+	cmd := exec.CommandContext(ctx, binPath, "auth", "status")
+	configureAIBackgroundCmd(cmd)
+	out, err := cmd.CombinedOutput()
 	if len(out) == 0 && err != nil {
 		return false, ""
 	}
@@ -556,6 +587,7 @@ func (m *aiAssistantManager) ensureAgyMCPRegistered(ctx context.Context, agyBin,
 	cCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(cCtx, agyBin, args...)
+	configureAIBackgroundCmd(cmd)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		m.appLog.Warnf("[AI] agy mcp add slaprf %s warning: %v (%s)", mcpURL, err, strings.TrimSpace(string(out)))
 		return
@@ -740,6 +772,7 @@ func (s *Server) handleAIChatStream(w http.ResponseWriter, r *http.Request) {
 	s.appLog.Infof("[AI] Running prompt via %s (%s): %q (resume=%q)", provInfo.Name, provInfo.BinaryPath, prompt, prevConvID)
 	t0 := time.Now()
 
+	effectivePrompt = sanitizePromptForBinary(provInfo.BinaryPath, effectivePrompt)
 	switch providerID {
 	case AIProviderAntigravity:
 		s.aiMgr.runAntigravityStream(runCtx, provInfo.BinaryPath, workDir, mcpURL, authHeader, effort, model, prevConvID, effectivePrompt, t0, emitSSE)

@@ -28,6 +28,7 @@ import { AiAssistantSettingsCard, McpSettingsCard } from "../widgets/McpSettings
 export class SetupView extends Component {
   private readonly store: AppStore;
   private readonly aiSvc: AiAssistantService;
+  private readonly mcpCard: McpSettingsCard;
 
   constructor(
     el: HTMLElement,
@@ -60,8 +61,8 @@ export class SetupView extends Component {
 
         <section class="settings-section" data-section-anchor="mcp" data-slot="mcp-section">
           <div class="settings-intro">
-            <h2>MCP control</h2>
-            <p>Connect external AI agents such as Antigravity, Claude Desktop, Claude Code, or OpenAI Codex over Streamable HTTP or stdio, or install the standalone SlapRF agent skill.</p>
+            <h2>MCP server</h2>
+            <p>Host SlapRF's local Model Context Protocol server and connect installed desktop AI apps in one click.</p>
           </div>
           <div class="settings-cards" data-slot="mcp"></div>
         </section>
@@ -125,7 +126,7 @@ export class SetupView extends Component {
 
     this.adopt(new DataSourceCard(this.slot("source"), store, api));
     this.adopt(new AiAssistantSettingsCard(this.slot("ai-assistant"), aiSvc));
-    this.adopt(new McpSettingsCard(this.slot("mcp"), aiSvc));
+    this.mcpCard = this.adopt(new McpSettingsCard(this.slot("mcp"), aiSvc));
     this.adopt(new MultiGPSettingsCard(this.slot("multigp"), store, api));
     this.adopt(new AnnouncerSettings(this.slot("announcer"), announcer));
     this.adopt(new GateCamSettingsCard(this.slot("gatecam")));
@@ -142,6 +143,7 @@ export class SetupView extends Component {
 
   public onActivate(): void {
     void this.aiSvc.refreshNow(false);
+    void this.mcpCard.refresh();
   }
 
   private syncVisibility(): void {

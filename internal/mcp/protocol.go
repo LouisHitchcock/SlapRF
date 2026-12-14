@@ -300,6 +300,21 @@ func (s *Server) Events() *EventBroker {
 	return s.events
 }
 
+// ToolCount returns the total number of registered MCP tools.
+func (s *Server) ToolCount() int {
+	return len(s.tools)
+}
+
+// DropAllSessions closes any active Streamable HTTP / SSE client sessions when the server is stopped in Settings.
+func (s *Server) DropAllSessions() {
+	s.sessMu.Lock()
+	for id, sess := range s.sessions {
+		delete(s.sessions, id)
+		sess.closeAll()
+	}
+	s.sessMu.Unlock()
+}
+
 func (s *Server) registerTool(t Tool) {
 	if t.InputSchema == nil {
 		t.InputSchema = objSchema(nil)

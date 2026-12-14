@@ -41,6 +41,7 @@ const SECTION_ANCHOR_ALIASES: Readonly<Record<string, readonly string[]>> = {
   codex: ["ai-assistant", "mcp"],
   antigravity: ["ai-assistant", "mcp"],
   mcp: ["mcp", "ai-assistant"],
+  "mcp-server": ["mcp"],
   "mcp-control": ["mcp"],
   skill: ["mcp"],
   server: ["datasource"],

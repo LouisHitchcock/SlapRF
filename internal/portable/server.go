@@ -138,6 +138,7 @@ type Server struct {
 	gatecamSrv *gatecam.Server
 	stream     *streamHub
 	mcpSrv     *mcp.Server
+	mcpMgr     *mcpServerManager
 	aiMgr      *aiAssistantManager
 
 	usbTransport     *slaprfusb.Transport
@@ -629,6 +630,21 @@ func NewServer(cfg Config) *Server {
 	})
 
 	// Build internal `/v1/*` mux and attach native MCP server (`POST`/`GET`/`DELETE /mcp` + `stdio`)
+	s.mcpMgr = newMCPServerManager(
+		s.store,
+		appLogger,
+		func() int {
+			if s.mcpSrv != nil {
+				return s.mcpSrv.ToolCount()
+			}
+			return 41
+		},
+		func() {
+			if s.mcpSrv != nil {
+				s.mcpSrv.DropAllSessions()
+			}
+		},
+	)
 	coreAPIMux := http.NewServeMux()
 	s.RegisterAPIRoutes(coreAPIMux)
 	s.mcpSrv = mcp.NewServer(mcp.Config{
@@ -905,6 +921,9 @@ func (s *Server) RegisterAPIRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/ai/tts/prewarm", s.handleAITTSPrewarm)
 	mux.HandleFunc("POST /v1/ai:reset", s.handleAIReset)
 	mux.HandleFunc("POST /v1/ai:cancel", s.handleAICancel)
+	mux.HandleFunc("GET /v1/mcp/status", s.handleMCPStatus)
+	mux.HandleFunc("PUT /v1/mcp/config", s.handleMCPConfig)
+	mux.HandleFunc("POST /v1/mcp/clients/{clientId}", s.handleMCPClientAction)
 	mcp.RegisterSpecRoutes(mux)
 
 	// SlapRF Bluetooth LE Hub
@@ -983,8 +1002,9 @@ func (s *Server) Handler() http.Handler {
 	apiMux := http.NewServeMux()
 	s.RegisterAPIRoutes(apiMux)
 	if s.mcpSrv != nil {
-		apiMux.Handle("/mcp", s.mcpSrv)
-		apiMux.Handle("/mcp/", s.mcpSrv)
+		mcpHandler := s.serveMCPHandler()
+		apiMux.Handle("/mcp", mcpHandler)
+		apiMux.Handle("/mcp/", mcpHandler)
 	}
 
 	if s.cfg.StaticFS == nil {

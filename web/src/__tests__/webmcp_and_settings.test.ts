@@ -296,11 +296,14 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       const wrap = mountHtml(`<div></div>`);
       const card = new McpSettingsCard(wrap, aiSvc);
       expect(wrap.querySelector('[data-testid="mcp-settings-card"]') !== null).toBe(true);
+      expect(wrap.querySelector('[data-testid="mcp-server-enable-toggle"]') !== null).toBe(true);
       expect(wrap.querySelector('[data-testid="webmcp-status-badge"]')).toBe(null);
+      expect(wrap.querySelector('[data-testid="mcp-skill-snippet"]')).toBe(null);
+      expect(wrap.querySelector('[data-testid="download-skill-md-link"]')).toBe(null);
       expect(wrap.textContent?.includes("chrome://flags/#enable-webmcp-testing")).toBe(false);
       expect(wrap.textContent?.includes("claude mcp add")).toBe(false);
       expect(wrap.textContent?.includes("agy mcp add")).toBe(false);
-      expect(wrap.textContent?.includes("slaprf mcp")).toBe(true);
+      expect(wrap.textContent?.includes("slaprf skill install")).toBe(false);
       card.destroy();
     } finally {
       fetchSpy.restore();
@@ -784,12 +787,10 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       const card = new McpSettingsCard(host.querySelector("[data-mcp-card]")!, aiSvc);
       const drawer = new AiAssistantDrawer(host.querySelector("[data-drawer]")!, aiSvc);
 
-      // Audio output selector lives strictly in Settings (never inside the floating orb overlay); SKILL.md controls rendered
+      // Audio output selector lives strictly in Settings (never inside the floating orb overlay); no SKILL.md clutter in MCP server card
       expect(host.querySelector('[data-testid="ai-drawer-audio-bar"]')).toBe(null);
-      expect(host.querySelector('[data-testid="mcp-skill-snippet"]') !== null).toBe(true);
-      expect(host.querySelector('[data-testid="download-skill-md-link"]')?.getAttribute("href")).toBe(
-        "/v1/specs/SKILL.md"
-      );
+      expect(host.querySelector('[data-testid="mcp-skill-snippet"]')).toBe(null);
+      expect(host.querySelector('[data-testid="download-skill-md-link"]')).toBe(null);
 
       // Plug in a second audio output (USB Racing Headset) -> Output dropdown appears in Settings!
       mockDevices = [
@@ -2240,14 +2241,14 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       const drawerEl = host.querySelector<HTMLElement>("[data-drawer]")!;
       const drawer = new AiAssistantDrawer(drawerEl, aiSvc);
 
-      // AI Assistant and MCP control are two distinct top-level `.settings-section` blocks
+      // AI Assistant and MCP server are two distinct top-level `.settings-section` blocks
       const aiSection = host.querySelector<HTMLElement>('[data-section-anchor="ai-assistant"]')!;
       const mcpSection = host.querySelector<HTMLElement>('[data-section-anchor="mcp"]')!;
       expect(aiSection !== null).toBe(true);
       expect(mcpSection !== null).toBe(true);
       expect(host.querySelector('[data-section-anchor="ai-mcp"]')).toBe(null);
       expect(aiSection.querySelector("h2")?.textContent).toBe("AI Assistant");
-      expect(mcpSection.querySelector("h2")?.textContent).toBe("MCP control");
+      expect(mcpSection.querySelector("h2")?.textContent).toBe("MCP server");
       expect(aiSection.style.display).toBe("");
       expect(mcpSection.style.display).toBe("");
 
@@ -2385,6 +2386,158 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
 
       drawer.destroy();
       setupView.destroy();
+    } finally {
+      fetchSpy.restore();
+      if (prevSaved === null) {
+        window.localStorage.removeItem("slaprf.backend.url");
+      } else {
+        window.localStorage.setItem("slaprf.backend.url", prevSaved);
+      }
+      await probeCapabilities();
+    }
+  });
+
+  it("toggles local MCP server Running/Stopped and connects/disconnects detected desktop AI apps in one click", async () => {
+    const prevSaved = window.localStorage.getItem("slaprf.backend.url");
+    let mcpEnabled = true;
+    let claudeCodeConnected = true;
+    let claudeDesktopConnected = false;
+
+    const buildMcpStatus = () => ({
+      enabled: mcpEnabled,
+      endpoint: "http://127.0.0.1:8090/mcp",
+      toolCount: 41,
+      clients: [
+        {
+          id: "antigravity",
+          name: "Antigravity",
+          transport: "http",
+          installed: true,
+          connected: true,
+          detail: "Connected over Streamable HTTP (/mcp).",
+        },
+        {
+          id: "claude-code",
+          name: "Claude Code",
+          transport: "http",
+          installed: true,
+          connected: claudeCodeConnected,
+          detail: claudeCodeConnected
+            ? "Connected over Streamable HTTP (/mcp)."
+            : "Connects over Streamable HTTP (/mcp).",
+        },
+        {
+          id: "claude-desktop",
+          name: "Claude Desktop",
+          transport: "stdio",
+          installed: true,
+          connected: claudeDesktopConnected,
+          detail: claudeDesktopConnected
+            ? "Connected via local stdio bridge · Set Always allow in Claude Settings → Connectors."
+            : "Connects via local stdio bridge (slaprf mcp).",
+          needsRestart: true,
+        },
+        {
+          id: "codex",
+          name: "OpenAI Codex",
+          transport: "http",
+          installed: false,
+          connected: false,
+          detail: "Connects over Streamable HTTP (/mcp).",
+        },
+      ],
+    });
+
+    const fetchSpy = spyOn(window, "fetch");
+    fetchSpy.mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method || "GET").toUpperCase();
+      if (url.endsWith("/v1/capabilities")) {
+        return new Response(
+          JSON.stringify({
+            portable: true,
+            version: "v2.5.0",
+            hostname: "race-desk",
+            storageBackend: "bbolt",
+            nativeEngine: true,
+            nativeUsb: true,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.endsWith("/v1/mcp/status")) {
+        return new Response(JSON.stringify(buildMcpStatus()), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/v1/mcp/config") && method === "PUT") {
+        const body = JSON.parse(String(init?.body || "{}")) as { enabled?: boolean };
+        mcpEnabled = Boolean(body.enabled);
+        return new Response(JSON.stringify(buildMcpStatus()), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/v1/mcp/clients/claude-desktop:connect") && method === "POST") {
+        claudeDesktopConnected = true;
+        return new Response(JSON.stringify(buildMcpStatus()), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/v1/mcp/clients/claude-code:disconnect") && method === "POST") {
+        claudeCodeConnected = false;
+        return new Response(JSON.stringify(buildMcpStatus()), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+    }) as typeof window.fetch);
+
+    try {
+      window.localStorage.removeItem("slaprf.backend.url");
+      await probeCapabilities();
+
+      const host = mountHtml(`<div data-mcp></div>`);
+      const card = new McpSettingsCard(host.querySelector<HTMLElement>("[data-mcp]")!);
+      await card.refresh();
+
+      // Only installed apps render (Codex is not installed -> omitted)
+      expect(host.querySelector('[data-testid="mcp-client-row-antigravity"]') !== null).toBe(true);
+      expect(host.querySelector('[data-testid="mcp-client-row-claude-code"]') !== null).toBe(true);
+      expect(host.querySelector('[data-testid="mcp-client-row-claude-desktop"]') !== null).toBe(true);
+      expect(host.querySelector('[data-testid="mcp-client-row-codex"]')).toBe(null);
+
+      // Connect Claude Desktop -> flips to Connected + Disconnect button + Restart hint
+      host.querySelector<HTMLButtonElement>('[data-testid="mcp-client-connect-claude-desktop"]')!.click();
+      await new Promise<void>((r) => window.setTimeout(r, 20));
+      expect(host.querySelector('[data-testid="mcp-client-badge-claude-desktop"]')?.textContent).toBe(
+        "Connected"
+      );
+      expect(host.querySelector('[data-testid="mcp-client-disconnect-claude-desktop"]') !== null).toBe(
+        true
+      );
+      expect(host.textContent?.includes("Restart Claude Desktop to apply")).toBe(true);
+
+      // Disconnect Claude Code -> flips to Not connected + Connect button
+      host.querySelector<HTMLButtonElement>('[data-testid="mcp-client-disconnect-claude-code"]')!.click();
+      await new Promise<void>((r) => window.setTimeout(r, 20));
+      expect(host.querySelector('[data-testid="mcp-client-badge-claude-code"]')?.textContent).toBe(
+        "Not connected"
+      );
+      expect(host.querySelector('[data-testid="mcp-client-connect-claude-code"]') !== null).toBe(true);
+
+      // Stop Local MCP server -> badge becomes Stopped and endpoint row hides
+      const toggle = host.querySelector<HTMLInputElement>('[data-testid="mcp-server-enable-toggle"]')!;
+      toggle.checked = false;
+      toggle.dispatchEvent(new Event("change", { bubbles: true }));
+      await new Promise<void>((r) => window.setTimeout(r, 20));
+      expect(host.querySelector('[data-testid="native-mcp-status-badge"]')?.textContent).toBe("Stopped");
+      expect(host.querySelector('[data-testid="mcp-endpoint-row"]')).toBe(null);
+
+      card.destroy();
     } finally {
       fetchSpy.restore();
       if (prevSaved === null) {

@@ -598,20 +598,87 @@ export class AiAssistantSettingsCard extends Component {
   }
 }
 
+export type MCPClientID = "antigravity" | "claude-code" | "claude-desktop" | "codex";
+
+export interface MCPClientInfo {
+  id: MCPClientID;
+  name: string;
+  transport: "http" | "stdio";
+  installed: boolean;
+  connected: boolean;
+  configPath?: string;
+  detail: string;
+  needsRestart?: boolean;
+}
+
+export interface MCPServerStatusResponse {
+  enabled: boolean;
+  endpoint: string;
+  toolCount: number;
+  clients: MCPClientInfo[];
+}
+
+function isKnownMcpClientId(raw: unknown): raw is MCPClientID {
+  return (
+    raw === "antigravity" ||
+    raw === "claude-code" ||
+    raw === "claude-desktop" ||
+    raw === "codex"
+  );
+}
+
 /**
- * Settings card for the top-level `Settings -> MCP control` section:
- * - `Native MCP Server & Agent Skill` (Streamable HTTP endpoint, `slaprf mcp` stdio command, and `SKILL.md` download/install).
+ * Settings card for the top-level `Settings -> MCP server` section:
+ * - Master Start / Stop toggle for SlapRF's local `/mcp` server + endpoint URL copy button
+ * - 1-click `Connect` / `Disconnect` rows for detected local AI apps (`Antigravity`, `Claude Code`, `Claude Desktop`, `OpenAI Codex`).
  */
 export class McpSettingsCard extends Component {
   private copiedKey = "";
   private copyResetTimer: number | null = null;
   private status: WebMCPStatus = webMCPStatusSnapshot();
+  private mcpStatus: MCPServerStatusResponse = {
+    enabled: true,
+    endpoint: "",
+    toolCount: 41,
+    clients: [],
+  };
+  private busyServerToggle = false;
+  private busyClientId: MCPClientID | null = null;
+  private readonly justToggledClients = new Set<MCPClientID>();
+  private errorMessage = "";
 
   constructor(el: HTMLElement, _aiSvc?: AiAssistantService) {
     super(el);
 
+    this.listen(el, "change", (e) => {
+      const target = e.target as HTMLElement;
+      const toggle = target.closest<HTMLInputElement>("input[data-mcp-server-toggle]");
+      if (toggle) {
+        void this.setServerEnabled(toggle.checked);
+      }
+    });
+
     this.listen(el, "click", (e) => {
       const target = e.target as HTMLElement;
+
+      const connectBtn = target.closest<HTMLButtonElement>("button[data-mcp-client-connect]");
+      if (connectBtn) {
+        const id = connectBtn.dataset.mcpClientConnect;
+        if (isKnownMcpClientId(id)) {
+          void this.setClientConnection(id, "connect");
+        }
+        return;
+      }
+
+      const disconnectBtn = target.closest<HTMLButtonElement>("button[data-mcp-client-disconnect]");
+      if (disconnectBtn) {
+        const id = disconnectBtn.dataset.mcpClientDisconnect;
+        if (isKnownMcpClientId(id)) {
+          void this.setClientConnection(id, "disconnect");
+        }
+        return;
+      }
+
       const copyBtn = target.closest<HTMLButtonElement>("button[data-copy-key]");
       if (copyBtn) {
         const key = copyBtn.dataset.copyKey || "";
@@ -646,11 +713,104 @@ export class McpSettingsCard extends Component {
     );
     this.onDispose(
       subscribeCapabilities(() => {
+        void this.refresh();
         this.render();
       })
     );
 
     this.render();
+    void this.refresh();
+  }
+
+  public async refresh(): Promise<void> {
+    const caps = capabilitiesSnapshot();
+    if (!caps.portable) return;
+    try {
+      const res = await fetch(resolveBackendUrl("/v1/mcp/status"));
+      if (!res.ok) return;
+      const data = (await res.json()) as Partial<MCPServerStatusResponse>;
+      this.applyMcpStatus(data);
+    } catch {
+      // Keep last known status on transient network failure
+    }
+  }
+
+  private applyMcpStatus(data: Partial<MCPServerStatusResponse>): void {
+    if (typeof data.enabled === "boolean") {
+      this.mcpStatus.enabled = data.enabled;
+    }
+    if (typeof data.endpoint === "string" && data.endpoint) {
+      this.mcpStatus.endpoint = data.endpoint;
+    }
+    if (typeof data.toolCount === "number" && data.toolCount > 0) {
+      this.mcpStatus.toolCount = data.toolCount;
+    }
+    if (Array.isArray(data.clients)) {
+      this.mcpStatus.clients = data.clients;
+    }
+    this.render();
+  }
+
+  private async setServerEnabled(enabled: boolean): Promise<void> {
+    if (this.busyServerToggle) return;
+    const prev = this.mcpStatus.enabled;
+    this.mcpStatus.enabled = enabled;
+    this.busyServerToggle = true;
+    this.errorMessage = "";
+    this.render();
+    try {
+      const res = await fetch(resolveBackendUrl("/v1/mcp/config"), {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled }),
+      });
+      if (!res.ok) {
+        this.mcpStatus.enabled = prev;
+        return;
+      }
+      const data = (await res.json()) as Partial<MCPServerStatusResponse>;
+      this.applyMcpStatus(data);
+    } catch {
+      this.mcpStatus.enabled = prev;
+    } finally {
+      this.busyServerToggle = false;
+      this.render();
+    }
+  }
+
+  private async setClientConnection(
+    clientId: MCPClientID,
+    action: "connect" | "disconnect"
+  ): Promise<void> {
+    if (this.busyClientId) return;
+    this.busyClientId = clientId;
+    this.errorMessage = "";
+    this.render();
+    try {
+      const res = await fetch(
+        resolveBackendUrl(`/v1/mcp/clients/${clientId}:${action}`),
+        { method: "POST" }
+      );
+      if (!res.ok) {
+        let msg = `Failed to ${action} ${clientId} (HTTP ${res.status}).`;
+        try {
+          const errJson = (await res.json()) as { error?: string };
+          if (errJson?.error) msg = errJson.error;
+        } catch {
+          // Ignore parse error
+        }
+        this.errorMessage = msg;
+        return;
+      }
+      this.justToggledClients.add(clientId);
+      const data = (await res.json()) as Partial<MCPServerStatusResponse>;
+      this.applyMcpStatus(data);
+    } catch (err) {
+      this.errorMessage = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.busyClientId = null;
+      this.render();
+    }
   }
 
   private renderCopyButton(key: string, label: string, value: string): string {
@@ -667,14 +827,52 @@ export class McpSettingsCard extends Component {
       </button>`;
   }
 
-  private renderEndpointRow(key: string, label: string, code: string): string {
+  private renderClientRow(client: MCPClientInfo): string {
+    const isBusy = this.busyClientId === client.id;
+    const disabled = !this.mcpStatus.enabled || this.busyClientId !== null;
+    const transportTag = client.transport === "stdio" ? "stdio · slaprf mcp" : "HTTP · /mcp";
+    const showRestartHint =
+      Boolean(client.needsRestart) && this.justToggledClients.has(client.id);
+
+    const statusBadge = client.connected
+      ? `<span class="badge badge-good" data-testid="mcp-client-badge-${esc(client.id)}">Connected</span>`
+      : `<span class="note" data-testid="mcp-client-badge-${esc(client.id)}">Not connected</span>`;
+
+    const actionBtn = client.connected
+      ? `<button
+           type="button"
+           class="btn btn-sm"
+           data-mcp-client-disconnect="${esc(client.id)}"
+           data-testid="mcp-client-disconnect-${esc(client.id)}"
+           ${disabled ? "disabled" : ""}
+         >${esc(isBusy ? "Disconnecting…" : "Disconnect")}</button>`
+      : `<button
+           type="button"
+           class="btn btn-sm btn-primary"
+           data-mcp-client-connect="${esc(client.id)}"
+           data-testid="mcp-client-connect-${esc(client.id)}"
+           ${disabled ? "disabled" : ""}
+         >${esc(isBusy ? "Connecting…" : "Connect")}</button>`;
+
     return `
-      <div class="mcp-snippet">
-        <div class="mcp-snippet-head">
-          <span class="mcp-snippet-label">${esc(label)}</span>
-          ${this.renderCopyButton(key, "Copy", code)}
+      <div class="option-row" data-testid="mcp-client-row-${esc(client.id)}">
+        <div>
+          <div class="mcp-provider-box-heading">
+            <span class="option-title">${esc(client.name)}</span>
+            <span class="mcp-ai-bin-tag mono">${esc(transportTag)}</span>
+          </div>
+          <div class="option-sub">
+            ${esc(client.detail)}${
+              showRestartHint
+                ? `<span class="mcp-restart-hint"> · Restart ${esc(client.name)} to apply</span>`
+                : ""
+            }
+          </div>
         </div>
-        <pre class="mcp-snippet-pre mono"><code>${esc(code)}</code></pre>
+        <div class="option-actions">
+          ${statusBadge}
+          ${actionBtn}
+        </div>
       </div>`;
   }
 
@@ -685,47 +883,66 @@ export class McpSettingsCard extends Component {
       return;
     }
 
-    const endpointUrl = resolvePublicMcpEndpointUrl();
-    const authEnabled = Boolean(caps.authRequired);
-    const stdioCmd = authEnabled ? "slaprf mcp -auth user:pass" : "slaprf mcp";
-    const skillInstallCmd = "slaprf skill install";
-    const skillDownloadUrl = resolveBackendUrl("/v1/specs/SKILL.md");
-    const toolCount = this.status.registeredCount || this.status.catalogCount || 41;
+    const enabled = this.mcpStatus.enabled;
+    const endpointUrl = this.mcpStatus.endpoint || resolvePublicMcpEndpointUrl();
+    const toolCount =
+      this.mcpStatus.toolCount ||
+      this.status.registeredCount ||
+      this.status.catalogCount ||
+      41;
+    const installedClients = this.mcpStatus.clients.filter((c) => c.installed);
+
+    const badgeHtml = enabled
+      ? `<span class="badge badge-good" data-testid="native-mcp-status-badge">Running · ${toolCount} tools</span>`
+      : `<span class="badge" data-testid="native-mcp-status-badge">Stopped</span>`;
+
+    const endpointHtml = enabled
+      ? `<div class="mcp-endpoint-inline" data-testid="mcp-endpoint-row">
+           <code class="mono mcp-endpoint-code">${esc(endpointUrl)}</code>
+           ${this.renderCopyButton("http-endpoint", "Copy URL", endpointUrl)}
+         </div>`
+      : `<div class="note">Local MCP server is stopped. Turn on the switch to accept connections from desktop AI apps.</div>`;
+
+    const clientsSectionHtml =
+      installedClients.length > 0
+        ? `
+        <div class="mcp-setup-divider"></div>
+        <div class="mcp-clients-section ${enabled ? "" : "is-disabled"}" data-testid="mcp-detected-clients">
+          <div class="mcp-clients-header">Detected apps</div>
+          ${installedClients.map((c) => this.renderClientRow(c)).join("")}
+        </div>`
+        : "";
+
+    const errorHtml = this.errorMessage
+      ? `<div class="mcp-auth-note note" role="alert">${esc(this.errorMessage)}</div>`
+      : "";
 
     this.el.innerHTML = `
       <div class="card mcp-settings-card" data-testid="mcp-settings-card">
-        <div class="mcp-status-grid">
-          <div class="mcp-status-row">
-            <div class="mcp-status-meta">
-              <div class="option-title">Native MCP Server &amp; Agent Skill</div>
-              <div class="note">Connect Antigravity, Claude Code, Claude Desktop, or OpenAI Codex over Streamable HTTP or <code class="mono">stdio</code>, or install the standalone SlapRF skill.</div>
+        <div class="option-row">
+          <div>
+            <div class="mcp-provider-box-heading">
+              <span class="option-title">Local MCP server</span>
+              ${badgeHtml}
             </div>
-            <div class="mcp-status-right">
-              <span class="badge badge-good" data-testid="native-mcp-status-badge">Online (${toolCount} tools)</span>
-            </div>
+            ${endpointHtml}
+          </div>
+          <div class="option-actions">
+            <label class="switch switch-lg">
+              <input
+                type="checkbox"
+                data-mcp-server-toggle
+                data-testid="mcp-server-enable-toggle"
+                aria-label="Enable local MCP server"
+                ${enabled ? "checked" : ""}
+                ${this.busyServerToggle ? "disabled" : ""}
+              />
+              <span></span>
+            </label>
           </div>
         </div>
-        <div class="mcp-tab-body">
-          ${this.renderEndpointRow("http-endpoint", "Streamable HTTP endpoint", endpointUrl)}
-          ${this.renderEndpointRow("stdio-cmd", "Local stdio command", stdioCmd)}
-          <div class="mcp-snippet" data-testid="mcp-skill-snippet">
-            <div class="mcp-snippet-head">
-              <span class="mcp-snippet-label">Install SlapRF skill (Antigravity, Claude &amp; Codex)</span>
-              <div class="option-actions">
-                <a
-                  class="laprf-emulator-copy-pill"
-                  href="${esc(skillDownloadUrl)}"
-                  download="SKILL.md"
-                  data-testid="download-skill-md-link"
-                >
-                  <span>Download SKILL.md</span>
-                </a>
-                ${this.renderCopyButton("skill-install", "Copy", skillInstallCmd)}
-              </div>
-            </div>
-            <pre class="mcp-snippet-pre mono"><code>${esc(skillInstallCmd)}</code></pre>
-          </div>
-        </div>
+        ${clientsSectionHtml}
+        ${errorHtml}
       </div>`;
   }
 }

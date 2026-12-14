@@ -1220,6 +1220,15 @@ func (m *aiAssistantManager) cancelActive() bool {
 	return false
 }
 
+func (m *aiAssistantManager) isBusy() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.busy
+}
+
 func (m *aiAssistantManager) ensureIsolatedWorkDir() (string, error) {
 	m.mu.Lock()
 	existing := m.workDir

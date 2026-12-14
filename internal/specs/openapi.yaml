@@ -9846,6 +9846,92 @@ paths:
                 type: object
                 additionalProperties: true
 
+  /v1/mcp/status:
+    get:
+      tags: [AI & MCP]
+      summary: Get local MCP server running status, endpoint URL, tool count, and detected desktop AI app connections
+      operationId: getMcpServerStatus
+      responses:
+        "200":
+          description: Current local MCP server and client connection status
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+
+  /v1/mcp/config:
+    put:
+      tags: [AI & MCP]
+      summary: Start or stop SlapRF's local `/mcp` Streamable HTTP server
+      operationId: updateMcpServerConfig
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled:
+                  type: boolean
+      responses:
+        "200":
+          description: Updated local MCP server status
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+
+  /v1/mcp/clients/{clientId}:connect:
+    post:
+      tags: [AI & MCP]
+      summary: Register SlapRF's local MCP server in a detected desktop AI client (`antigravity`, `claude-code`, `claude-desktop`, `codex`)
+      operationId: connectMcpClient
+      parameters:
+        - name: clientId
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [antigravity, claude-code, claude-desktop, codex]
+      responses:
+        "200":
+          description: Updated local MCP server and client connection status
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "422":
+          description: Unable to update local client MCP configuration
+
+  /v1/mcp/clients/{clientId}:disconnect:
+    post:
+      tags: [AI & MCP]
+      summary: Remove SlapRF's local MCP server registration from a detected desktop AI client (`antigravity`, `claude-code`, `claude-desktop`, `codex`)
+      operationId: disconnectMcpClient
+      parameters:
+        - name: clientId
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [antigravity, claude-code, claude-desktop, codex]
+      responses:
+        "200":
+          description: Updated local MCP server and client connection status
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "422":
+          description: Unable to update local client MCP configuration
+
   /v1/specs/openapi.yaml:
     get:
       tags: [AI & MCP]

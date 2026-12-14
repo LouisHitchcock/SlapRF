@@ -23,14 +23,16 @@ func TestGateCamLiveAlignmentInspectorAndStatsE2E(t *testing.T) {
 	}
 
 	slapSrv := portable.NewServer(portable.Config{
-		Version: "0.0.16-e2e",
-		DBPath:  filepath.Join(tmp, "slaprf.db"),
-		LogPath: filepath.Join(tmp, "slaprf.log"),
+		Version:             "0.0.16-e2e",
+		DBPath:              filepath.Join(tmp, "slaprf.db"),
+		LogPath:             filepath.Join(tmp, "slaprf.log"),
+		DisableHostAIProbes: true,
 	})
 	slapHTTP := httptest.NewServer(slapSrv.Handler())
 	defer func() {
-		slapHTTP.Close()
 		slapSrv.Close()
+		slapHTTP.CloseClientConnections()
+		slapHTTP.Close()
 	}()
 
 	gcSrv := gatecam.NewServer(gatecam.Config{
@@ -42,8 +44,9 @@ func TestGateCamLiveAlignmentInspectorAndStatsE2E(t *testing.T) {
 	})
 	gcHTTP := httptest.NewServer(gcSrv.Handler())
 	defer func() {
-		gcHTTP.Close()
 		gcSrv.Close()
+		gcHTTP.CloseClientConnections()
+		gcHTTP.Close()
 	}()
 
 	page, err := suiteBrowser.NewPage(playwright.BrowserNewPageOptions{

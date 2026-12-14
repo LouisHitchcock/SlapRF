@@ -247,6 +247,10 @@ type mcpServerManager struct {
 }
 
 func newMCPServerManager(store *storage.BoltStore, appLog *applog.Logger, toolCount func() int, onStop func()) *mcpServerManager {
+	return newMCPServerManagerWithOptions(store, appLog, toolCount, onStop, false)
+}
+
+func newMCPServerManagerWithOptions(store *storage.BoltStore, appLog *applog.Logger, toolCount func() int, onStop func(), disableHostProbes bool) *mcpServerManager {
 	supported := isDesktopAIAssistantSupported()
 	cfg := MCPServerConfig{Enabled: supported}
 	if supported && store != nil {
@@ -255,13 +259,17 @@ func newMCPServerManager(store *storage.BoltStore, appLog *applog.Logger, toolCo
 			cfg = saved
 		}
 	}
+	paths := mcpClientPaths{}
+	if !disableHostProbes {
+		paths = defaultMCPClientPaths()
+	}
 	return &mcpServerManager{
 		store:     store,
 		appLog:    appLog,
 		toolCount: toolCount,
 		onStop:    onStop,
 		cfg:       cfg,
-		paths:     defaultMCPClientPaths(),
+		paths:     paths,
 	}
 }
 

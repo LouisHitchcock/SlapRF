@@ -166,9 +166,10 @@ func defaultAICommandBuilder(ctx context.Context, binary string, args []string, 
 }
 
 type aiAssistantManager struct {
-	store      *storage.BoltStore
-	appLog     *applog.Logger
-	cmdBuilder aiCommandBuilder
+	store             *storage.BoltStore
+	appLog            *applog.Logger
+	cmdBuilder        aiCommandBuilder
+	disableHostProbes bool
 
 	mu                   sync.Mutex
 	cfg                  AIAssistantConfig
@@ -187,16 +188,29 @@ type aiAssistantManager struct {
 }
 
 func newAIAssistantManager(store *storage.BoltStore, appLog *applog.Logger) *aiAssistantManager {
+	return newAIAssistantManagerWithOptions(store, appLog, false)
+}
+
+func newAIAssistantManagerWithOptions(store *storage.BoltStore, appLog *applog.Logger, disableHostProbes bool) *aiAssistantManager {
 	m := &aiAssistantManager{
-		store:            store,
-		appLog:           appLog,
-		cmdBuilder:       defaultAICommandBuilder,
-		convByProvider:   make(map[AIProviderID]string),
-		lastLoginProbeAt: time.Now(),
-		useWarmWorkers:   true,
-		warmStreams:      make(map[AIProviderID]*warmStreamWorker),
+		store:             store,
+		appLog:            appLog,
+		cmdBuilder:        defaultAICommandBuilder,
+		disableHostProbes: disableHostProbes,
+		convByProvider:    make(map[AIProviderID]string),
+		lastLoginProbeAt:  time.Now(),
+		useWarmWorkers:    !disableHostProbes,
+		warmStreams:       make(map[AIProviderID]*warmStreamWorker),
 	}
-	m.providers = discoverHostAIProviders()
+	if disableHostProbes {
+		m.providers = []AIProviderInfo{
+			{ID: AIProviderAntigravity, Name: "Antigravity", BinaryName: "agy", Installed: false, Detail: "Disabled in hermetic test mode."},
+			{ID: AIProviderClaude, Name: "Claude Code", BinaryName: "claude", Installed: false, Detail: "Disabled in hermetic test mode."},
+			{ID: AIProviderCodex, Name: "OpenAI Codex", BinaryName: "codex", Installed: false, Detail: "Disabled in hermetic test mode."},
+		}
+	} else {
+		m.providers = discoverHostAIProviders()
+	}
 	m.loadConfig()
 	return m
 }
@@ -1083,19 +1097,21 @@ func (m *aiAssistantManager) snapshot(refreshBinaries bool) AIAssistantStatus {
 		}
 	}
 	var refreshed []AIProviderInfo
-	if refreshBinaries {
-		refreshed = discoverHostAIProviders()
-	} else {
-		m.mu.Lock()
-		needLoginProbe := time.Since(m.lastLoginProbeAt) >= 2500*time.Millisecond
-		var existing []AIProviderInfo
-		if needLoginProbe {
-			existing = make([]AIProviderInfo, len(m.providers))
-			copy(existing, m.providers)
-		}
-		m.mu.Unlock()
-		if needLoginProbe {
-			refreshed = refreshInstalledProviderLogins(existing)
+	if !m.disableHostProbes {
+		if refreshBinaries {
+			refreshed = discoverHostAIProviders()
+		} else {
+			m.mu.Lock()
+			needLoginProbe := time.Since(m.lastLoginProbeAt) >= 2500*time.Millisecond
+			var existing []AIProviderInfo
+			if needLoginProbe {
+				existing = make([]AIProviderInfo, len(m.providers))
+				copy(existing, m.providers)
+			}
+			m.mu.Unlock()
+			if needLoginProbe {
+				refreshed = refreshInstalledProviderLogins(existing)
+			}
 		}
 	}
 	m.mu.Lock()
@@ -1260,7 +1276,10 @@ func (m *aiAssistantManager) ensureIsolatedWorkDir() (string, error) {
 	return dir, nil
 }
 
-func (m *aiAssistantManager) ensureAgyMCPRegistered(_ context.Context, _, mcpURL, authHeader string) {
+func (m *aiAssistantManager) ensureAgyMCPRegistered(_ context.Context, binPath, mcpURL, authHeader string) {
+	if m.disableHostProbes || binPath == "" || !dirOrFileExists(binPath) {
+		return
+	}
 	cacheKey := mcpURL + "|" + authHeader
 	m.mu.Lock()
 	already := m.lastConfiguredAgyURL == cacheKey

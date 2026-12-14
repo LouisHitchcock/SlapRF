@@ -273,10 +273,11 @@ func NewHarnessWithOptions(t *testing.T, opts HarnessOptions) *Harness {
 	} else {
 		dbPath = filepath.Join(testDir, "slaprf.db")
 		pSrv = portable.NewServer(portable.Config{
-			Version:         "e2e-test",
-			StaticFS:        os.DirFS(suitePortableSiteDir),
-			DBPath:          dbPath,
-			AllowLANOrigins: true,
+			Version:             "e2e-test",
+			StaticFS:            os.DirFS(suitePortableSiteDir),
+			DBPath:              dbPath,
+			AllowLANOrigins:     true,
+			DisableHostAIProbes: true,
 		})
 		appHandler = pSrv.Handler()
 	}
@@ -367,20 +368,22 @@ func NewHarnessWithOptions(t *testing.T, opts HarnessOptions) *Harness {
 		Title:       playwright.String(t.Name()),
 	}); err != nil {
 		_ = ctx.Close()
-		httpSrv.Close()
 		if pSrv != nil {
 			pSrv.Close()
 		}
+		httpSrv.CloseClientConnections()
+		httpSrv.Close()
 		t.Fatalf("Tracing.Start failed: %v", err)
 	}
 
 	page, err := ctx.NewPage()
 	if err != nil {
 		_ = ctx.Close()
-		httpSrv.Close()
 		if pSrv != nil {
 			pSrv.Close()
 		}
+		httpSrv.CloseClientConnections()
+		httpSrv.Close()
 		t.Fatalf("NewPage failed: %v", err)
 	}
 	applyDarkDefaultBackground(page)
@@ -437,10 +440,11 @@ func NewHarnessWithOptions(t *testing.T, opts HarnessOptions) *Harness {
 			_ = activePage.Close()
 		}
 		_ = ctx.Close()
-		httpSrv.Close()
 		if pSrv != nil {
 			pSrv.Close()
 		}
+		httpSrv.CloseClientConnections()
+		httpSrv.Close()
 
 		var videoRel string
 		if vid != nil {

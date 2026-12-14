@@ -153,14 +153,18 @@ func TestClientServer_NativeBackendZeroWasmBboltMultiTabAndServerRestart(t *test
 	}
 
 	restartedSrv := portable.NewServer(portable.Config{
-		Version:         "e2e-restarted",
-		StaticFS:        os.DirFS(suitePortableSiteDir),
-		DBPath:          dbCopy,
-		AllowLANOrigins: true,
+		Version:             "e2e-restarted",
+		StaticFS:            os.DirFS(suitePortableSiteDir),
+		DBPath:              dbCopy,
+		AllowLANOrigins:     true,
+		DisableHostAIProbes: true,
 	})
-	defer restartedSrv.Close()
 	restartedHTTP := httptest.NewServer(restartedSrv.Handler())
-	defer restartedHTTP.Close()
+	defer func() {
+		restartedSrv.Close()
+		restartedHTTP.CloseClientConnections()
+		restartedHTTP.Close()
+	}()
 
 	pageRestarted, err := h.Ctx.NewPage()
 	if err != nil {
@@ -358,13 +362,17 @@ func TestClientServer_StandaloneDemoModeAndCrossOriginBackendConnect(t *testing.
 	//    into Native Go Backend Mode (zero WASM loaded, no Demo badge on TopBar, Server active in Datasource)!
 	remoteDB := filepath.Join(h.TestDir, "remote-pi-slaprf.db")
 	remoteSrv := portable.NewServer(portable.Config{
-		Version:         "v2.5.0-lan",
-		DBPath:          remoteDB,
-		AllowLANOrigins: true,
+		Version:             "v2.5.0-lan",
+		DBPath:              remoteDB,
+		AllowLANOrigins:     true,
+		DisableHostAIProbes: true,
 	})
-	defer remoteSrv.Close()
 	remoteHTTP := httptest.NewServer(remoteSrv.Handler())
-	defer remoteHTTP.Close()
+	defer func() {
+		remoteSrv.Close()
+		remoteHTTP.CloseClientConnections()
+		remoteHTTP.Close()
+	}()
 
 	urlInput := dsSec.Locator(`input[data-field="backend-url"]`).First()
 	if err := urlInput.Fill(remoteHTTP.URL); err != nil {

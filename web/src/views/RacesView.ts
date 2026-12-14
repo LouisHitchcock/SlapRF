@@ -8745,11 +8745,11 @@ export class RacesView extends Component {
     const lifecycle: RaceLifecycle = race.lifecycle ?? (race.isComplete ? "completed" : "draft");
     const isEmergency = Boolean(race.emergencyStopped);
 
-    // On the Run tab of a configured race with heats, Race Control already displays the heat/lifecycle
-    // status pill and header controls; suppressing the redundant Idle/Completed banner prevents vertical
-    // height shifts that push the Flight Line panel out of view across heat transitions.
+    // On the Run sub-tabs (Marshal, Schedule, Standings, Signals) of a configured race with heats,
+    // suppressing the redundant Idle/Completed banner keeps topmost panel headers pixel-aligned across
+    // all Run sub-tabs and prevents vertical height shifts across heat transitions.
     if (
-      inRunView &&
+      mode === "control" &&
       isRaceConfigured(race) &&
       race.heats.length > 0 &&
       !isEmergency &&

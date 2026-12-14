@@ -109,8 +109,9 @@ type Config struct {
 	BLEListPorts     serialport.Lister
 	GateCamCamera    gatecam.CameraProvider // Optional native Camera2 + OpenCV provider (defaults to SimCameraProvider)
 	OnGateCamEnabled func(enabled bool)     // Optional native hook invoked when GateCam is enabled/disabled
-	DisableUSB       bool                   // When true (e.g. native iOS/iPadOS host), reports nativeUsb=false and omits direct USB serial links
-	DisableAuth      bool                   // When true (-no-auth), clears persisted Basic Auth on startup
+	DisableUSB          bool                   // When true (e.g. native iOS/iPadOS host), reports nativeUsb=false and omits direct USB serial links
+	DisableAuth         bool                   // When true (-no-auth), clears persisted Basic Auth on startup
+	DisableHostAIProbes bool                   // When true (e.g. hermetic E2E tests), skips probing host AI CLIs and user MCP config files
 }
 
 // Server owns the complete native Go timing engines (`realEngine` + `simEngine`), `TrackSimulator`,
@@ -401,7 +402,7 @@ func NewServer(cfg Config) *Server {
 	s.gatecamSrv = gcSrv
 
 	s.stream = newStreamHub(simEngine, realEngine, sim.IsRunning, appLogger, gcSrv)
-	s.aiMgr = newAIAssistantManager(store, appLogger)
+	s.aiMgr = newAIAssistantManagerWithOptions(store, appLogger, cfg.DisableHostAIProbes)
 
 	sharedTimers := slaprf.NewKnownTimerRegistry(store)
 	s.usbTransport = slaprfusb.NewTransport(slaprfusb.Config{
@@ -630,7 +631,7 @@ func NewServer(cfg Config) *Server {
 	})
 
 	// Build internal `/v1/*` mux and attach native MCP server (`POST`/`GET`/`DELETE /mcp` + `stdio`)
-	s.mcpMgr = newMCPServerManager(
+	s.mcpMgr = newMCPServerManagerWithOptions(
 		s.store,
 		appLogger,
 		func() int {
@@ -644,6 +645,7 @@ func NewServer(cfg Config) *Server {
 				s.mcpSrv.DropAllSessions()
 			}
 		},
+		cfg.DisableHostAIProbes,
 	)
 	coreAPIMux := http.NewServeMux()
 	s.RegisterAPIRoutes(coreAPIMux)

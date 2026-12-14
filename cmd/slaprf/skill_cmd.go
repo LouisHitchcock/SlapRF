@@ -76,7 +76,7 @@ func runSkillSubcommand(args []string, stdout, stderr io.Writer) int {
 		return 0
 
 	default:
-		fmt.Fprintf(stderr, "Usage:\n  slaprf skill install [-target all|antigravity|claude] [-dir <path>]\n  slaprf skill print\n")
+		fmt.Fprintf(stderr, "Usage:\n  slaprf skill install [-target all|antigravity|claude|codex] [-dir <path>]\n  slaprf skill print\n")
 		return 2
 	}
 }

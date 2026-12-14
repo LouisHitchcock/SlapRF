@@ -17,7 +17,9 @@ Reference guide to the screens, live signal scope controls, and crossing detecti
 | Flasher | Built-in wizard (on Android and desktop) for flashing Hub, Spoke, and ESP32-P4 PoE Bridge firmware, inspecting board configuration, or factory-erasing boards over USB-C. |
 | Debug | Live 5.8 GHz spectrum and waterfall analyzer, raw USB/Bluetooth timer console, and RF health checks. |
 | Simulator | Multi-pilot 5.8 GHz physics track simulator for testing track layouts, threshold behavior, and race brackets without hardware. |
-| Settings | Datasource (Demo vs. SlapRF Server and Simulator toggle), MultiGP API key, Announcer voice & horn levels, LapRF 8-Way emulator, Authentication, `.json` database backup/restore, and `slaprf.log` diagnostic log level (`ERROR` to `TRACE`), download, and clear controls. |
+| Settings | Datasource (Demo vs. SlapRF Server and Simulator toggle), desktop **AI Assistant** (Gemini, Claude, and Codex voice/chat setup and headset output), desktop **MCP server** (Start/Stop switch and 1-click app connection), MultiGP API key, Announcer voice & horn levels, LapRF 8-Way emulator, Authentication, `.json` database backup/restore, and `slaprf.log` diagnostic log controls. |
+
+On desktop builds (`Windows`, `macOS`, and `Linux`), signing in to a detected local AI provider also enables the floating **AI Assistant** microphone button below the sidebar **Theme** switcher (`Ctrl+K` / `Cmd+K` to talk, `Ctrl+Shift+K` / `Cmd+Shift+K` to open the chat window). See [AI Assistant & MCP Server](../../journeys/ai-and-mcp/).
 
 On mobile, swipe left or right across the screen to move between **Races**, **Practice**, **Pilots**, **Network**, and secondary screens, or tap **More** on the right side of the bottom bar.
 

@@ -118,7 +118,7 @@ slaprf skill install
 | `slaprf skill install -target antigravity` | Install only into `~/.gemini/antigravity/skills/slaprf/SKILL.md`. |
 | `slaprf skill install -target claude` | Install only into `~/.claude/skills/slaprf/SKILL.md`. |
 | `slaprf skill install -target codex` | Install only into `~/.codex/skills/slaprf/SKILL.md`. |
-| `slaprf skill install -dir ./my-project/.agents/skills/slaprf` | Write `SKILL.md` into a custom directory. |
+| `slaprf skill install -dir <path>` | Write `SKILL.md` into a custom folder (for example `./.agents/skills/slaprf`). |
 | `slaprf skill print` | Print `SKILL.md` to `stdout`. |
 
 ### Download `SKILL.md` Directly

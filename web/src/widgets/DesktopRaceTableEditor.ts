@@ -785,7 +785,7 @@ function renderDesktopHeatCard(
     });
     const canReview = heat.state === "confirmed" || heat.state === "finished";
     return `
-      <article class="dte-heat-card is-locked">
+      <article class="dte-heat-card is-locked" data-dte-heat-card="${esc(heat.id)}">
         <header class="dte-heat-head">
           <div class="dte-heat-head-left">
             <strong class="mono dte-heat-title">${esc(heat.shortLabel)}</strong>
@@ -1030,7 +1030,7 @@ function renderDesktopHeatCard(
     .join("");
 
   return `
-    <article class="dte-heat-card">
+    <article class="dte-heat-card" data-dte-heat-card="${esc(heat.id)}">
       <header class="dte-heat-head">
         <div class="dte-heat-head-left">
           <strong class="mono dte-heat-title">${esc(heat.shortLabel)}</strong>
@@ -1647,27 +1647,116 @@ function addConstructFromDesktopTable(
     .catch((err) => cb.onError(errText(err)));
 }
 
-function scrollRoundColIntoView(root: ParentNode, roundId: string, flash = false): void {
+let dteScrollAnimFrame = 0;
+
+function animateScrollAxis(
+  el: HTMLElement,
+  axis: "left" | "top",
+  target: number,
+  durationMs: number,
+  onFrame?: () => void
+): void {
+  const start = axis === "left" ? el.scrollLeft : el.scrollTop;
+  if (durationMs <= 0 || Math.abs(target - start) < 1.5) {
+    if (axis === "left") el.scrollLeft = target;
+    else el.scrollTop = target;
+    onFrame?.();
+    return;
+  }
+  if (axis === "left" && dteScrollAnimFrame) {
+    window.cancelAnimationFrame(dteScrollAnimFrame);
+    dteScrollAnimFrame = 0;
+  }
+  const startAt = performance.now();
+  const step = (now: number): void => {
+    if (!el.isConnected) return;
+    const u = Math.min(1, Math.max(0, (now - startAt) / durationMs));
+    const ease = 0.5 - 0.5 * Math.cos(Math.PI * u);
+    const next = start + (target - start) * ease;
+    if (axis === "left") el.scrollLeft = next;
+    else el.scrollTop = next;
+    onFrame?.();
+    if (u < 1) {
+      const id = window.requestAnimationFrame(step);
+      if (axis === "left") dteScrollAnimFrame = id;
+    } else if (axis === "left") {
+      dteScrollAnimFrame = 0;
+    }
+  };
+  const id = window.requestAnimationFrame(step);
+  if (axis === "left") dteScrollAnimFrame = id;
+}
+
+export function scrollDesktopTableTargetIntoView(
+  root: ParentNode,
+  roundId: string,
+  heatId?: string,
+  flash = true
+): boolean {
   const scroller = root.querySelector<HTMLElement>("[data-dte-scroll]");
+  if (!scroller) return false;
   const col =
     roundId === "__pilots__"
-      ? root.querySelector<HTMLElement>("[data-dte-pilots-col]")
+      ? root.querySelector<HTMLElement>("[data-dte-pilots-col]") ??
+        scroller.querySelector<HTMLElement>("[data-dte-round-col]") ??
+        scroller
       : root.querySelector<HTMLElement>(`[data-dte-round-col="${CSS.escape(roundId)}"]`);
-  if (!scroller || !col) return;
+  if (!col) return false;
+  const scrollerRect = scroller.getBoundingClientRect();
+  const colRect = col.getBoundingClientRect();
+  const colLeftInScroller = colRect.left - scrollerRect.left + scroller.scrollLeft;
+  const maxLeft = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
   const targetLeft =
     roundId === "__pilots__"
       ? 0
-      : Math.max(
-          0,
-          col.offsetLeft - scroller.offsetLeft - Math.max(16, (scroller.clientWidth - col.offsetWidth) / 2)
+      : Math.min(
+          maxLeft,
+          Math.max(
+            0,
+            Math.round(
+              colLeftInScroller - Math.max(16, (scroller.clientWidth - colRect.width) / 2)
+            )
+          )
         );
-  scroller.scrollTo({ left: targetLeft, behavior: "smooth" });
-  if (flash) {
-    col.classList.remove("is-jump-highlight");
-    void col.offsetWidth;
-    col.classList.add("is-jump-highlight");
-    window.setTimeout(() => col.classList.remove("is-jump-highlight"), 1100);
+  animateScrollAxis(scroller, "left", targetLeft, 340, () => syncDesktopTableScrollCues(root));
+
+  let highlightEl: HTMLElement = col;
+  if (heatId) {
+    const heatCard = col.querySelector<HTMLElement>(
+      `[data-dte-heat-card="${CSS.escape(heatId)}"]`
+    );
+    const heatsList = col.querySelector<HTMLElement>("[data-dte-heats-list]");
+    if (heatCard && heatsList) {
+      const listRect = heatsList.getBoundingClientRect();
+      const cardRect = heatCard.getBoundingClientRect();
+      const cardTopInList = cardRect.top - listRect.top + heatsList.scrollTop;
+      const maxTop = Math.max(0, heatsList.scrollHeight - heatsList.clientHeight);
+      const targetTop = Math.min(
+        maxTop,
+        Math.max(
+          0,
+          Math.round(
+            cardTopInList - Math.max(12, (heatsList.clientHeight - cardRect.height) / 2)
+          )
+        )
+      );
+      animateScrollAxis(heatsList, "top", targetTop, 320);
+      highlightEl = heatCard;
+    }
   }
+
+  if (flash) {
+    highlightEl.classList.remove("is-jump-highlight");
+    void highlightEl.offsetWidth;
+    highlightEl.classList.add("is-jump-highlight");
+    window.setTimeout(() => highlightEl.classList.remove("is-jump-highlight"), 1100);
+  }
+  syncDesktopTableScrollCues(root);
+  return true;
+}
+
+function scrollRoundColIntoView(root: ParentNode, roundId: string, flash = false): void {
+  scrollDesktopTableTargetIntoView(root, roundId, undefined, flash);
 }
 
 let cleanupDteScrub: (() => void) | null = null;

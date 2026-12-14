@@ -99,6 +99,7 @@ Use `ui_control(action="navigate", view=..., tab=..., section=...)` to show the 
 | `pilot` | (optional, pass `slotIndex`) | `overview`, `lap-comparison`, `section-splits`, `recommendations` |
 | `pilots`, `tutorials`, `about` | (optional, pass `videoId` for `tutorials`) | On `about`: `version`, `author`, `youtube`, `github`, `donations`, `licenses` |
 
+- To focus, pan, and zoom onto a specific node in **Race Setup** (or horizontally scroll to that column in Table mode), call `ui_control(action="focus_node", focusNode="semifinals"|"finals"|"pilot roster"|"winners round 1"|"all", setupView="graph"|"table", zoom=...)`.
 - To announce flight-line messages over the PA speakers, call `ui_control(action="speak", text="Heat 1 pilots to the flight line")`, and wait briefly for the announcement to play before starting the heat horn.
 - To mute, unmute, or change Race Announcer settings, call `ui_control(action="configure_announcer", announcer={...})`.
 

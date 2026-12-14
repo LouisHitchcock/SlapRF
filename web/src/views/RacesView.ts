@@ -14,10 +14,12 @@ import {
 } from "../core/vtx_channels";
 import {
   buildRacesHash,
+  consumePendingRaceSetupFocus,
   getCurrentParsedHash,
   onRacesRouteTargetChange,
   onRacesTopBarCommand,
   pushAppHash,
+  RaceSetupFocusRequest,
   RacesRouteTarget,
   replaceAppHash,
   setRacesTopBarContext,
@@ -44,6 +46,7 @@ import {
   PilotAttendance,
   RaceHeat,
   RaceLifecycle,
+  RaceRound,
   RaceSetupConfig,
   RaceStage,
   RaceTournamentState,
@@ -84,6 +87,9 @@ import {
   DEFAULT_CONTROL_MIN_BOUNDARY_Y,
   renderBracketMarkup,
   roundNeedsDeleteConfirmation,
+  stageHandoffInId,
+  stageHandoffOutId,
+  stagePilotsInId,
   suggestNewRoundSpawnPosition,
 } from "../widgets/BracketDiagram";
 import { openConfirmModal } from "../widgets/ConfirmModal";
@@ -137,13 +143,16 @@ import {
   DesktopRaceTableUiState,
   handleDesktopRaceTableChange,
   handleDesktopRaceTableClick,
+  persistDesktopTablePilotsCollapsed,
   renderDesktopRaceTableEditorHtml,
   renderSetupRaceSubRibbonHtml,
+  scrollDesktopTableTargetIntoView,
   syncDesktopTableAfterRender,
 } from "../widgets/DesktopRaceTableEditor";
 import {
   closeActiveMobileEditorSheet,
   createDefaultMobileRaceEditorState,
+  formatDesktopRoundDisplayTitle,
   handleMobileRaceEditorChange,
   handleMobileRaceEditorClick,
   MobileRaceEditorCallbacks,
@@ -811,6 +820,7 @@ export class RacesView extends Component {
   private lastSyncedRaceId = "";
   private viewingRaceId = "";
   private pendingRouteTarget: RacesRouteTarget | null = null;
+  private pendingSetupFocus: RaceSetupFocusRequest | null = null;
   private resolvingRouteRaceId = "";
   private tickTimer = 0;
   private rssiTimer = 0;
@@ -950,6 +960,7 @@ export class RacesView extends Component {
       this.render();
       this.updateLiveClockDom();
       this.updateLiveRssiDom();
+      this.flushPendingSetupFocusIfReady();
     }
     requestAnimationFrame(() => {
       if (this.disposed || !this.isViewActive || this.showDirectory) return;
@@ -1087,6 +1098,10 @@ export class RacesView extends Component {
 
     const initialParsed = getCurrentParsedHash();
     this.pendingRouteTarget = initialParsed.races ?? { tab: "directory" };
+    const initialSetupFocus = consumePendingRaceSetupFocus();
+    if (initialSetupFocus) {
+      this.pendingSetupFocus = initialSetupFocus;
+    }
     this.resolvePendingRouteIfReady(false);
 
     el.addEventListener("pointerdown", this.handlePointerDownDismiss);
@@ -1136,6 +1151,16 @@ export class RacesView extends Component {
           this.lastSig = "";
           this.render();
         }
+      } else if (cmd.type === "focus-setup-node") {
+        consumePendingRaceSetupFocus();
+        this.pendingSetupFocus = {
+          raceKey: cmd.raceKey,
+          stage: cmd.stage,
+          focusNode: cmd.focusNode,
+          setupView: cmd.setupView,
+          zoom: cmd.zoom,
+        };
+        this.flushPendingSetupFocusIfReady();
       }
     });
 
@@ -1281,6 +1306,7 @@ export class RacesView extends Component {
         }
         this.renderIfNeeded();
         this.updateLiveClockDom();
+        this.flushPendingSetupFocusIfReady();
       })
     );
 
@@ -1322,6 +1348,7 @@ export class RacesView extends Component {
 
     this.syncDraftDefaultsFromRace();
     this.render();
+    this.flushPendingSetupFocusIfReady();
   }
 
   private canvasLockKey(tab: WorkspaceTab = this.activeTab, stage?: number): string {
@@ -1889,6 +1916,697 @@ export class RacesView extends Component {
     centerTargetInStage(false);
     requestAnimationFrame(() => {
       centerTargetInStage(true);
+    });
+  }
+
+  private flushPendingSetupFocusIfReady(): void {
+    if (!this.pendingSetupFocus || !this.isViewActive || this.disposed) return;
+    if (this.pendingRouteTarget || this.resolvingRouteRaceId) return;
+    if (!this.store.hasHydrated && this.store.races.length === 0 && !this.store.raceState.raceId) {
+      return;
+    }
+    const req = this.pendingSetupFocus;
+    this.pendingSetupFocus = null;
+    this.applyRemoteSetupFocus(req);
+  }
+
+  private focusSetupElementHeroCamera(
+    targetEl: HTMLElement,
+    explicitZoom?: number,
+    durationMs = 560
+  ): void {
+    const viewport = this.el.querySelector<HTMLElement>("[data-rc-viewport]");
+    if (!viewport) return;
+    const vpRect = viewport.getBoundingClientRect();
+    if (vpRect.width <= 0 || vpRect.height <= 0) return;
+
+    const focusEl =
+      targetEl.closest<HTMLElement>(
+        "[data-heat-card], [data-round-node], .rc-canvas-panel[data-canvas-panel]"
+      ) ?? targetEl;
+    const curZ = this.bktUi.zoom || 1;
+    const elRect = focusEl.getBoundingClientRect();
+    if (elRect.width <= 0 || elRect.height <= 0) return;
+
+    const wx = (elRect.left - vpRect.left - this.bktUi.panX) / curZ;
+    const wy = (elRect.top - vpRect.top - this.bktUi.panY) / curZ;
+    const ww = elRect.width / curZ;
+    const wh = elRect.height / curZ;
+
+    const hasSubRibbon = Boolean(viewport.querySelector("[data-dte-race-summary]"));
+    const padTop = hasSubRibbon ? 86 : 56;
+    const padBottom = 58;
+    const availH = Math.max(180, vpRect.height - padTop - padBottom);
+    const availW = Math.max(240, vpRect.width - 96);
+
+    let targetZ: number;
+    if (explicitZoom && Number.isFinite(explicitZoom) && explicitZoom > 0) {
+      targetZ = clampZoom(explicitZoom);
+    } else {
+      const fitW = (availW * 0.68) / Math.max(260, ww);
+      const fitH = (availH * 0.78) / Math.max(220, Math.min(wh, 640));
+      targetZ = clampZoom(Math.max(0.82, Math.min(1.42, fitW, fitH)));
+    }
+
+    const cxWorld = wx + ww * 0.5;
+    const targetPanX = Math.round(vpRect.width * 0.5 - cxWorld * targetZ);
+    let targetPanY: number;
+    if (wh * targetZ > availH) {
+      targetPanY = Math.round(padTop + 14 - wy * targetZ);
+    } else {
+      const cyWorld = wy + wh * 0.5;
+      targetPanY = Math.round(padTop + availH * 0.5 - cyWorld * targetZ);
+    }
+
+    this.animateCameraTo(viewport, targetPanX, targetPanY, targetZ, durationMs);
+  }
+
+  private animateFitCanvasToNodes(durationMs = 520, explicitZoom?: number): void {
+    const viewport = this.el.querySelector<HTMLElement>("[data-rc-viewport]");
+    if (!viewport) return;
+    const vpRect = viewport.getBoundingClientRect();
+    if (vpRect.width <= 0 || vpRect.height <= 0) return;
+
+    const startPanX = this.bktUi.panX;
+    const startPanY = this.bktUi.panY;
+    const startZoom = this.bktUi.zoom || 1;
+
+    fitCanvasToNodes(this.el, this.bktUi);
+    let targetPanX = this.bktUi.panX;
+    let targetPanY = this.bktUi.panY;
+    let targetZoom = this.bktUi.zoom || 1;
+
+    if (explicitZoom && Number.isFinite(explicitZoom) && explicitZoom > 0) {
+      const overrideZ = clampZoom(explicitZoom);
+      const cxWorld = (vpRect.width * 0.5 - targetPanX) / targetZoom;
+      const cyWorld = (vpRect.height * 0.5 - targetPanY) / targetZoom;
+      targetZoom = overrideZ;
+      targetPanX = Math.round(vpRect.width * 0.5 - cxWorld * overrideZ);
+      targetPanY = Math.round(vpRect.height * 0.5 - cyWorld * overrideZ);
+    }
+
+    this.bktUi.panX = startPanX;
+    this.bktUi.panY = startPanY;
+    this.bktUi.zoom = startZoom;
+    applyCanvasCameraDom(viewport, this.bktUi);
+    this.animateCameraTo(viewport, targetPanX, targetPanY, targetZoom, durationMs);
+  }
+
+  private resolveSetupFocusTarget(
+    race: RaceTournamentState,
+    viewStage: number,
+    rawQuery?: string,
+    explicitStage?: number,
+    explicitZoom?: number
+  ):
+    | { kind: "none"; stageIndex: number }
+    | { kind: "zoom_only"; stageIndex: number }
+    | { kind: "fit"; stageIndex: number }
+    | { kind: "pilots"; stageIndex: number }
+    | { kind: "portal"; roundId: string; stageIndex: number }
+    | { kind: "round"; round: RaceRound; stageIndex: number }
+    | { kind: "heat"; heat: RaceHeat; roundId: string; stageIndex: number } {
+    const baseStage =
+      explicitStage && explicitStage > 0 ? explicitStage : viewStage || 1;
+    const raw = (rawQuery ?? "").trim();
+    if (!raw) {
+      return explicitZoom && explicitZoom > 0
+        ? { kind: "zoom_only", stageIndex: baseStage }
+        : { kind: "none", stageIndex: baseStage };
+    }
+
+    const norm = (s: string): string =>
+      (s || "")
+        .toLowerCase()
+        .replace(/[_-]+/g, " ")
+        .replace(/[^a-z0-9\s]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+    const compact = (s: string): string => (s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+
+    const q = norm(raw);
+    const qLower = raw.toLowerCase();
+    const qCompact = compact(raw);
+
+    if (
+      q === "all" ||
+      q === "fit" ||
+      q === "overview" ||
+      q === "reset" ||
+      q === "full" ||
+      q === "whole bracket" ||
+      q === "entire bracket" ||
+      q === "full bracket" ||
+      q === "zoom out"
+    ) {
+      return { kind: "fit", stageIndex: baseStage };
+    }
+
+    const portalIdMatch = qLower.match(/^stage(\d+)-(pilots-in|seeds-in|handoff-out)$/);
+    if (portalIdMatch) {
+      const st = Math.max(1, Number(portalIdMatch[1]) || baseStage);
+      if (portalIdMatch[2] === "pilots-in") {
+        return { kind: "pilots", stageIndex: st };
+      }
+      return { kind: "portal", roundId: portalIdMatch[0], stageIndex: st };
+    }
+
+    if (
+      q === "pilots" ||
+      q === "pilot" ||
+      q === "roster" ||
+      q === "pilot roster" ||
+      q === "pilots roster" ||
+      q === "pilot list" ||
+      q === "pilots list" ||
+      q === "checked in" ||
+      q === "checked in pilots" ||
+      q === "attendance"
+    ) {
+      return { kind: "pilots", stageIndex: baseStage };
+    }
+
+    if (
+      q.includes("handoff out") ||
+      q.includes("seeds out") ||
+      q.includes("seeding out") ||
+      q === "handoff" ||
+      q === "advancing" ||
+      q === "advancing pilots"
+    ) {
+      return { kind: "portal", roundId: stageHandoffOutId(baseStage), stageIndex: baseStage };
+    }
+
+    if (
+      q.includes("handoff in") ||
+      q.includes("seeds in") ||
+      q.includes("incoming seeds")
+    ) {
+      return { kind: "portal", roundId: stageHandoffInId(baseStage), stageIndex: baseStage };
+    }
+
+    const allHeats = race.heats ?? [];
+    const scopedHeats =
+      explicitStage && explicitStage > 0
+        ? allHeats.filter((h) => (h.stageIndex || 1) === explicitStage)
+        : allHeats;
+    const candidateHeats = scopedHeats.length > 0 ? scopedHeats : allHeats;
+
+    const exactHeat =
+      candidateHeats.find((h) => h.id.toLowerCase() === qLower) ??
+      candidateHeats.find(
+        (h) => h.shortLabel && compact(h.shortLabel) === qCompact && /\d/.test(qCompact)
+      );
+    if (exactHeat) {
+      return {
+        kind: "heat",
+        heat: exactHeat,
+        roundId: exactHeat.roundId || "",
+        stageIndex: exactHeat.stageIndex || baseStage,
+      };
+    }
+
+    const explicitHeatNumMatch = q.match(/^(.*?)\bheat\s*(\d+)\b$/);
+    const nonPortalRounds = (race.rounds ?? []).filter((r) => !isHandoffPortalRound(r));
+
+    const roundsByStage = new Map<number, RaceRound[]>();
+    for (const r of nonPortalRounds) {
+      const st = r.stageIndex || 1;
+      const arr = roundsByStage.get(st) ?? [];
+      arr.push(r);
+      roundsByStage.set(st, arr);
+    }
+
+    const scoreRoundQuery = (round: RaceRound, queryNorm: string, queryRawLower: string): number => {
+      if (round.id.toLowerCase() === queryRawLower) return 1000;
+      const st = round.stageIndex || 1;
+      const stageRounds = roundsByStage.get(st) ?? [round];
+      const titleNorm = norm(round.title);
+      const dispNorm = norm(formatDesktopRoundDisplayTitle(round));
+      const stageTieBonus = st === baseStage ? 5 : 0;
+
+      if (titleNorm === queryNorm || dispNorm === queryNorm) {
+        return 950 + stageTieBonus;
+      }
+
+      const stageHasLiteralSemi = stageRounds.some((r) => /\bsemi\s*finals?\b/i.test(r.title));
+      const stageHasLiteralQuarter = stageRounds.some((r) => /\bquarter\s*finals?\b/i.test(r.title));
+      const finalsRounds = stageRounds.filter(
+        (r) =>
+          r.bracketLane === "finals" ||
+          /^(grand\s+)?finals?$/i.test((r.title || "").trim()) ||
+          /chase\s+the\s+ace/i.test(r.title || "")
+      );
+      const finalsCol =
+        finalsRounds.length > 0
+          ? Math.min(...finalsRounds.map((r) => r.column ?? 0))
+          : Math.max(...stageRounds.map((r) => r.column ?? 0));
+
+      const isSemiQuery =
+        /\bsemi\s*finals?\b/.test(queryNorm) || queryNorm === "semi" || queryNorm === "semis";
+      if (isSemiQuery) {
+        if (/\bsemi\s*finals?\b/i.test(round.title)) return 920 + stageTieBonus;
+        if (!stageHasLiteralSemi) {
+          if (/\bwinners?\s+finals?\b/i.test(round.title)) return 860 + stageTieBonus;
+          if (
+            finalsRounds.length > 0 &&
+            stageRounds.length >= 2 &&
+            round.bracketLane !== "losers" &&
+            round.bracketLane !== "finals" &&
+            (round.column ?? -999) === finalsCol - 1
+          ) {
+            return 820 + stageTieBonus;
+          }
+        }
+        return 0;
+      }
+
+      const isQuarterQuery =
+        /\bquarter\s*finals?\b/.test(queryNorm) ||
+        queryNorm === "quarters" ||
+        queryNorm === "quarter" ||
+        queryNorm === "qf";
+      if (isQuarterQuery) {
+        if (/\bquarter\s*finals?\b/i.test(round.title)) return 920 + stageTieBonus;
+        if (
+          !stageHasLiteralQuarter &&
+          finalsRounds.length > 0 &&
+          stageRounds.length >= 3 &&
+          round.bracketLane !== "losers" &&
+          round.bracketLane !== "finals" &&
+          (round.column ?? -999) === finalsCol - 2
+        ) {
+          return 820 + stageTieBonus;
+        }
+        return 0;
+      }
+
+      const hasWinnerWord = /\b(winners?|upper)\b/.test(queryNorm);
+      const hasLoserWord = /\b(redemption|losers?|lower|consolation)\b/.test(queryNorm);
+      const hasQualWord = /\b(qualifying|qualifier|qual|zippyq|open qualifier)\b/.test(queryNorm);
+      const hasFinalWord = /\bfinals?\b/.test(queryNorm) || queryNorm.includes("chase the ace");
+
+      if (hasWinnerWord && hasFinalWord) {
+        return /\bwinners?\s+finals?\b/i.test(round.title) ? 930 + stageTieBonus : 0;
+      }
+      if (hasLoserWord && hasFinalWord) {
+        return /\b(redemption|losers?|lower)\s+finals?\b/i.test(round.title)
+          ? 930 + stageTieBonus
+          : 0;
+      }
+      if (hasFinalWord && !hasWinnerWord && !hasLoserWord) {
+        if (round.bracketLane === "finals") return 925 + stageTieBonus;
+        if (
+          /^(grand\s+)?finals?$/i.test((round.title || "").trim()) ||
+          /chase\s+the\s+ace/i.test(round.title || "")
+        ) {
+          return 915 + stageTieBonus;
+        }
+        return 0;
+      }
+
+      const numMatch = queryNorm.match(/\b(\d+)\b/);
+      const wantNum = numMatch ? Number(numMatch[1]) : 0;
+      const roundNumMatch = titleNorm.match(/\b(\d+)\b/) ?? dispNorm.match(/\b(\d+)\b/);
+      const roundNum = roundNumMatch ? Number(roundNumMatch[1]) : 0;
+
+      const isLoserRound =
+        round.bracketLane === "losers" || /\b(redemption|losers?|lower)\b/.test(titleNorm);
+      const isWinnerRound =
+        (round.bracketLane === "winners" || /\bwinners?\b/.test(titleNorm)) && !isLoserRound;
+      const isQualRound =
+        isQualifierStageFormat(round.stageFormat || "") || /\bqual/.test(titleNorm);
+
+      if (hasWinnerWord || hasLoserWord || hasQualWord) {
+        const laneOk =
+          (hasWinnerWord && isWinnerRound) ||
+          (hasLoserWord && isLoserRound) ||
+          (hasQualWord && isQualRound);
+        if (!laneOk) return 0;
+        if (wantNum > 0) {
+          return roundNum === wantNum ? 900 + stageTieBonus : 0;
+        }
+        const colPenalty = Math.max(0, Math.min(30, (round.column ?? 0) * 4));
+        return 845 - colPenalty + stageTieBonus;
+      }
+
+      if (wantNum > 0 && /\b(round|rnd|r)\b/.test(queryNorm)) {
+        if (roundNum === wantNum || round.order === wantNum) {
+          return 835 + stageTieBonus;
+        }
+      }
+
+      if (
+        (titleNorm.includes(queryNorm) || dispNorm.includes(queryNorm)) &&
+        queryNorm.length >= 3
+      ) {
+        return 760 + stageTieBonus;
+      }
+
+      const tokens = queryNorm.split(" ").filter((t) => t.length >= 2);
+      if (tokens.length > 0) {
+        const matched = tokens.filter(
+          (t) => titleNorm.includes(t) || dispNorm.includes(t)
+        ).length;
+        if (matched === tokens.length) {
+          return 700 + matched * 20 + stageTieBonus;
+        }
+      }
+
+      return 0;
+    };
+
+    const candidateRounds =
+      explicitStage && explicitStage > 0
+        ? nonPortalRounds.filter((r) => (r.stageIndex || 1) === explicitStage)
+        : nonPortalRounds;
+    const pool = candidateRounds.length > 0 ? candidateRounds : nonPortalRounds;
+
+    if (explicitHeatNumMatch) {
+      const roundPrefix = norm(explicitHeatNumMatch[1]);
+      const heatIdx = Number(explicitHeatNumMatch[2]);
+      if (heatIdx >= 1) {
+        let targetRound: RaceRound | undefined;
+        if (roundPrefix) {
+          let bestScore = 0;
+          for (const r of pool) {
+            const s = scoreRoundQuery(r, roundPrefix, roundPrefix);
+            if (s > bestScore) {
+              bestScore = s;
+              targetRound = r;
+            }
+          }
+        }
+        const heatsInScope = targetRound
+          ? candidateHeats.filter((h) => h.roundId === targetRound!.id)
+          : candidateHeats.filter((h) => (h.stageIndex || 1) === baseStage);
+        const byOrder =
+          heatsInScope.find((h) => h.number === heatIdx) ?? heatsInScope[heatIdx - 1];
+        if (byOrder) {
+          return {
+            kind: "heat",
+            heat: byOrder,
+            roundId: byOrder.roundId || targetRound?.id || "",
+            stageIndex: byOrder.stageIndex || targetRound?.stageIndex || baseStage,
+          };
+        }
+      }
+    }
+
+    let bestRound: RaceRound | undefined;
+    let bestScore = 0;
+    for (const r of pool) {
+      const score = scoreRoundQuery(r, q, qLower);
+      if (score > bestScore) {
+        bestScore = score;
+        bestRound = r;
+      }
+    }
+
+    if (bestRound && bestScore > 0) {
+      return {
+        kind: "round",
+        round: bestRound,
+        stageIndex: bestRound.stageIndex || baseStage,
+      };
+    }
+
+    const titleHeat = candidateHeats.find((h) => norm(h.title) === q);
+    if (titleHeat) {
+      return {
+        kind: "heat",
+        heat: titleHeat,
+        roundId: titleHeat.roundId || "",
+        stageIndex: titleHeat.stageIndex || baseStage,
+      };
+    }
+
+    return { kind: "none", stageIndex: baseStage };
+  }
+
+  private applyRemoteSetupFocus(req: RaceSetupFocusRequest): void {
+    const allRaces = this.getEffectiveRaces();
+    if (allRaces.length === 0) return;
+
+    const matchedRace = req.raceKey ? findMatchingRace(allRaces, req.raceKey) : undefined;
+    const desiredRace =
+      matchedRace ??
+      (this.currentRace.raceId
+        ? this.currentRace
+        : allRaces[0]);
+    if (!desiredRace?.raceId) return;
+
+    if (desiredRace.raceId !== this.currentRace.raceId || (this.viewingRaceId && this.viewingRaceId !== desiredRace.raceId)) {
+      this.resolvingRouteRaceId = desiredRace.raceId;
+      void this.api
+        .eventAction({ action: "select_race", raceId: desiredRace.raceId })
+        .then(() => {
+          this.resolvingRouteRaceId = "";
+          if (!this.disposed) {
+            this.setViewingRace(desiredRace.raceId);
+            this.syncDraftDefaultsFromRace();
+            this.pendingSetupFocus = { ...req, raceKey: undefined };
+            this.flushPendingSetupFocusIfReady();
+          }
+        })
+        .catch((err) => {
+          this.resolvingRouteRaceId = "";
+          this.reportErr(err);
+        });
+      return;
+    }
+
+    if (!this.showDirectory) {
+      this.saveCurrentCamera();
+    }
+
+    this.dismissAutoPromptTemplateModal();
+    this.showSetupViewWizard = false;
+    this.removeSetupViewWizardOverlay();
+    this.showSetupViewIntro = false;
+    this.removeSetupTourOverlay();
+    if (desiredRace.raceId) {
+      this.promptedSetupViewRaceIds.add(desiredRace.raceId);
+      if (isRaceConfigured(desiredRace)) {
+        this.promptedTemplateRaceIds.add(desiredRace.raceId);
+      }
+    }
+
+    if (req.setupView === "graph" || req.setupView === "table") {
+      this.desktopSetupView = req.setupView;
+      persistDesktopSetupView(req.setupView);
+    }
+
+    const curViewStage = this.getCurrentViewStage(desiredRace);
+    const resolved = this.resolveSetupFocusTarget(
+      desiredRace,
+      curViewStage,
+      req.focusNode,
+      req.stage,
+      req.zoom
+    );
+
+    const targetStage = resolved.stageIndex || curViewStage || 1;
+    this.bracketStage = targetStage;
+    this.lastConfigureTab = "edit";
+    this.showDirectory = false;
+    this.activeTab = "edit";
+    this.syncCanvasLockToUi("edit", targetStage);
+    this.fabOpen = false;
+    this.fabSubmenu = "";
+    this.formatMenuOpen = false;
+    this.mobileStageMenuOpen = false;
+    this.openMarshalMenuKey = "";
+    this.bktUi.connectingFromRoundId = "";
+    this.bktUi.connectingFromPortDir = "right";
+    this.bktUi.openWireMenuId = "";
+    this.bktUi.openNodeMenuId = "";
+
+    const savedCam = this.bktUi.stageCameras[this.cameraSlotKey("edit", targetStage)];
+    if (savedCam?.initialized) {
+      this.bktUi.panX = savedCam.panX;
+      this.bktUi.panY = savedCam.panY;
+      this.bktUi.zoom = savedCam.zoom;
+    }
+
+    this.syncWorkspaceHash(false);
+    if (!this.isMobileViewport() && typeof window !== "undefined" && window.scrollY !== 0) {
+      window.scrollTo(0, 0);
+    }
+
+    // 1. Mobile carousel mode
+    if (this.isMobileViewport()) {
+      if (resolved.kind === "pilots") {
+        this.mobileEditorUi.activePageId = "__pilots__";
+      } else if (resolved.kind === "round") {
+        this.mobileEditorUi.activePageId = resolved.round.id;
+      } else if (resolved.kind === "heat" && resolved.roundId) {
+        this.mobileEditorUi.activePageId = resolved.roundId;
+      }
+      this.lastSig = "";
+      this.render();
+      syncMobileCarouselAfterRender(this.el, this.mobileEditorUi);
+      return;
+    }
+
+    // 2. Desktop Table mode: ensure horizontal column scroll frames the requested section
+    if (this.desktopSetupView === "table") {
+      let tableRoundId = "";
+      let tableHeatId: string | undefined;
+      if (resolved.kind === "pilots") {
+        this.desktopTableUi.pilotsCollapsed = false;
+        persistDesktopTablePilotsCollapsed(false);
+        tableRoundId = "__pilots__";
+      } else if (resolved.kind === "round") {
+        tableRoundId = resolved.round.id;
+      } else if (resolved.kind === "heat") {
+        tableRoundId = resolved.roundId;
+        tableHeatId = resolved.heat.id;
+      }
+
+      this.desktopTableUi.pendingScrollRoundId = "";
+      this.lastSig = "";
+      this.render();
+
+      if (resolved.kind === "fit") {
+        scrollDesktopTableTargetIntoView(this.el, "__pilots__", undefined, false);
+        return;
+      }
+
+      if (tableRoundId) {
+        requestAnimationFrame(() => {
+          if (
+            !this.disposed &&
+            !this.showDirectory &&
+            this.activeTab === "edit" &&
+            this.desktopSetupView === "table"
+          ) {
+            scrollDesktopTableTargetIntoView(this.el, tableRoundId, tableHeatId, true);
+          }
+        });
+      }
+      return;
+    }
+
+    // 3. Desktop DAG / Graph mode: select node and smoothly pan/zoom camera onto target
+    const rootStage = isRootStage(desiredRace, targetStage);
+    let targetRoundNodeId = "";
+    let targetHeatCardId = "";
+    let focusFloatingPilotsPanel = false;
+
+    if (resolved.kind === "pilots") {
+      if (rootStage) {
+        targetRoundNodeId = stagePilotsInId(targetStage);
+      } else {
+        this.editPilotsPanel.visible = true;
+        this.editPilotsPanel.collapsed = false;
+        this.persistControlLayout();
+        focusFloatingPilotsPanel = true;
+      }
+    } else if (resolved.kind === "portal") {
+      targetRoundNodeId = resolved.roundId;
+    } else if (resolved.kind === "round") {
+      targetRoundNodeId = resolved.round.id;
+    } else if (resolved.kind === "heat") {
+      targetRoundNodeId = resolved.roundId;
+      targetHeatCardId = resolved.heat.id;
+    }
+
+    if (targetRoundNodeId) {
+      this.bktUi.selectedRoundIds.clear();
+      this.bktUi.selectedRoundIds.add(targetRoundNodeId);
+    } else if (resolved.kind === "fit") {
+      this.bktUi.selectedRoundIds.clear();
+    }
+
+    this.lastSig = "";
+    this.render();
+
+    const runGraphCameraFocus = (): void => {
+      if (
+        this.disposed ||
+        this.showDirectory ||
+        this.activeTab !== "edit" ||
+        this.desktopSetupView !== "graph"
+      ) {
+        return;
+      }
+      const vp = this.el.querySelector<HTMLElement>("[data-rc-viewport]");
+      if (!vp) return;
+      drawBracketWires(this.el, this.currentRace, this.bktUi);
+
+      if (resolved.kind === "fit") {
+        this.animateFitCanvasToNodes(520, req.zoom);
+        return;
+      }
+
+      if (resolved.kind === "zoom_only" && req.zoom && req.zoom > 0) {
+        const vpRect = vp.getBoundingClientRect();
+        if (vpRect.width > 0 && vpRect.height > 0) {
+          const curZ = this.bktUi.zoom || 1;
+          const nextZ = clampZoom(req.zoom);
+          const cxWorld = (vpRect.width * 0.5 - this.bktUi.panX) / curZ;
+          const cyWorld = (vpRect.height * 0.5 - this.bktUi.panY) / curZ;
+          this.animateCameraTo(
+            vp,
+            Math.round(vpRect.width * 0.5 - cxWorld * nextZ),
+            Math.round(vpRect.height * 0.5 - cyWorld * nextZ),
+            nextZ,
+            420
+          );
+        }
+        return;
+      }
+
+      if (resolved.kind === "none") {
+        return;
+      }
+
+      const escCss = (id: string): string =>
+        typeof CSS !== "undefined" && typeof CSS.escape === "function"
+          ? CSS.escape(id)
+          : id.replace(/"/g, '\\"');
+
+      let heatEl: HTMLElement | null = null;
+      if (targetHeatCardId) {
+        heatEl = vp.querySelector<HTMLElement>(`[data-heat-card="${escCss(targetHeatCardId)}"]`);
+      }
+      let nodeEl: HTMLElement | null = null;
+      if (focusFloatingPilotsPanel) {
+        nodeEl =
+          vp.querySelector<HTMLElement>('.rc-canvas-panel[data-canvas-panel="pilots"]') ??
+          vp.querySelector<HTMLElement>(`[data-round-node="${escCss(stageHandoffInId(targetStage))}"]`);
+      } else if (targetRoundNodeId) {
+        nodeEl = vp.querySelector<HTMLElement>(`[data-round-node="${escCss(targetRoundNodeId)}"]`);
+      }
+      if (!nodeEl && heatEl) {
+        nodeEl = heatEl.closest<HTMLElement>("[data-round-node]");
+      }
+
+      const anchorEl = heatEl ?? nodeEl;
+      if (!anchorEl) return;
+
+      if (nodeEl?.dataset.roundNode) {
+        this.bktUi.selectedRoundIds.clear();
+        this.bktUi.selectedRoundIds.add(nodeEl.dataset.roundNode);
+        nodeEl.classList.add("is-selected-node");
+      }
+
+      this.focusSetupElementHeroCamera(anchorEl, req.zoom, 560);
+      if (heatEl) {
+        this.flashJustAddedElement(heatEl, "rc-focused-heat", 1750);
+      }
+      if (nodeEl) {
+        this.flashJustAddedElement(nodeEl, "rc-just-added", 1500);
+      }
+    };
+
+    // Schedule after render()'s own initial-fit requestAnimationFrame so any first-load
+    // applyEditFit completes first and our smooth hero glide animates cleanly onto target.
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        runGraphCameraFocus();
+      });
     });
   }
 
@@ -2947,10 +3665,12 @@ export class RacesView extends Component {
     if (!this.showDirectory) {
       if (this.activeTab === "edit" && nextTab === "edit" && target.stage) {
         this.switchBracketStage(target.stage, pushHistory);
+        this.flushPendingSetupFocusIfReady();
         return;
       }
       if (this.activeTab !== nextTab) {
         this.switchWorkspaceTab(nextTab, pushHistory);
+        this.flushPendingSetupFocusIfReady();
         return;
       }
       this.syncWorkspaceHash(pushHistory);
@@ -2959,6 +3679,7 @@ export class RacesView extends Component {
       if (nextCtrlPane === "signals") {
         this.syncRaceSignalsChartDom();
       }
+      this.flushPendingSetupFocusIfReady();
       return;
     }
 
@@ -2986,6 +3707,7 @@ export class RacesView extends Component {
 
     this.lastSig = "";
     this.render();
+    this.flushPendingSetupFocusIfReady();
   }
 
   private handlePointerDownDismiss = (e: PointerEvent): void => {

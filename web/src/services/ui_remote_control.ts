@@ -9,6 +9,7 @@ import {
   pushAppHash,
   RaceControlPane,
   RacesViewTab,
+  requestRaceSetupFocus,
   RouteId,
 } from "../core/router";
 import { AppTheme, setAppTheme } from "../core/theme";
@@ -26,13 +27,16 @@ export interface UIAnnouncerCommandUpdate {
 }
 
 export interface UICommandPayload {
-  action: "navigate" | "configure_announcer" | "speak" | "set_theme";
+  action: "navigate" | "focus_node" | "configure_announcer" | "speak" | "set_theme";
   view?: string;
   sessionId?: string;
   tab?: string;
   stage?: number;
   slotIndex?: number;
   section?: string;
+  focusNode?: string;
+  setupView?: "graph" | "table";
+  zoom?: number;
   videoId?: string;
   onlyIfNotIn?: string[];
   announcer?: UIAnnouncerCommandUpdate;
@@ -244,8 +248,11 @@ export function applyRemoteUICommand(
   if (!cmd || typeof cmd !== "object") return;
 
   switch (cmd.action) {
+    case "focus_node":
     case "navigate": {
-      const route = resolveRouteId(cmd.view);
+      const effectiveView =
+        cmd.action === "focus_node" && !(cmd.view || "").trim() ? "races" : cmd.view;
+      const route = resolveRouteId(effectiveView);
       if (!route) return;
 
       if (Array.isArray(cmd.onlyIfNotIn) && cmd.onlyIfNotIn.length > 0) {
@@ -257,15 +264,23 @@ export function applyRemoteUICommand(
         }
       }
 
-      const rawTab = (cmd.tab || "").trim();
+      const rawTab =
+        cmd.action === "focus_node" && !(cmd.tab || "").trim()
+          ? "setup"
+          : (cmd.tab || "").trim();
       const section = (cmd.section || "").trim();
+      const rawFocusNode = (cmd.focusNode || "").trim();
+      const rawSetupView = (cmd.setupView || "").trim().toLowerCase();
+      const setupView: "graph" | "table" | undefined =
+        rawSetupView === "graph" || rawSetupView === "table" ? rawSetupView : undefined;
 
       if (route === "races") {
         let raceKey = (cmd.sessionId || "").trim();
         if (raceKey === "current" || raceKey === "active") {
           raceKey = "";
         }
-        if (!raceKey && rawTab.toLowerCase() !== "directory" && rawTab !== "") {
+        const hasSetupFocus = Boolean(rawFocusNode || setupView || cmd.action === "focus_node");
+        if (!raceKey && (hasSetupFocus || (rawTab.toLowerCase() !== "directory" && rawTab !== ""))) {
           raceKey =
             getRacesTopBarContext().raceId ||
             deps.store.activeRaceId ||
@@ -273,7 +288,27 @@ export function applyRemoteUICommand(
             deps.store.races?.[0]?.raceId ||
             "";
         }
-        const target = resolveRacesTarget(rawTab, Boolean(raceKey));
+        const target = hasSetupFocus && !rawTab
+          ? { tab: "edit" as RacesViewTab }
+          : resolveRacesTarget(rawTab, Boolean(raceKey));
+        const isSetupTab = target.tab === "edit" || target.tab === "format";
+        const effectiveFocusNode =
+          rawFocusNode || (isSetupTab && section ? section : "");
+
+        if (hasSetupFocus || effectiveFocusNode) {
+          pushAppHash(
+            buildRacesHash("edit", raceKey || undefined, cmd.stage)
+          );
+          requestRaceSetupFocus({
+            raceKey: raceKey || undefined,
+            stage: cmd.stage,
+            focusNode: effectiveFocusNode || undefined,
+            setupView,
+            zoom: typeof cmd.zoom === "number" && cmd.zoom > 0 ? cmd.zoom : undefined,
+          });
+          return;
+        }
+
         pushAppHash(
           buildRacesHash(
             target.tab,

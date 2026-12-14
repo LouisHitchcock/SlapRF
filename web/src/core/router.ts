@@ -94,10 +94,19 @@ export interface ParsedHashState {
   sectionAnchor?: string;
 }
 
+export interface RaceSetupFocusRequest {
+  raceKey?: string;
+  stage?: number;
+  focusNode?: string;
+  setupView?: "graph" | "table";
+  zoom?: number;
+}
+
 export type RacesTopBarCommand =
   | { type: "set-tab"; tab: RacesViewTab; raceKey?: string; stage?: number }
   | { type: "set-stage"; stage: number }
-  | { type: "go-run" };
+  | { type: "go-run" }
+  | ({ type: "focus-setup-node" } & RaceSetupFocusRequest);
 
 export type PracticeTopBarCommand =
   | {
@@ -109,6 +118,7 @@ export type PracticeTopBarCommand =
 
 let pendingRacesTab: RacesViewTab | null = null;
 let pendingRacesStage: number | null = null;
+let pendingRaceSetupFocus: RaceSetupFocusRequest | null = null;
 let currentRacesContext: RacesTopBarContext = {
   tab: "directory",
   raceId: "",
@@ -250,6 +260,17 @@ export function onRacesTopBarContextChange(fn: () => void): () => void {
 
 export function dispatchRacesTopBarCommand(cmd: RacesTopBarCommand): void {
   racesCommandListeners.forEach((fn) => fn(cmd));
+}
+
+export function requestRaceSetupFocus(req: RaceSetupFocusRequest): void {
+  pendingRaceSetupFocus = { ...req };
+  dispatchRacesTopBarCommand({ type: "focus-setup-node", ...req });
+}
+
+export function consumePendingRaceSetupFocus(): RaceSetupFocusRequest | null {
+  const cur = pendingRaceSetupFocus;
+  pendingRaceSetupFocus = null;
+  return cur;
 }
 
 export function onRacesTopBarCommand(fn: (cmd: RacesTopBarCommand) => void): () => void {
@@ -990,6 +1011,7 @@ export function resetRouterStateForTest(): void {
   currentParsedHashState = { route: "races", races: { tab: "directory" } };
   pendingRacesTab = null;
   pendingRacesStage = null;
+  pendingRaceSetupFocus = null;
   pendingPracticeTab = null;
   currentTutorialsContext = { watching: false, videoId: "", videoTitle: "" };
 }

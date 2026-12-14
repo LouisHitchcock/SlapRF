@@ -668,7 +668,7 @@ components:
           properties:
             action:
               type: string
-              enum: [navigate, configure_announcer, speak, set_theme]
+              enum: [navigate, focus_node, configure_announcer, speak, set_theme]
             view:
               type: string
             sessionId:
@@ -681,6 +681,13 @@ components:
               type: integer
             section:
               type: string
+            focusNode:
+              type: string
+            setupView:
+              type: string
+              enum: [graph, table]
+            zoom:
+              type: number
             videoId:
               type: string
             onlyIfNotIn:

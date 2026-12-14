@@ -21,9 +21,25 @@ import {
 } from "../services/webmcp_bridge";
 import { AppStore } from "../state/store";
 import { Sidebar } from "../layout/Sidebar";
+import { RacesView } from "../views/RacesView";
 import { AiAssistantDrawer } from "../widgets/AiAssistantDrawer";
 import { McpSettingsCard } from "../widgets/McpSettingsCard";
-import { describe, expect, it, makeMockApiClient, makeStore, mountHtml, spyOn } from "./harness";
+import {
+  describe,
+  expect,
+  it,
+  makeEventPilot,
+  makeHeat,
+  makeMockApiClient,
+  makeRaceSetupConfig,
+  makeRaceState,
+  makeRound,
+  makeSeat,
+  makeStage,
+  makeStore,
+  mountHtml,
+  spyOn,
+} from "./harness";
 
 describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
   it("registers the full SlapRF MCP tool catalog on document.modelContext and executes tools end-to-end", async () => {
@@ -796,6 +812,232 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
         window.localStorage.setItem("slaprf.backend.url", prevSaved);
       }
       await probeCapabilities();
+    }
+  });
+
+  it("smoothly zooms & pans DAG Setup nodes (Semifinals -> Finals -> Pilot Roster) and scrolls Table columns horizontally", async () => {
+    const prevHash = location.hash;
+    const prevSetupView = window.localStorage.getItem("slaprf.rc.setupView.v1");
+    const prevPilotsCol = window.localStorage.getItem("slaprf.rc.tablePilotsCollapsed.v1");
+    resetRouterStateForTest();
+    const router = new Router();
+
+    const s1 = makeStage(1, {
+      id: "stage-1",
+      index: 1,
+      title: "Knockout Bracket",
+      format: "single_elimination",
+      status: "pending",
+      prerequisitesMet: true,
+    });
+    const rQuarter = makeRound("r-qf", {
+      stageIndex: 1,
+      round: 1,
+      order: 1,
+      column: 1,
+      bracketLane: "winners",
+      stageFormat: "single_elimination",
+      title: "Quarterfinals",
+      posX: 460,
+      posY: 110,
+      hasPos: true,
+    });
+    const rSemi = makeRound("r-semi", {
+      stageIndex: 1,
+      round: 2,
+      order: 2,
+      column: 2,
+      bracketLane: "winners",
+      stageFormat: "single_elimination",
+      title: "Semifinals",
+      posX: 920,
+      posY: 140,
+      hasPos: true,
+    });
+    const rFinals = makeRound("r-finals", {
+      stageIndex: 1,
+      round: 3,
+      order: 3,
+      column: 3,
+      bracketLane: "finals",
+      stageFormat: "single_elimination",
+      title: "Finals",
+      posX: 1380,
+      posY: 160,
+      hasPos: true,
+    });
+    const heats = [
+      makeHeat("QF-1", {
+        id: "QF-1",
+        shortLabel: "QF-1",
+        title: "Quarterfinal 1",
+        roundId: "r-qf",
+        stageIndex: 1,
+        number: 1,
+        seats: [makeSeat(0, 1), makeSeat(1, 2), makeSeat(2, 3), makeSeat(3, 4)],
+      }),
+      makeHeat("QF-2", {
+        id: "QF-2",
+        shortLabel: "QF-2",
+        title: "Quarterfinal 2",
+        roundId: "r-qf",
+        stageIndex: 1,
+        number: 2,
+        seats: [makeSeat(0, 5), makeSeat(1, 6), makeSeat(2, 7), makeSeat(3, 8)],
+      }),
+      makeHeat("SF-1", {
+        id: "SF-1",
+        shortLabel: "SF-1",
+        title: "Semifinal 1",
+        roundId: "r-semi",
+        stageIndex: 1,
+        number: 1,
+        seats: [makeSeat(0, 0), makeSeat(1, 0), makeSeat(2, 0), makeSeat(3, 0)],
+      }),
+      makeHeat("F-1", {
+        id: "F-1",
+        shortLabel: "F-1",
+        title: "Grand Final",
+        roundId: "r-finals",
+        stageIndex: 1,
+        number: 1,
+        seats: [makeSeat(0, 0), makeSeat(1, 0), makeSeat(2, 0), makeSeat(3, 0)],
+      }),
+    ];
+
+    const race = makeRaceState({
+      raceId: "race-focus-cup",
+      lifecycle: "setup",
+      generated: true,
+      templateId: "single_elimination",
+      config: makeRaceSetupConfig({
+        eventName: "Focus Cup",
+        structure: "bracket_only",
+        mainFormat: "single_elimination",
+      }),
+      roster: [1, 2, 3, 4, 5, 6, 7, 8].map((i) => makeEventPilot(i)),
+      stages: [s1],
+      rounds: [rQuarter, rSemi, rFinals],
+      heats,
+    });
+
+    const store = makeStore({
+      simulatorRunning: true,
+      activeRaceId: "race-focus-cup",
+      raceState: race,
+      races: [race],
+    });
+    const { api } = makeMockApiClient(store);
+    const fakeAnnouncer = {
+      prefs: { enabled: false },
+      settings: { enabled: false },
+      supported: false,
+      subscribe: () => () => undefined,
+      update: () => undefined,
+      speakImmediate: () => undefined,
+    } as unknown as Announcer;
+
+    // Ensure full-size desktop container so [data-rc-viewport] and [data-dte-scroll] have real layout geometry
+    const host = mountHtml(
+      `<style>
+        [data-focus-races-host] { width: 1200px; height: 740px; display: flex; flex-direction: column; overflow: hidden; }
+        [data-focus-races-host] .races-page { width: 100%; height: 740px; display: flex; flex-direction: column; position: relative; }
+        [data-focus-races-host] [data-rc-viewport] { width: 1200px; height: 700px; position: relative; overflow: hidden; }
+        [data-focus-races-host] [data-rc-world] { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+        [data-focus-races-host] [data-round-node] { position: absolute; left: 0; top: 0; width: 320px; min-height: 240px; }
+        [data-focus-races-host] [data-dte-scroll] { width: 620px; overflow-x: auto; display: flex; }
+        [data-focus-races-host] [data-dte-pilots-col],
+        [data-focus-races-host] [data-dte-round-col] { flex: 0 0 340px; width: 340px; }
+      </style>
+      <div data-focus-races-host></div>`
+    );
+    const viewEl = host.querySelector<HTMLElement>("[data-focus-races-host]")!;
+    location.hash = "#/races/focus-cup/control";
+    const racesView = new RacesView(viewEl, store, api, fakeAnnouncer);
+
+    const waitMs = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms));
+
+    try {
+      // 1. "Show me the semifinals" in DAG mode -> switches from Run to Setup, zooms in, and centers Semifinals!
+      applyRemoteUICommand(
+        { action: "focus_node", focusNode: "semifinals", setupView: "graph" },
+        { store, announcer: fakeAnnouncer }
+      );
+      await waitMs(650);
+
+      let vp = viewEl.querySelector<HTMLElement>("[data-rc-viewport]")!;
+      expect(vp !== null).toBe(true);
+      let vpRect = vp.getBoundingClientRect();
+      const semiEl = viewEl.querySelector<HTMLElement>('[data-round-node="r-semi"]')!;
+      expect(semiEl !== null).toBe(true);
+      expect(semiEl.classList.contains("is-selected-node")).toBe(true);
+      const semiRect = semiEl.getBoundingClientRect();
+      const semiCenterX = semiRect.left + semiRect.width / 2;
+      expect(Math.abs(semiCenterX - (vpRect.left + vpRect.width / 2)) < 30).toBe(true);
+
+      // 2. "Now let's see the finals" -> smoothly pans camera to center Finals!
+      applyRemoteUICommand(
+        { action: "focus_node", focusNode: "finals" },
+        { store, announcer: fakeAnnouncer }
+      );
+      await waitMs(650);
+
+      vp = viewEl.querySelector<HTMLElement>("[data-rc-viewport]")!;
+      vpRect = vp.getBoundingClientRect();
+      const finalsEl = viewEl.querySelector<HTMLElement>('[data-round-node="r-finals"]')!;
+      expect(finalsEl.classList.contains("is-selected-node")).toBe(true);
+      const finalsRect = finalsEl.getBoundingClientRect();
+      const finalsCenterX = finalsRect.left + finalsRect.width / 2;
+      expect(Math.abs(finalsCenterX - (vpRect.left + vpRect.width / 2)) < 30).toBe(true);
+
+      // 3. "Show me the pilot roster" -> smoothly pans camera onto stage1-pilots-in!
+      applyRemoteUICommand(
+        { action: "focus_node", focusNode: "pilot roster" },
+        { store, announcer: fakeAnnouncer }
+      );
+      await waitMs(650);
+
+      vp = viewEl.querySelector<HTMLElement>("[data-rc-viewport]")!;
+      vpRect = vp.getBoundingClientRect();
+      const pilotsNodeEl = viewEl.querySelector<HTMLElement>('[data-round-node="stage1-pilots-in"]')!;
+      expect(pilotsNodeEl !== null).toBe(true);
+      expect(pilotsNodeEl.classList.contains("is-selected-node")).toBe(true);
+      const pilotsRect = pilotsNodeEl.getBoundingClientRect();
+      const pilotsCenterX = pilotsRect.left + pilotsRect.width / 2;
+      expect(Math.abs(pilotsCenterX - (vpRect.left + vpRect.width / 2)) < 30).toBe(true);
+
+      // 4. Table mode: focusing Finals horizontally scrolls [data-dte-scroll] to frame the Finals column!
+      applyRemoteUICommand(
+        { action: "focus_node", focusNode: "finals", setupView: "table" },
+        { store, announcer: fakeAnnouncer }
+      );
+      await waitMs(600);
+
+      const scroller = viewEl.querySelector<HTMLElement>("[data-dte-scroll]")!;
+      expect(scroller !== null).toBe(true);
+      expect(scroller.scrollLeft > 200).toBe(true);
+
+      // 5. Table mode: focusing Pilot Roster scrolls [data-dte-scroll] back to left=0!
+      applyRemoteUICommand(
+        { action: "focus_node", focusNode: "pilot roster", setupView: "table" },
+        { store, announcer: fakeAnnouncer }
+      );
+      await waitMs(600);
+      expect(viewEl.querySelector<HTMLElement>("[data-dte-scroll]")!.scrollLeft < 20).toBe(true);
+    } finally {
+      racesView.destroy();
+      router.destroyWindowListeners();
+      if (prevSetupView === null) {
+        window.localStorage.removeItem("slaprf.rc.setupView.v1");
+      } else {
+        window.localStorage.setItem("slaprf.rc.setupView.v1", prevSetupView);
+      }
+      if (prevPilotsCol === null) {
+        window.localStorage.removeItem("slaprf.rc.tablePilotsCollapsed.v1");
+      } else {
+        window.localStorage.setItem("slaprf.rc.tablePilotsCollapsed.v1", prevPilotsCol);
+      }
+      location.hash = prevHash;
     }
   });
 });

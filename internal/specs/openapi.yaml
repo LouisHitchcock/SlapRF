@@ -9055,7 +9055,7 @@ paths:
               properties:
                 action:
                   type: string
-                  enum: [navigate, configure_announcer, speak, set_theme]
+                  enum: [navigate, focus_node, configure_announcer, speak, set_theme]
                 view:
                   type: string
                 sessionId:
@@ -9068,6 +9068,16 @@ paths:
                   type: integer
                 section:
                   type: string
+                focusNode:
+                  type: string
+                  description: Optional Race Setup DAG node or Table column target to pan, zoom, or horizontally scroll into center view (for example `semifinals`, `finals`, `pilot roster`, `winners round 1`, or `all`).
+                setupView:
+                  type: string
+                  enum: [graph, table]
+                zoom:
+                  type: number
+                  minimum: 0.25
+                  maximum: 2.0
                 videoId:
                   type: string
                 onlyIfNotIn:

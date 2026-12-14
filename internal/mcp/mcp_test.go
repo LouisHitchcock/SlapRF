@@ -967,14 +967,33 @@ func TestMCPBracketEditorControlsAndFullSpecDiscovery(t *testing.T) {
 		t.Fatalf("expected hub_usb set connected=true, got: %s", txt)
 	}
 
-	// 8. Verify GET /v1/specs/SKILL.md and byte-for-byte parity with repo-root skills/slaprf/SKILL.md
-	skillCall, isErr, txt := callTool(t, ts.URL, sid, 14, "slaprf_api_call", map[string]any{
+	// 8. Verify ui_control focus_node action (DAG pan/zoom & Table scroll focus) and zoom bounds validation
+	focusRes, isErr, txt := callTool(t, ts.URL, sid, 14, "ui_control", map[string]any{
+		"action":    "focus_node",
+		"focusNode": "semifinals",
+		"setupView": "graph",
+		"zoom":      1.25,
+	})
+	if isErr || focusRes["ok"] != true {
+		t.Fatalf("expected ui_control focus_node to succeed, got: %s", txt)
+	}
+	_, zoomErr, _ := callTool(t, ts.URL, sid, 15, "ui_control", map[string]any{
+		"action":    "focus_node",
+		"focusNode": "finals",
+		"zoom":      4.5,
+	})
+	if !zoomErr {
+		t.Fatalf("expected out-of-range zoom=4.5 to return validation error")
+	}
+
+	// 9. Verify GET /v1/specs/SKILL.md and byte-for-byte parity with repo-root skills/slaprf/SKILL.md
+	skillCall, isErr, txt := callTool(t, ts.URL, sid, 16, "slaprf_api_call", map[string]any{
 		"method": "GET",
 		"path":   "/v1/specs/SKILL.md",
 	})
 	skillText, _ := skillCall["text"].(string)
-	if isErr || !strings.Contains(skillText, "name: slaprf") {
-		t.Fatalf("GET /v1/specs/SKILL.md failed: %s", txt)
+	if isErr || !strings.Contains(skillText, "name: slaprf") || !strings.Contains(skillText, "focus_node") {
+		t.Fatalf("GET /v1/specs/SKILL.md failed or missing focus_node docs: %s", txt)
 	}
 	rootSkillBytes, err := os.ReadFile(filepath.Join("..", "..", "skills", "slaprf", "SKILL.md"))
 	if err != nil {

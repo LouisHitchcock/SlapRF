@@ -9,18 +9,21 @@ import (
 )
 
 func (s *Server) registerModernTools() {
-	// 1. ui_control — Navigate open SlapRF UI tabs, switch subtabs, scroll to subsections, configure Race Announcer / audio, speak phrases, or switch theme.
+	// 1. ui_control — Navigate open SlapRF UI tabs, switch subtabs, scroll to subsections, pan/zoom Race Setup DAG/Table nodes, configure Race Announcer / audio, speak phrases, or switch theme.
 	s.registerTool(Tool{
 		Name:        "ui_control",
-		Description: "Control open SlapRF browser/app UI screens in real time: navigate to any view ('races', 'practice', 'pilots', 'pilot', 'debug', 'network', 'poe', 'flasher', 'gatecam', 'laprf-emulator', 'sim', 'settings', 'tutorials', 'about'), switch workspace subtabs ('tab'), scroll directly to any subsection ('section'), configure Race Announcer voice & lap callouts, speak custom announcements aloud over the PA, or switch Dark/Light/Auto theme.",
+		Description: "Control open SlapRF browser/app UI screens in real time: navigate to any view ('races', 'practice', 'pilots', 'pilot', 'debug', 'network', 'poe', 'flasher', 'gatecam', 'laprf-emulator', 'sim', 'settings', 'tutorials', 'about'), switch workspace subtabs ('tab'), scroll directly to any subsection ('section'), pan/zoom/scroll onto any specific Race Setup DAG node or Table round column ('focusNode', e.g. 'semifinals', 'finals', 'pilot roster', 'winners round 1', or 'all' to fit the whole bracket), switch Setup between DAG and Table mode ('setupView'), configure Race Announcer voice & lap callouts, speak custom announcements aloud over the PA, or switch Dark/Light/Auto theme.",
 		InputSchema: objSchema(map[string]any{
-			"action":    propEnum("UI action to perform", "navigate", "configure_announcer", "speak", "set_theme"),
+			"action":    propEnum("UI action to perform ('focus_node' opens Race Setup and pans/zooms/scrolls directly onto focusNode)", "navigate", "focus_node", "configure_announcer", "speak", "set_theme"),
 			"view":      propEnum("Target UI screen when action='navigate' ('debug' is the top-level Debug/SDR page; use view='races', tab='signals' or view='practice', tab='signals' for in-race or in-practice Signals tabs)", "practice", "races", "pilots", "pilot", "debug", "signals", "network", "poe", "flasher", "gatecam", "laprf-emulator", "sim", "settings", "tutorials", "about"),
 			"sessionId": propString("Optional practice sessionId/slug or raceId/slug (use 'active' or omit to stay on the currently open race/practice session)"),
 			"tab":       propString("Workspace subtab when action='navigate': for 'races' use 'directory', 'setup' (or 'edit'/'format'), 'track', 'pilots', 'queue', 'run' (or 'control'), 'schedule', 'standings', 'review', 'signals', 'analytics', 'multigp'; for 'practice' use 'directory', 'track', 'pilots', 'run' (or 'session'), 'laps', 'review', 'trends', 'signals', 'analytics', 'ai'; for 'gatecam' use 'live', 'passes', 'review', 'stats', 'settings'"),
 			"stage":     propInt("Optional 1-based stage index when navigating to 'races' tab='setup'/'edit'"),
 			"slotIndex": propInt("Optional 1-based pilot slot index when navigating to 'pilot' analytics"),
 			"section":   propString("Optional vertical subsection anchor to scroll into view on ANY screen or subtab: Settings ('datasource', 'ai-mcp', 'multigp', 'announcer', 'gatecam', 'laprf-emulator', 'authentication', 'persistence', 'diagnostics'); Track tab ('track', 'crossing-detector', 'timing-rules'); Analytics ('overview', 'lap-comparison', 'section-splits', 'recommendations'); Network ('connection', 'topology', 'timer'); Debug ('connection', 'self-test', 'status-health', 'monitored-channels', 'signal-noise', 'spectrum-scan', 'serial-console', 'live-log'); Simulator ('course', 'pilots', 'boards', 'multigp'); Flasher ('reader', 'writer', 'eraser'); PoE Bridge ('status', 'network', 'serial', 'maintenance'); LapRF Emulator ('status', 'connection'); About ('version', 'author', 'youtube', 'github', 'donations', 'licenses')"),
+			"focusNode": propString("Race Setup node, round, heat, or roster to pan & zoom into center focus (in DAG mode) or horizontally scroll into view (in Table mode): e.g. 'semifinals', 'quarterfinals', 'finals', 'pilot roster', 'winners round 1', 'redemption round 1', 'qualifying round 2', a roundId/heatId (like 'W1-1', 'CTA-1'), or 'all'/'fit' to zoom out and show the whole bracket"),
+			"setupView": propEnum("Optional Race Setup layout override: 'graph' (DAG canvas) or 'table' (horizontal round columns)", "graph", "table"),
+			"zoom":      propNumber("Optional explicit DAG zoom level (0.35..1.75) when focusing a node; omit to automatically compute a prominent hero zoom filling the viewport"),
 			"videoId":   propString("Optional tutorial video ID when navigating to 'tutorials'"),
 			"announcer": propObject("Race Announcer preferences when action='configure_announcer': { enabled?: bool, qualifierLapCallouts?: bool, raceLapCallouts?: bool, keepScreenAwake?: bool, voiceURI?: string, rate?: number (0.5..2.0), volume?: number (0.0..1.0) }"),
 			"text":      propString("Phrase to speak aloud over the Race Announcer PA when action='speak'"),
@@ -34,6 +37,8 @@ func (s *Server) registerModernTools() {
 				"sessionId": argStr(args, "sessionId"),
 				"tab":       argStr(args, "tab"),
 				"section":   argStr(args, "section"),
+				"focusNode": argStr(args, "focusNode"),
+				"setupView": argStr(args, "setupView"),
 				"videoId":   argStr(args, "videoId"),
 				"text":      argStr(args, "text"),
 				"theme":     argStr(args, "theme"),
@@ -43,6 +48,9 @@ func (s *Server) registerModernTools() {
 			}
 			if _, ok := args["slotIndex"]; ok {
 				body["slotIndex"] = argInt(args, "slotIndex", 0)
+			}
+			if z, ok := argFloat(args, "zoom"); ok && z > 0 {
+				body["zoom"] = z
 			}
 			if ann, ok := args["announcer"]; ok && ann != nil {
 				body["announcer"] = ann

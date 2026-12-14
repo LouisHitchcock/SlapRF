@@ -14,6 +14,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -61,27 +63,45 @@ const (
 	AIProviderClaude      AIProviderID = "claude"
 )
 
+// AIModelOption describes a selectable LLM model for a detected provider.
+type AIModelOption struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+}
+
+// AIProviderSettings stores independent model and reasoning-effort preferences per provider.
+type AIProviderSettings struct {
+	Model         string `json:"model,omitempty"`
+	Effort        string `json:"effort,omitempty"`        // "low" | "medium" | "high" | "xhigh" | "max"
+	FallbackModel string `json:"fallbackModel,omitempty"` // optional fallback model when overloaded (Claude `--fallback-model`)
+}
+
 // AIAssistantConfig is persisted in bbolt under `ai.assistant.config.v1`.
 type AIAssistantConfig struct {
-	Enabled      bool         `json:"enabled"`
-	Provider     AIProviderID `json:"provider"`
-	Model        string       `json:"model,omitempty"`
-	Effort       string       `json:"effort,omitempty"` // "low" | "medium" | "high"
-	SpeakReplies bool         `json:"speakReplies"`
-	ExplicitSave bool         `json:"explicitSave,omitempty"`
+	Enabled          bool                              `json:"enabled"`
+	Provider         AIProviderID                      `json:"provider"`
+	Model            string                            `json:"model,omitempty"`
+	Effort           string                            `json:"effort,omitempty"` // "low" | "medium" | "high" | "xhigh" | "max"
+	SpeakReplies     bool                              `json:"speakReplies"`
+	ProviderSettings map[AIProviderID]AIProviderSettings `json:"providerSettings,omitempty"`
+	ExplicitSave     bool                              `json:"explicitSave,omitempty"`
 }
 
 // AIProviderInfo describes an installed or supported AI CLI provider on the host machine.
 type AIProviderInfo struct {
-	ID         AIProviderID `json:"id"`
-	Name       string       `json:"name"`
-	BinaryName string       `json:"binaryName"`
-	Installed  bool         `json:"installed"`
-	LoggedIn   bool         `json:"loggedIn"`
-	Account    string       `json:"account,omitempty"`
-	BinaryPath string       `json:"binaryPath,omitempty"`
-	Version    string       `json:"version,omitempty"`
-	Detail     string       `json:"detail"`
+	ID             AIProviderID    `json:"id"`
+	Name           string          `json:"name"`
+	BinaryName     string          `json:"binaryName"`
+	Installed      bool            `json:"installed"`
+	LoggedIn       bool            `json:"loggedIn"`
+	Account        string          `json:"account,omitempty"`
+	BinaryPath     string          `json:"binaryPath,omitempty"`
+	Version        string          `json:"version,omitempty"`
+	Detail         string          `json:"detail"`
+	Models         []AIModelOption `json:"models,omitempty"`
+	Efforts        []string        `json:"efforts,omitempty"`
+	FallbackModels []AIModelOption `json:"fallbackModels,omitempty"`
 }
 
 // AIAssistantStatus is returned by `GET /v1/ai/status`.
@@ -248,6 +268,145 @@ func lookupCLIBinary(names ...string) string {
 	return ""
 }
 
+func claudeDesktopRoots() []string {
+	home, _ := os.UserHomeDir()
+	var roots []string
+	switch runtime.GOOS {
+	case "darwin":
+		if home != "" {
+			roots = append(roots, filepath.Join(home, "Library", "Application Support", "Claude", "claude-code"))
+		}
+	case "windows":
+		if appData := os.Getenv("APPDATA"); appData != "" {
+			roots = append(roots, filepath.Join(appData, "Claude", "claude-code"))
+		}
+		if localApp := os.Getenv("LOCALAPPDATA"); localApp != "" {
+			roots = append(roots, filepath.Join(localApp, "Claude", "claude-code"))
+		}
+	default:
+		if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
+			roots = append(roots, filepath.Join(xdg, "Claude", "claude-code"))
+		}
+		if home != "" {
+			roots = append(roots, filepath.Join(home, ".config", "Claude", "claude-code"))
+		}
+	}
+	return roots
+}
+
+func compareSemverDesc(a, b string) bool {
+	pa := strings.Split(strings.TrimPrefix(a, "v"), ".")
+	pb := strings.Split(strings.TrimPrefix(b, "v"), ".")
+	n := len(pa)
+	if len(pb) > n {
+		n = len(pb)
+	}
+	for i := 0; i < n; i++ {
+		var va, vb int
+		var oka, okb bool
+		if i < len(pa) {
+			if v, err := strconv.Atoi(pa[i]); err == nil {
+				va, oka = v, true
+			}
+		}
+		if i < len(pb) {
+			if v, err := strconv.Atoi(pb[i]); err == nil {
+				vb, okb = v, true
+			}
+		}
+		if oka && okb {
+			if va != vb {
+				return va > vb
+			}
+			continue
+		}
+		var sa, sb string
+		if i < len(pa) {
+			sa = pa[i]
+		}
+		if i < len(pb) {
+			sb = pb[i]
+		}
+		if sa != sb {
+			return sa > sb
+		}
+	}
+	return false
+}
+
+// lookupClaudeDesktopBundledBinary discovers the `claude` CLI binary bundled inside
+// Claude Desktop (`Claude.app` / `Claude` on Windows & Linux) under `.../Claude/claude-code/<ver>/...`.
+func lookupClaudeDesktopBundledBinary(roots ...string) string {
+	if len(roots) == 0 {
+		roots = claudeDesktopRoots()
+	}
+	wantNames := map[string]bool{"claude": true}
+	if runtime.GOOS == "windows" {
+		wantNames = map[string]bool{"claude.exe": true, "claude.cmd": true}
+	}
+
+	for _, root := range roots {
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			continue
+		}
+		var verDirs []string
+		for _, e := range entries {
+			if e.IsDir() {
+				verDirs = append(verDirs, e.Name())
+			}
+		}
+		sort.Slice(verDirs, func(i, j int) bool {
+			return compareSemverDesc(verDirs[i], verDirs[j])
+		})
+		for _, ver := range verDirs {
+			verRoot := filepath.Join(root, ver)
+			if found := findExecutableBoundedDepth(verRoot, wantNames, 5); found != "" {
+				return found
+			}
+		}
+	}
+	return ""
+}
+
+func findExecutableBoundedDepth(dir string, wantNames map[string]bool, maxDepth int) string {
+	if maxDepth < 0 {
+		return ""
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
+	}
+	for _, e := range entries {
+		if !e.IsDir() && wantNames[strings.ToLower(e.Name())] {
+			cand := filepath.Join(dir, e.Name())
+			if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+				if runtime.GOOS == "windows" || st.Mode()&0o111 != 0 {
+					return cand
+				}
+			}
+		}
+	}
+	if maxDepth == 0 {
+		return ""
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			if found := findExecutableBoundedDepth(filepath.Join(dir, e.Name()), wantNames, maxDepth-1); found != "" {
+				return found
+			}
+		}
+	}
+	return ""
+}
+
+func lookupClaudeBinary() string {
+	if p := lookupCLIBinary("claude"); p != "" {
+		return p
+	}
+	return lookupClaudeDesktopBundledBinary()
+}
+
 func probeCLIVersion(binPath string) string {
 	if binPath == "" {
 		return ""
@@ -316,45 +475,188 @@ func probeClaudeLogin(binPath string) (bool, string) {
 	return false, ""
 }
 
+func defaultGeminiModels() []AIModelOption {
+	return []AIModelOption{
+		{ID: "", Label: "Automatic (Default)", Description: "Uses the default Gemini model configured in Antigravity."},
+		{ID: "gemini-4-hydrogen", Label: "Gemini 4 Hydrogen", Description: "Fast, ultra-responsive model ideal for live voice race control."},
+		{ID: "gemini-4-carbon", Label: "Gemini 4 Carbon", Description: "Balanced Gemini 4 reasoning and speed."},
+		{ID: "gemini-4-neon", Label: "Gemini 4 Neon", Description: "Deepest Gemini 4 reasoning for complex multi-stage tournaments."},
+		{ID: "gemini-pro-orchestrator-neon", Label: "Orchestrator (Neon)", Description: "Multi-step tool orchestration powered by Neon."},
+		{ID: "gemini-pro-orchestrator", Label: "Orchestrator (Carbon)", Description: "Multi-step tool orchestration powered by Carbon."},
+		{ID: "gemini-pro-orchestrator-argon", Label: "Orchestrator (Argon)", Description: "Multi-step tool orchestration powered by Argon."},
+	}
+}
+
+func defaultClaudeModels() []AIModelOption {
+	return []AIModelOption{
+		{ID: "", Label: "Automatic (Default)", Description: "Uses the default Claude model for your subscription."},
+		{ID: "sonnet", Label: "Claude Sonnet (Latest)", Description: "Fast, capable everyday race control model."},
+		{ID: "opus", Label: "Claude Opus (Latest)", Description: "Frontier reasoning for complex bracket planning."},
+		{ID: "haiku", Label: "Claude Haiku (Fast)", Description: "Lowest-latency responses for quick voice commands."},
+		{ID: "fable", Label: "Claude Fable", Description: "Expressive conversational Claude model."},
+		{ID: "claude-opus-5-5", Label: "Claude Opus 5.5", Description: "Pinned Claude Opus 5.5 release."},
+		{ID: "claude-sonnet-5-5", Label: "Claude Sonnet 5.5", Description: "Pinned Claude Sonnet 5.5 release."},
+		{ID: "claude-opus-4-6", Label: "Claude Opus 4.6", Description: "Pinned Claude Opus 4.6 release."},
+		{ID: "claude-sonnet-4-6", Label: "Claude Sonnet 4.6", Description: "Pinned Claude Sonnet 4.6 release."},
+	}
+}
+
+func defaultClaudeFallbackModels() []AIModelOption {
+	return []AIModelOption{
+		{ID: "", Label: "None"},
+		{ID: "sonnet", Label: "Claude Sonnet"},
+		{ID: "haiku", Label: "Claude Haiku"},
+	}
+}
+
+func stripEffortSuffix(modelID, label string) (string, string) {
+	for _, suf := range []struct {
+		idSuf    string
+		labelSuf string
+	}{
+		{"-xhigh", " (Extra High)"},
+		{"-high", " (High)"},
+		{"-medium", " (Medium)"},
+		{"-low", " (Low)"},
+		{"-max", " (Max)"},
+	} {
+		if strings.HasSuffix(modelID, suf.idSuf) {
+			baseID := strings.TrimSuffix(modelID, suf.idSuf)
+			baseLabel := strings.TrimSpace(strings.TrimSuffix(label, suf.labelSuf))
+			if baseLabel == "" {
+				baseLabel = baseID
+			}
+			return baseID, baseLabel
+		}
+	}
+	return modelID, label
+}
+
+var (
+	agyModelsCacheMu sync.Mutex
+	agyModelsCache   = make(map[string][]AIModelOption)
+)
+
+func probeAgyModels(binPath string) []AIModelOption {
+	base := defaultGeminiModels()
+	if binPath == "" {
+		return base
+	}
+	agyModelsCacheMu.Lock()
+	if cached, ok := agyModelsCache[binPath]; ok && len(cached) > 0 {
+		out := make([]AIModelOption, len(cached))
+		copy(out, cached)
+		agyModelsCacheMu.Unlock()
+		return out
+	}
+	agyModelsCacheMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2200*time.Millisecond)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binPath, "models")
+	configureAIBackgroundCmd(cmd)
+	rawOut, err := cmd.CombinedOutput()
+	if err != nil || len(rawOut) == 0 {
+		return base
+	}
+
+	seen := make(map[string]bool, len(base))
+	merged := make([]AIModelOption, 0, len(base)+6)
+	for _, opt := range base {
+		seen[opt.ID] = true
+		merged = append(merged, opt)
+	}
+
+	for _, rawLine := range strings.Split(string(rawOut), "\n") {
+		if idx := strings.LastIndex(rawLine, "\r"); idx >= 0 {
+			rawLine = rawLine[idx+1:]
+		}
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(strings.ToLower(line), "available") || strings.HasPrefix(line, "-") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		id := fields[0]
+		if !strings.Contains(id, "-") {
+			continue
+		}
+		// Keep Gemini / Antigravity models in the Gemini card (Claude has its own dedicated card).
+		if strings.HasPrefix(strings.ToLower(id), "claude-") {
+			continue
+		}
+		label := strings.TrimSpace(strings.TrimPrefix(line, id))
+		if label == "" {
+			label = id
+		}
+		famID, famLabel := stripEffortSuffix(id, label)
+		if !seen[famID] {
+			seen[famID] = true
+			merged = append(merged, AIModelOption{ID: famID, Label: famLabel})
+		}
+	}
+
+	agyModelsCacheMu.Lock()
+	agyModelsCache[binPath] = merged
+	agyModelsCacheMu.Unlock()
+
+	out := make([]AIModelOption, len(merged))
+	copy(out, merged)
+	return out
+}
+
 func discoverHostAIProviders() []AIProviderInfo {
 	agyPath := lookupCLIBinary("agy")
+	agyVer := probeCLIVersion(agyPath)
 	agyLoggedIn, agyAccount := probeAgyLogin(agyPath)
+	agyModels := defaultGeminiModels()
+	if agyLoggedIn {
+		agyModels = probeAgyModels(agyPath)
+	}
 	agyInfo := AIProviderInfo{
 		ID:         AIProviderAntigravity,
-		Name:       "Antigravity",
+		Name:       "Gemini",
 		BinaryName: "agy",
 		Installed:  agyPath != "",
 		LoggedIn:   agyLoggedIn,
 		Account:    agyAccount,
 		BinaryPath: agyPath,
+		Version:    agyVer,
 		Detail:     "Signed in via local Antigravity CLI.",
+		Models:     agyModels,
+		Efforts:    []string{"low", "medium", "high", "xhigh"},
 	}
 	if agyPath == "" {
-		agyInfo.Detail = "Antigravity CLI (agy) is not installed."
+		agyInfo.Detail = "Gemini / Antigravity CLI (agy) is not installed."
 	} else if !agyLoggedIn {
-		agyInfo.Detail = "Antigravity CLI (agy) is installed, not signed in."
+		agyInfo.Detail = "Installed — sign in to enable Gemini."
 	} else if agyAccount != "" {
 		agyInfo.Detail = fmt.Sprintf("Signed in as %s.", agyAccount)
 	}
 
-	claudePath := lookupCLIBinary("claude")
+	claudePath := lookupClaudeBinary()
 	claudeVer := probeCLIVersion(claudePath)
 	claudeLoggedIn, claudeAccount := probeClaudeLogin(claudePath)
 	claudeInfo := AIProviderInfo{
-		ID:         AIProviderClaude,
-		Name:       "Claude Code",
-		BinaryName: "claude",
-		Installed:  claudePath != "",
-		LoggedIn:   claudeLoggedIn,
-		Account:    claudeAccount,
-		BinaryPath: claudePath,
-		Version:    claudeVer,
-		Detail:     "Signed in via local Claude Code CLI.",
+		ID:             AIProviderClaude,
+		Name:           "Claude",
+		BinaryName:     "claude",
+		Installed:      claudePath != "",
+		LoggedIn:       claudeLoggedIn,
+		Account:        claudeAccount,
+		BinaryPath:     claudePath,
+		Version:        claudeVer,
+		Detail:         "Signed in via local Claude CLI.",
+		Models:         defaultClaudeModels(),
+		Efforts:        []string{"low", "medium", "high", "xhigh", "max"},
+		FallbackModels: defaultClaudeFallbackModels(),
 	}
 	if claudePath == "" {
-		claudeInfo.Detail = "Claude Code CLI (claude) is not installed."
+		claudeInfo.Detail = "Claude Desktop / Claude Code is not installed."
 	} else if !claudeLoggedIn {
-		claudeInfo.Detail = "Claude Code CLI (claude) is installed, not signed in."
+		claudeInfo.Detail = "Detected on this machine — sign in once to link Claude."
 	} else if claudeAccount != "" {
 		claudeInfo.Detail = fmt.Sprintf("Signed in as %s.", claudeAccount)
 	}
@@ -403,15 +705,64 @@ func normalizeAIProvider(raw AIProviderID) AIProviderID {
 	}
 }
 
-func normalizeAIEffort(raw string) string {
+func normalizeAIEffortForProvider(provider AIProviderID, raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "medium":
 		return "medium"
 	case "high":
 		return "high"
+	case "xhigh":
+		return "xhigh"
+	case "max":
+		if provider == AIProviderClaude {
+			return "max"
+		}
+		return "xhigh"
 	default:
 		return "low"
 	}
+}
+
+func normalizeAIEffort(raw string) string {
+	return normalizeAIEffortForProvider(AIProviderClaude, raw)
+}
+
+func ensureProviderSettingsMap(cfg *AIAssistantConfig) {
+	if cfg.ProviderSettings == nil {
+		cfg.ProviderSettings = make(map[AIProviderID]AIProviderSettings)
+	}
+	for _, pid := range []AIProviderID{AIProviderAntigravity, AIProviderClaude} {
+		ps, ok := cfg.ProviderSettings[pid]
+		if !ok {
+			if pid == cfg.Provider && (cfg.Model != "" || cfg.Effort != "") {
+				ps = AIProviderSettings{
+					Model:  strings.TrimSpace(cfg.Model),
+					Effort: normalizeAIEffortForProvider(pid, cfg.Effort),
+				}
+			} else {
+				ps = AIProviderSettings{Effort: "low"}
+			}
+		} else {
+			ps.Model = strings.TrimSpace(ps.Model)
+			ps.Effort = normalizeAIEffortForProvider(pid, ps.Effort)
+			ps.FallbackModel = strings.TrimSpace(ps.FallbackModel)
+		}
+		cfg.ProviderSettings[pid] = ps
+	}
+	activePS := cfg.ProviderSettings[cfg.Provider]
+	cfg.Model = activePS.Model
+	cfg.Effort = activePS.Effort
+}
+
+func cloneAIConfig(cfg AIAssistantConfig) AIAssistantConfig {
+	out := cfg
+	if cfg.ProviderSettings != nil {
+		out.ProviderSettings = make(map[AIProviderID]AIProviderSettings, len(cfg.ProviderSettings))
+		for k, v := range cfg.ProviderSettings {
+			out.ProviderSettings[k] = v
+		}
+	}
+	return out
 }
 
 func (m *aiAssistantManager) loadConfig() {
@@ -424,17 +775,20 @@ func (m *aiAssistantManager) loadConfig() {
 		Effort:       "low",
 		SpeakReplies: true,
 	}
+	ensureProviderSettingsMap(&def)
 	if m.store != nil {
 		var saved AIAssistantConfig
 		if ok, err := m.store.GetJSON(storageKeyAIAssistantConfig, &saved); err == nil && ok {
 			saved.Provider = normalizeAIProvider(saved.Provider)
-			saved.Effort = normalizeAIEffort(saved.Effort)
+			saved.Effort = normalizeAIEffortForProvider(saved.Provider, saved.Effort)
+			ensureProviderSettingsMap(&saved)
 			if !saved.ExplicitSave && m.anyLoggedInLocked() {
 				saved.Enabled = true
 			}
 			// Fall back to a signed-in provider automatically if saved provider is not logged in
 			if !m.isProviderLoggedInLocked(saved.Provider) && m.anyLoggedInLocked() {
 				saved.Provider = m.defaultProviderLocked()
+				ensureProviderSettingsMap(&saved)
 			}
 			m.cfg = saved
 			return
@@ -481,43 +835,89 @@ func (m *aiAssistantManager) snapshot(refreshBinaries bool) AIAssistantStatus {
 			m.cfg.Provider = m.defaultProviderLocked()
 		}
 	}
+	ensureProviderSettingsMap(&m.cfg)
 	provs := make([]AIProviderInfo, len(m.providers))
-	copy(provs, m.providers)
+	for i, p := range m.providers {
+		cp := p
+		if len(cp.Models) == 0 {
+			if cp.ID == AIProviderClaude {
+				cp.Models = defaultClaudeModels()
+				cp.Efforts = []string{"low", "medium", "high", "xhigh", "max"}
+				cp.FallbackModels = defaultClaudeFallbackModels()
+			} else {
+				cp.Models = defaultGeminiModels()
+				cp.Efforts = []string{"low", "medium", "high", "xhigh"}
+			}
+		}
+		provs[i] = cp
+	}
 	return AIAssistantStatus{
 		Supported:            true,
 		Available:            m.anyLoggedInLocked(),
-		Config:               m.cfg,
+		Config:               cloneAIConfig(m.cfg),
 		Providers:            provs,
 		ActiveConversationID: m.convByProvider[m.cfg.Provider],
 		Busy:                 m.busy,
 	}
 }
 
-func (m *aiAssistantManager) updateConfig(patch struct {
-	Enabled      *bool   `json:"enabled,omitempty"`
-	Provider     *string `json:"provider,omitempty"`
-	Model        *string `json:"model,omitempty"`
-	Effort       *string `json:"effort,omitempty"`
-	SpeakReplies *bool   `json:"speakReplies,omitempty"`
-}) AIAssistantStatus {
+type aiProviderSettingsPatch struct {
+	Model         *string `json:"model,omitempty"`
+	Effort        *string `json:"effort,omitempty"`
+	FallbackModel *string `json:"fallbackModel,omitempty"`
+}
+
+type aiConfigPatch struct {
+	Enabled          *bool                               `json:"enabled,omitempty"`
+	Provider         *string                             `json:"provider,omitempty"`
+	Model            *string                             `json:"model,omitempty"`
+	Effort           *string                             `json:"effort,omitempty"`
+	FallbackModel    *string                             `json:"fallbackModel,omitempty"`
+	SpeakReplies     *bool                               `json:"speakReplies,omitempty"`
+	ProviderSettings map[string]aiProviderSettingsPatch  `json:"providerSettings,omitempty"`
+}
+
+func (m *aiAssistantManager) updateConfig(patch aiConfigPatch) AIAssistantStatus {
 	m.mu.Lock()
+	ensureProviderSettingsMap(&m.cfg)
 	if patch.Enabled != nil {
 		m.cfg.Enabled = *patch.Enabled
 	}
 	if patch.Provider != nil && strings.TrimSpace(*patch.Provider) != "" {
 		m.cfg.Provider = normalizeAIProvider(AIProviderID(*patch.Provider))
 	}
+	for rawProv, pPatch := range patch.ProviderSettings {
+		pid := normalizeAIProvider(AIProviderID(rawProv))
+		ps := m.cfg.ProviderSettings[pid]
+		if pPatch.Model != nil {
+			ps.Model = strings.TrimSpace(*pPatch.Model)
+		}
+		if pPatch.Effort != nil && strings.TrimSpace(*pPatch.Effort) != "" {
+			ps.Effort = normalizeAIEffortForProvider(pid, *pPatch.Effort)
+		}
+		if pPatch.FallbackModel != nil {
+			ps.FallbackModel = strings.TrimSpace(*pPatch.FallbackModel)
+		}
+		m.cfg.ProviderSettings[pid] = ps
+	}
+	// Backwards-compatible top-level `model` / `effort` / `fallbackModel` apply to the active `m.cfg.Provider`
+	activePS := m.cfg.ProviderSettings[m.cfg.Provider]
 	if patch.Model != nil {
-		m.cfg.Model = strings.TrimSpace(*patch.Model)
+		activePS.Model = strings.TrimSpace(*patch.Model)
 	}
 	if patch.Effort != nil && strings.TrimSpace(*patch.Effort) != "" {
-		m.cfg.Effort = normalizeAIEffort(*patch.Effort)
+		activePS.Effort = normalizeAIEffortForProvider(m.cfg.Provider, *patch.Effort)
 	}
+	if patch.FallbackModel != nil {
+		activePS.FallbackModel = strings.TrimSpace(*patch.FallbackModel)
+	}
+	m.cfg.ProviderSettings[m.cfg.Provider] = activePS
+	ensureProviderSettingsMap(&m.cfg)
 	if patch.SpeakReplies != nil {
 		m.cfg.SpeakReplies = *patch.SpeakReplies
 	}
 	m.cfg.ExplicitSave = true
-	saved := m.cfg
+	saved := cloneAIConfig(m.cfg)
 	m.mu.Unlock()
 
 	if m.store != nil {
@@ -624,21 +1024,124 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden origin", http.StatusForbidden)
 		return
 	}
-	var patch struct {
-		Enabled      *bool   `json:"enabled,omitempty"`
-		Provider     *string `json:"provider,omitempty"`
-		Model        *string `json:"model,omitempty"`
-		Effort       *string `json:"effort,omitempty"`
-		SpeakReplies *bool   `json:"speakReplies,omitempty"`
-	}
+	var patch aiConfigPatch
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&patch); err != nil {
 		writeJSONNoStore(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
 		return
 	}
 	snap := s.aiMgr.updateConfig(patch)
-	s.appLog.Infof("[AI] Updated in-app AI config: enabled=%v provider=%s effort=%s speakReplies=%v",
-		snap.Config.Enabled, snap.Config.Provider, snap.Config.Effort, snap.Config.SpeakReplies)
+	s.appLog.Infof("[AI] Updated in-app AI config: enabled=%v provider=%s model=%q effort=%s speakReplies=%v",
+		snap.Config.Enabled, snap.Config.Provider, snap.Config.Model, snap.Config.Effort, snap.Config.SpeakReplies)
 	writeJSONNoStore(w, http.StatusOK, snap)
+}
+
+func extractFirstHTTPSURL(text string) string {
+	for _, tok := range strings.Fields(text) {
+		tok = strings.Trim(tok, "()[]<>\"'.,;")
+		if strings.HasPrefix(tok, "https://") {
+			return tok
+		}
+	}
+	return ""
+}
+
+func (s *Server) handleAIProviderLogin(w http.ResponseWriter, r *http.Request) {
+	if !s.isAllowedOrigin(r) {
+		http.Error(w, "forbidden origin", http.StatusForbidden)
+		return
+	}
+	rawProv := strings.TrimSpace(r.PathValue("provider"))
+	rawProv = strings.TrimSuffix(rawProv, ":login")
+	providerID := normalizeAIProvider(AIProviderID(rawProv))
+
+	snap := s.aiMgr.snapshot(true)
+	var prov AIProviderInfo
+	found := false
+	for _, p := range snap.Providers {
+		if p.ID == providerID {
+			prov = p
+			found = true
+			break
+		}
+	}
+	if !found || !prov.Installed || prov.BinaryPath == "" {
+		writeJSONNoStore(w, http.StatusUnprocessableEntity, map[string]any{
+			"error": fmt.Sprintf("%s CLI is not installed on this machine", providerID),
+		})
+		return
+	}
+	if prov.LoggedIn {
+		writeJSONNoStore(w, http.StatusOK, map[string]any{
+			"ok":       true,
+			"provider": providerID,
+			"loggedIn": true,
+			"account":  prov.Account,
+		})
+		return
+	}
+
+	var args []string
+	if providerID == AIProviderClaude {
+		args = []string{"auth", "login", "--claudeai"}
+	} else {
+		args = []string{"login"}
+	}
+
+	loginCtx, loginCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	proc := s.aiMgr.cmdBuilder(loginCtx, prov.BinaryPath, args, "")
+	stdout, err := proc.StdoutPipe()
+	if err != nil {
+		loginCancel()
+		writeJSONNoStore(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	stderr, err := proc.StderrPipe()
+	if err != nil {
+		loginCancel()
+		writeJSONNoStore(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	if err := proc.Start(); err != nil {
+		loginCancel()
+		writeJSONNoStore(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+
+	urlCh := make(chan string, 1)
+	doneCh := make(chan struct{})
+	go func() {
+		defer loginCancel()
+		defer close(doneCh)
+		sc := bufio.NewScanner(io.MultiReader(stdout, stderr))
+		sentURL := false
+		for sc.Scan() {
+			line := sc.Text()
+			if !sentURL {
+				if u := extractFirstHTTPSURL(line); u != "" {
+					sentURL = true
+					urlCh <- u
+				}
+			}
+		}
+		_ = proc.Wait()
+		// Refresh cached sign-in status immediately once interactive browser OAuth completes
+		_ = s.aiMgr.snapshot(true)
+	}()
+
+	var authURL string
+	select {
+	case authURL = <-urlCh:
+	case <-doneCh:
+	case <-time.After(900 * time.Millisecond):
+	}
+
+	s.appLog.Infof("[AI] Launched interactive browser OAuth login for %s (%s)", prov.Name, prov.BinaryPath)
+	writeJSONNoStore(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"provider": providerID,
+		"started":  true,
+		"authUrl":  authURL,
+	})
 }
 
 func (s *Server) handleAIReset(w http.ResponseWriter, r *http.Request) {
@@ -709,8 +1212,11 @@ func (s *Server) handleAIChatStream(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	effort := normalizeAIEffort(s.aiMgr.cfg.Effort)
-	model := s.aiMgr.cfg.Model
+	ensureProviderSettingsMap(&s.aiMgr.cfg)
+	ps := s.aiMgr.cfg.ProviderSettings[providerID]
+	effort := normalizeAIEffortForProvider(providerID, ps.Effort)
+	model := strings.TrimSpace(ps.Model)
+	fallbackModel := strings.TrimSpace(ps.FallbackModel)
 	speakReplies := s.aiMgr.cfg.SpeakReplies
 	prevConvID := s.aiMgr.convByProvider[providerID]
 	runCtx, runCancel := context.WithTimeout(r.Context(), 3*time.Minute)
@@ -778,7 +1284,7 @@ func (s *Server) handleAIChatStream(w http.ResponseWriter, r *http.Request) {
 	case AIProviderAntigravity:
 		s.aiMgr.runAntigravityStream(runCtx, provInfo.BinaryPath, workDir, mcpURL, authHeader, effort, model, prevConvID, effectivePrompt, t0, emitSSE)
 	case AIProviderClaude:
-		s.aiMgr.runClaudeStream(runCtx, provInfo.BinaryPath, workDir, mcpURL, authHeader, effort, model, prevConvID, effectivePrompt, t0, emitSSE)
+		s.aiMgr.runClaudeStream(runCtx, provInfo.BinaryPath, workDir, mcpURL, authHeader, effort, model, fallbackModel, prevConvID, effectivePrompt, t0, emitSSE)
 	}
 }
 
@@ -1077,7 +1583,7 @@ func (m *aiAssistantManager) runAntigravityStream(
 
 func (m *aiAssistantManager) runClaudeStream(
 	ctx context.Context,
-	claudeBin, workDir, mcpURL, authHeader, effort, model, prevConvID, prompt string,
+	claudeBin, workDir, mcpURL, authHeader, effort, model, fallbackModel, prevConvID, prompt string,
 	t0 time.Time,
 	emit func(aiChatSSEEvent),
 ) {
@@ -1108,6 +1614,9 @@ func (m *aiAssistantManager) runClaudeStream(
 	}
 	if model != "" {
 		args = append(args, "--model", model)
+	}
+	if fallbackModel != "" && fallbackModel != model {
+		args = append(args, "--fallback-model", fallbackModel)
 	}
 	if prevConvID != "" {
 		args = append(args, "--resume", prevConvID)

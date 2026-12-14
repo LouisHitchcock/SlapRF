@@ -1,9 +1,13 @@
 import { Component } from "../core/component";
+import { scanCustomSelects } from "../core/custom_select";
 import { esc } from "../core/format";
 import { icons } from "../core/icons";
 import {
   AIAssistantSnapshot,
+  AIEffortLevel,
+  AIModelOption,
   AIProviderID,
+  AIProviderInfo,
   AiAssistantService,
   sharedAiAssistantService,
 } from "../services/ai_assistant_service";
@@ -47,10 +51,65 @@ function fallbackExecCopy(text: string): boolean {
   return ok;
 }
 
+const DEFAULT_GEMINI_MODELS: AIModelOption[] = [
+  { id: "", label: "Automatic (Default)" },
+  { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen" },
+  { id: "gemini-4-carbon", label: "Gemini 4 Carbon" },
+  { id: "gemini-4-neon", label: "Gemini 4 Neon" },
+  { id: "gemini-pro-orchestrator-neon", label: "Orchestrator (Neon)" },
+  { id: "gemini-pro-orchestrator", label: "Orchestrator (Carbon)" },
+  { id: "gemini-pro-orchestrator-argon", label: "Orchestrator (Argon)" },
+];
+
+const DEFAULT_CLAUDE_MODELS: AIModelOption[] = [
+  { id: "", label: "Automatic (Default)" },
+  { id: "sonnet", label: "Claude Sonnet (Latest)" },
+  { id: "opus", label: "Claude Opus (Latest)" },
+  { id: "haiku", label: "Claude Haiku (Fast)" },
+  { id: "fable", label: "Claude Fable" },
+  { id: "claude-opus-5-5", label: "Claude Opus 5.5" },
+  { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
+  { id: "claude-opus-4-6", label: "Claude Opus 4.6" },
+  { id: "claude-sonnet-4-6", label: "Claude Sonnet 4.6" },
+];
+
+const DEFAULT_CLAUDE_FALLBACKS: AIModelOption[] = [
+  { id: "", label: "None" },
+  { id: "sonnet", label: "Claude Sonnet" },
+  { id: "haiku", label: "Claude Haiku" },
+];
+
+function effortDisplayLabel(lvl: AIEffortLevel): string {
+  switch (lvl) {
+    case "low":
+      return "Low";
+    case "medium":
+      return "Medium";
+    case "high":
+      return "High";
+    case "xhigh":
+      return "Extra High";
+    case "max":
+      return "Max";
+  }
+}
+
+function providerDisplayTitle(id: AIProviderID): string {
+  return id === "antigravity" ? "Gemini" : "Claude";
+}
+
+function providerSubtitle(id: AIProviderID): string {
+  return id === "antigravity"
+    ? "Local Gemini models via Antigravity (Hydrogen, Carbon, Neon, and Orchestrator)."
+    : "Local Claude models via Claude Desktop / Claude Code (Sonnet, Opus, Haiku, and Fable).";
+}
+
 /**
- * Settings card for Native MCP (`/mcp` Streamable HTTP & `slaprf mcp` stdio)
- * and, when a signed-in local AI CLI (`agy` or `claude`) is detected, the
- * In-App AI Assistant preferences.
+ * Settings cards for `Settings -> AI & MCP control`:
+ * - Box 1: `AI Assistant` (master enable, active AI chooser when multiple providers are available, voice replies, and headset output)
+ * - Box 2: `Gemini` (dedicated box when Gemini / Antigravity is detected: account status, model selector, reasoning effort)
+ * - Box 3: `Claude` (dedicated box right below Gemini when Claude is detected: account/sign-in status, model selector, reasoning effort, fallback model)
+ * - Box 4: `Native MCP Server & Agent Skill` (Streamable HTTP endpoint, `slaprf mcp` stdio command, and `SKILL.md` download/install)
  */
 export class McpSettingsCard extends Component {
   private readonly aiSvc: AiAssistantService;
@@ -66,11 +125,31 @@ export class McpSettingsCard extends Component {
 
     this.listen(el, "change", (e) => {
       const target = e.target as HTMLElement;
+
       const sinkSel = target.closest<HTMLSelectElement>("select[data-ai-settings-sink]");
       if (sinkSel) {
         void this.aiSvc.setAudioSinkId(sinkSel.value);
         return;
       }
+
+      const modelSel = target.closest<HTMLSelectElement>("select[data-ai-provider-model]");
+      if (modelSel) {
+        const prov = modelSel.dataset.aiProviderModel as AIProviderID;
+        if (prov === "antigravity" || prov === "claude") {
+          void this.aiSvc.updateProviderSettings(prov, { model: modelSel.value });
+        }
+        return;
+      }
+
+      const fallbackSel = target.closest<HTMLSelectElement>("select[data-ai-provider-fallback]");
+      if (fallbackSel) {
+        const prov = fallbackSel.dataset.aiProviderFallback as AIProviderID;
+        if (prov === "antigravity" || prov === "claude") {
+          void this.aiSvc.updateProviderSettings(prov, { fallbackModel: fallbackSel.value });
+        }
+        return;
+      }
+
       const toggleIn = target.closest<HTMLInputElement>("input[data-ai-settings-toggle]");
       if (toggleIn) {
         const key = toggleIn.dataset.aiSettingsToggle;
@@ -89,7 +168,38 @@ export class McpSettingsCard extends Component {
       if (provBtn) {
         const next = provBtn.dataset.aiSelectProvider as AIProviderID;
         if (next === "antigravity" || next === "claude") {
-          void this.aiSvc.updateConfig({ provider: next });
+          const info = this.aiSnap.providers.find((p) => p.id === next);
+          if (info && info.installed && !info.loggedIn) {
+            void this.aiSvc.startProviderLogin(next);
+          } else {
+            void this.aiSvc.updateConfig({ provider: next });
+          }
+        }
+        return;
+      }
+
+      const effortBtn = target.closest<HTMLButtonElement>("button[data-ai-provider-effort]");
+      if (effortBtn) {
+        const prov = effortBtn.dataset.aiProviderEffort as AIProviderID;
+        const effort = effortBtn.dataset.effortValue as AIEffortLevel;
+        if (
+          (prov === "antigravity" || prov === "claude") &&
+          (effort === "low" ||
+            effort === "medium" ||
+            effort === "high" ||
+            effort === "xhigh" ||
+            effort === "max")
+        ) {
+          void this.aiSvc.updateProviderSettings(prov, { effort });
+        }
+        return;
+      }
+
+      const loginBtn = target.closest<HTMLButtonElement>("button[data-ai-provider-login]");
+      if (loginBtn) {
+        const prov = loginBtn.dataset.aiProviderLogin as AIProviderID;
+        if (prov === "antigravity" || prov === "claude") {
+          void this.aiSvc.startProviderLogin(prov);
         }
         return;
       }
@@ -105,6 +215,8 @@ export class McpSettingsCard extends Component {
           }
         } else if (act === "detect-audio") {
           void this.aiSvc.detectAudioOutputs(true);
+        } else if (act === "rescan-providers") {
+          void this.aiSvc.refreshNow(true);
         }
         return;
       }
@@ -182,81 +294,261 @@ export class McpSettingsCard extends Component {
       </div>`;
   }
 
-  private renderInAppAiSection(): string {
+  private renderInAppAiCard(): string {
     const snap = this.aiSnap;
-    const loggedInProviders = snap.providers.filter((p) => p.installed && p.loggedIn);
+    const installedProviders = snap.providers.filter((p) => p.installed);
+    const loggedInProviders = installedProviders.filter((p) => p.loggedIn);
     if (loggedInProviders.length === 0) {
       return "";
     }
 
     const activeProv =
       loggedInProviders.find((p) => p.id === snap.config.provider) ?? loggedInProviders[0];
+    const activeLabel = providerDisplayTitle(activeProv.id);
     const providerSummary = activeProv.account
-      ? `${activeProv.name} (${activeProv.account})`
-      : activeProv.name;
+      ? `${activeLabel} (${activeProv.account})`
+      : activeLabel;
 
+    // Show the backend chooser whenever more than one local AI provider is detected on the machine
+    const chooserProviders = installedProviders.length > 1 ? installedProviders : loggedInProviders;
     const multiProviderRow =
-      loggedInProviders.length > 1
+      chooserProviders.length > 1
         ? `
         <div class="option-row">
           <div>
-            <div class="option-title">Active AI provider</div>
-            <div class="option-sub">Choose which signed-in local AI account powers the assistant.</div>
+            <div class="option-title">Active AI backend</div>
+            <div class="option-sub">Choose whether Gemini or Claude powers the floating AI Assistant.</div>
           </div>
           <div class="segmented" role="group" aria-label="Active AI provider">
-            ${loggedInProviders
-              .map(
-                (p) => `
+            ${chooserProviders
+              .map((p) => {
+                const isSelected = snap.config.provider === p.id && p.loggedIn;
+                const title = providerDisplayTitle(p.id);
+                return `
               <button
                 type="button"
                 data-ai-select-provider="${esc(p.id)}"
                 data-testid="ai-provider-option-${esc(p.id)}"
-                class="${snap.config.provider === p.id ? "is-active" : ""}"
-              >${esc(p.name)}</button>`
-              )
+                class="${isSelected ? "is-active" : ""}"
+                title="${p.loggedIn ? `Switch to ${esc(title)}` : `Sign in to ${esc(title)} to activate`}"
+              >${esc(title)}</button>`;
+              })
               .join("")}
           </div>
         </div>`
         : "";
 
     return `
-      <div class="mcp-inapp-ai-section" data-testid="inapp-ai-settings-section">
-        <div class="option-row">
-          <div>
-            <div class="option-title">AI Assistant</div>
-            <div class="option-sub">Connected to ${esc(providerSummary)}. Show the floating voice-first AI Assistant orb at the bottom of the screen (<code class="mono">Ctrl+K</code> to talk).</div>
+      <div class="card mcp-settings-card" data-testid="inapp-ai-settings-section">
+        <div class="mcp-inapp-ai-section">
+          <div class="option-row">
+            <div>
+              <div class="option-title">AI Assistant</div>
+              <div class="option-sub">Connected to ${esc(providerSummary)}. Show the floating voice-first AI Assistant button below Theme (<code class="mono">Ctrl+K</code> to talk).</div>
+            </div>
+            <div class="option-actions mcp-inapp-ai-actions">
+              <label class="switch switch-lg">
+                <input
+                  type="checkbox"
+                  data-ai-settings-toggle="enabled"
+                  data-testid="inapp-ai-enable-toggle"
+                  ${snap.config.enabled ? "checked" : ""}
+                />
+                <span></span>
+              </label>
+            </div>
           </div>
-          <div class="option-actions mcp-inapp-ai-actions">
-            <label class="switch switch-lg">
+          ${multiProviderRow}
+          <div class="option-row mcp-ai-voice-row">
+            <div>
+              <div class="option-title">Speak replies aloud</div>
+              <div class="option-sub">Stream natural conversational replies on an isolated audio channel separate from the PA Race Announcer.</div>
+            </div>
+            <label class="switch">
               <input
                 type="checkbox"
-                data-ai-settings-toggle="enabled"
-                data-testid="inapp-ai-enable-toggle"
-                ${snap.config.enabled ? "checked" : ""}
+                data-ai-settings-toggle="speakReplies"
+                data-testid="inapp-ai-speak-toggle"
+                ${snap.config.speakReplies ? "checked" : ""}
               />
               <span></span>
             </label>
           </div>
+          ${this.renderAiAudioSinkRow(snap)}
         </div>
-        ${multiProviderRow}
-        <div class="option-row mcp-ai-voice-row">
+      </div>`;
+  }
+
+  private renderProviderBox(prov: AIProviderInfo): string {
+    if (!prov.installed) {
+      return "";
+    }
+
+    const snap = this.aiSnap;
+    const ps = this.aiSvc.getProviderSettings(prov.id);
+    const title = providerDisplayTitle(prov.id);
+    const isActive = snap.config.provider === prov.id && prov.loggedIn;
+    const isLoggingIn = snap.loggingInProvider === prov.id;
+
+    const models: AIModelOption[] =
+      prov.models && prov.models.length > 0
+        ? prov.models
+        : prov.id === "claude"
+          ? DEFAULT_CLAUDE_MODELS
+          : DEFAULT_GEMINI_MODELS;
+
+    const selectedModel = ps.model ?? "";
+    const modelListHasCurrent = models.some((m) => m.id === selectedModel);
+    const effectiveModels = modelListHasCurrent
+      ? models
+      : [...models, { id: selectedModel, label: selectedModel }];
+
+    const efforts: AIEffortLevel[] =
+      prov.efforts && prov.efforts.length > 0
+        ? prov.efforts
+        : prov.id === "claude"
+          ? ["low", "medium", "high", "xhigh", "max"]
+          : ["low", "medium", "high", "xhigh"];
+    const selectedEffort: AIEffortLevel = efforts.includes(ps.effort ?? "low")
+      ? (ps.effort ?? "low")
+      : "low";
+
+    const statusMetaParts: string[] = [];
+    if (prov.loggedIn) {
+      statusMetaParts.push(prov.account ? `Signed in as ${prov.account}` : "Signed in");
+    } else {
+      statusMetaParts.push("Detected on this machine — sign in once to use with AI Assistant");
+    }
+    if (prov.version) {
+      statusMetaParts.push(prov.version);
+    }
+
+    let rightActionsHtml = "";
+    if (prov.loggedIn) {
+      rightActionsHtml = isActive
+        ? `<span class="badge badge-good" data-testid="ai-provider-badge-${esc(prov.id)}">Active</span>`
+        : `<button
+             type="button"
+             class="btn btn-sm"
+             data-ai-select-provider="${esc(prov.id)}"
+             data-testid="ai-provider-use-${esc(prov.id)}"
+           >Use ${esc(title)}</button>`;
+    } else {
+      rightActionsHtml = `
+        <button
+          type="button"
+          class="btn btn-sm btn-primary"
+          data-ai-provider-login="${esc(prov.id)}"
+          data-testid="ai-provider-login-${esc(prov.id)}"
+          ${isLoggingIn ? "disabled" : ""}
+        >${esc(isLoggingIn ? `Waiting for ${title} browser sign-in…` : `Sign in with ${title}`)}</button>`;
+    }
+
+    const fallbackOptions =
+      prov.id === "claude"
+        ? prov.fallbackModels && prov.fallbackModels.length > 0
+          ? prov.fallbackModels
+          : DEFAULT_CLAUDE_FALLBACKS
+        : [];
+    const selectedFallback = ps.fallbackModel ?? "";
+    const fallbackRowHtml =
+      prov.id === "claude"
+        ? `
+        <div class="option-row">
           <div>
-            <div class="option-title">Speak replies aloud</div>
-            <div class="option-sub">Stream natural conversational replies on an isolated audio channel separate from the PA Race Announcer.</div>
+            <div class="option-title">Overload fallback model</div>
+            <div class="option-sub">Automatic backup model when the primary Claude model is at capacity.</div>
           </div>
-          <label class="switch">
-            <input
-              type="checkbox"
-              data-ai-settings-toggle="speakReplies"
-              data-testid="inapp-ai-speak-toggle"
-              ${snap.config.speakReplies ? "checked" : ""}
-            />
-            <span></span>
-          </label>
+          <div class="option-actions">
+            <select
+              class="input input-sm mcp-ai-model-select"
+              data-ai-provider-fallback="${esc(prov.id)}"
+              data-testid="ai-provider-fallback-${esc(prov.id)}"
+              aria-label="${esc(title)} fallback model"
+            >
+              ${fallbackOptions
+                .map(
+                  (opt) =>
+                    `<option value="${esc(opt.id)}" ${opt.id === selectedFallback ? "selected" : ""}>${esc(opt.label)}</option>`
+                )
+                .join("")}
+            </select>
+          </div>
+        </div>`
+        : "";
+
+    return `
+      <div
+        class="card mcp-settings-card mcp-provider-settings-box ${isActive ? "is-active-provider" : ""}"
+        data-testid="ai-provider-card-${esc(prov.id)}"
+      >
+        <div class="mcp-status-row">
+          <div class="mcp-status-meta">
+            <div class="mcp-provider-box-heading">
+              <span class="option-title">${esc(title)}</span>
+              <span class="mcp-ai-bin-tag mono">${esc(prov.id === "antigravity" ? "Antigravity" : "Claude Code")}</span>
+            </div>
+            <div class="note">${esc(providerSubtitle(prov.id))}</div>
+            <div class="mcp-provider-account-line" data-testid="ai-provider-account-${esc(prov.id)}">${esc(statusMetaParts.join(" · "))}</div>
+          </div>
+          <div class="mcp-status-right option-actions">
+            ${rightActionsHtml}
+          </div>
         </div>
-        ${this.renderAiAudioSinkRow(snap)}
-      </div>
-      <div class="mcp-setup-divider"></div>`;
+
+        <div class="mcp-setup-divider"></div>
+
+        <div class="mcp-inapp-ai-section">
+          <div class="option-row">
+            <div>
+              <div class="option-title">Model</div>
+              <div class="option-sub">${
+                prov.id === "antigravity"
+                  ? "Select Hydrogen for fastest voice control, Carbon for balanced tasks, or Neon / Orchestrator for deep planning."
+                  : "Select Sonnet for responsive everyday control, Opus for deep bracket planning, or Haiku for fastest replies."
+              }</div>
+            </div>
+            <div class="option-actions">
+              <select
+                class="input input-sm mcp-ai-model-select"
+                data-ai-provider-model="${esc(prov.id)}"
+                data-testid="ai-provider-model-${esc(prov.id)}"
+                aria-label="${esc(title)} model"
+              >
+                ${effectiveModels
+                  .map(
+                    (m) =>
+                      `<option value="${esc(m.id)}" ${m.id === selectedModel ? "selected" : ""}>${esc(m.label)}</option>`
+                  )
+                  .join("")}
+              </select>
+            </div>
+          </div>
+
+          <div class="option-row">
+            <div>
+              <div class="option-title">Reasoning effort</div>
+              <div class="option-sub">Lower effort responds faster for live voice commands; higher effort thinks longer on complex multi-stage brackets.</div>
+            </div>
+            <div class="segmented" role="group" aria-label="${esc(title)} reasoning effort">
+              ${efforts
+                .map(
+                  (lvl) => `
+                <button
+                  type="button"
+                  data-ai-provider-effort="${esc(prov.id)}"
+                  data-effort-value="${esc(lvl)}"
+                  data-testid="ai-provider-effort-${esc(prov.id)}-${esc(lvl)}"
+                  class="${selectedEffort === lvl ? "is-active" : ""}"
+                >${esc(effortDisplayLabel(lvl))}</button>`
+                )
+                .join("")}
+            </div>
+          </div>
+
+          ${fallbackRowHtml}
+        </div>
+      </div>`;
   }
 
   private renderAiAudioSinkRow(snap: AIAssistantSnapshot): string {
@@ -306,11 +598,26 @@ export class McpSettingsCard extends Component {
     const skillInstallCmd = "slaprf skill install";
     const skillDownloadUrl = resolveBackendUrl("/v1/specs/SKILL.md");
     const toolCount = this.status.registeredCount || this.status.catalogCount || 41;
-    const aiSectionHtml = this.aiSnap.available ? this.renderInAppAiSection() : "";
+
+    const aiAssistantCardHtml = this.aiSnap.available ? this.renderInAppAiCard() : "";
+
+    // Render dedicated boxes for Gemini first, then Claude right below it, whenever supported & detected on desktop
+    let providerBoxesHtml = "";
+    if (this.aiSnap.supported) {
+      const geminiProv = this.aiSnap.providers.find((p) => p.id === "antigravity" && p.installed);
+      const claudeProv = this.aiSnap.providers.find((p) => p.id === "claude" && p.installed);
+      if (geminiProv) {
+        providerBoxesHtml += this.renderProviderBox(geminiProv);
+      }
+      if (claudeProv) {
+        providerBoxesHtml += this.renderProviderBox(claudeProv);
+      }
+    }
 
     this.el.innerHTML = `
+      ${aiAssistantCardHtml}
+      ${providerBoxesHtml}
       <div class="card mcp-settings-card" data-testid="mcp-settings-card">
-        ${aiSectionHtml}
         <div class="mcp-status-grid">
           <div class="mcp-status-row">
             <div class="mcp-status-meta">
@@ -344,5 +651,7 @@ export class McpSettingsCard extends Component {
           </div>
         </div>
       </div>`;
+
+    scanCustomSelects(this.el);
   }
 }

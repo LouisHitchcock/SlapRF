@@ -2059,4 +2059,205 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       await probeCapabilities();
     }
   });
+
+  it("renders separate Gemini and Claude settings boxes with per-provider model/effort controls and active backend chooser", async () => {
+    const prevSaved = window.localStorage.getItem("slaprf.backend.url");
+    let claudeLoggedIn = false;
+    let activeProvider: "antigravity" | "claude" = "antigravity";
+    const providerSettings: Record<
+      "antigravity" | "claude",
+      { model?: string; effort?: string; fallbackModel?: string }
+    > = {
+      antigravity: { model: "gemini-4-hydrogen", effort: "low" },
+      claude: { model: "sonnet", effort: "medium", fallbackModel: "" },
+    };
+    let loginTriggeredFor = "";
+
+    const buildStatus = () => ({
+      supported: true,
+      available: true,
+      config: {
+        enabled: true,
+        provider: activeProvider,
+        model: providerSettings[activeProvider].model,
+        effort: providerSettings[activeProvider].effort,
+        speakReplies: true,
+        providerSettings,
+      },
+      providers: [
+        {
+          id: "antigravity",
+          name: "Gemini",
+          binaryName: "agy",
+          installed: true,
+          loggedIn: true,
+          account: "miguel.localhost@gmail.com",
+          version: "agy 1.5.30",
+          detail: "Signed in as miguel.localhost@gmail.com.",
+          models: [
+            { id: "", label: "Automatic (Default)" },
+            { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen" },
+            { id: "gemini-4-neon", label: "Gemini 4 Neon" },
+          ],
+          efforts: ["low", "medium", "high", "xhigh"],
+        },
+        {
+          id: "claude",
+          name: "Claude",
+          binaryName: "claude",
+          installed: true,
+          loggedIn: claudeLoggedIn,
+          account: claudeLoggedIn ? "miguel@claude.ai" : "",
+          version: "2.1.345 (Claude Code)",
+          detail: claudeLoggedIn ? "Signed in as miguel@claude.ai." : "Detected on this machine.",
+          models: [
+            { id: "", label: "Automatic (Default)" },
+            { id: "sonnet", label: "Claude Sonnet (Latest)" },
+            { id: "claude-opus-5-5", label: "Claude Opus 5.5" },
+          ],
+          efforts: ["low", "medium", "high", "xhigh", "max"],
+          fallbackModels: [
+            { id: "", label: "None" },
+            { id: "haiku", label: "Claude Haiku" },
+          ],
+        },
+      ],
+      busy: false,
+    });
+
+    const fetchSpy = spyOn(window, "fetch");
+    fetchSpy.mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method || "GET").toUpperCase();
+      if (url.endsWith("/v1/capabilities")) {
+        return new Response(
+          JSON.stringify({
+            portable: true,
+            version: "0.0.16",
+            hostname: "macbook-pro",
+            storageBackend: "bbolt",
+            nativeEngine: true,
+            nativeUsb: true,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.includes("/v1/ai/status")) {
+        return new Response(JSON.stringify(buildStatus()), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/v1/ai/config") && method === "PUT") {
+        const body = JSON.parse(String(init?.body || "{}")) as {
+          provider?: "antigravity" | "claude";
+          providerSettings?: Record<
+            "antigravity" | "claude",
+            { model?: string; effort?: string; fallbackModel?: string }
+          >;
+        };
+        if (body.provider) {
+          activeProvider = body.provider;
+        }
+        if (body.providerSettings) {
+          for (const k of ["antigravity", "claude"] as const) {
+            if (body.providerSettings[k]) {
+              providerSettings[k] = { ...providerSettings[k], ...body.providerSettings[k] };
+            }
+          }
+        }
+        return new Response(JSON.stringify(buildStatus()), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/v1/ai/providers/claude:login") && method === "POST") {
+        loginTriggeredFor = "claude";
+        claudeLoggedIn = true;
+        return new Response(JSON.stringify({ ok: true, provider: "claude", loggedIn: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+    }) as typeof window.fetch);
+
+    try {
+      window.localStorage.removeItem("slaprf.backend.url");
+      await probeCapabilities();
+
+      const aiSvc = new AiAssistantService();
+      await aiSvc.refreshNow(true);
+
+      const host = mountHtml(`<div class="settings-cards" data-slot="ai-mcp"></div>`);
+      const card = new McpSettingsCard(host.querySelector('[data-slot="ai-mcp"]')!, aiSvc);
+
+      // Four distinct `.card` boxes rendered in order: AI Assistant -> Gemini -> Claude -> Native MCP
+      const cards = Array.from(host.querySelectorAll(".card"));
+      expect(cards.length).toBe(4);
+      expect(cards[0].getAttribute("data-testid")).toBe("inapp-ai-settings-section");
+      expect(cards[1].getAttribute("data-testid")).toBe("ai-provider-card-antigravity");
+      expect(cards[2].getAttribute("data-testid")).toBe("ai-provider-card-claude");
+      expect(cards[3].getAttribute("data-testid")).toBe("mcp-settings-card");
+
+      // Active AI backend chooser shows both Gemini and Claude whenever both are detected on the machine
+      expect(host.querySelector('[data-testid="ai-provider-option-antigravity"]') !== null).toBe(true);
+      expect(host.querySelector('[data-testid="ai-provider-option-claude"]') !== null).toBe(true);
+
+      // Select Gemini 4 Neon + High effort inside the Gemini box
+      const geminiModelSel = host.querySelector<HTMLSelectElement>(
+        '[data-testid="ai-provider-model-antigravity"]'
+      )!;
+      geminiModelSel.value = "gemini-4-neon";
+      geminiModelSel.dispatchEvent(new Event("change", { bubbles: true }));
+      await new Promise<void>((r) => window.setTimeout(r, 10));
+      expect(providerSettings.antigravity.model).toBe("gemini-4-neon");
+
+      host
+        .querySelector<HTMLButtonElement>('[data-testid="ai-provider-effort-antigravity-high"]')!
+        .click();
+      await new Promise<void>((r) => window.setTimeout(r, 10));
+      expect(providerSettings.antigravity.effort).toBe("high");
+
+      // Configure Claude Opus 5.5 + Max effort + Haiku fallback independently without affecting Gemini
+      const claudeModelSel = host.querySelector<HTMLSelectElement>(
+        '[data-testid="ai-provider-model-claude"]'
+      )!;
+      claudeModelSel.value = "claude-opus-5-5";
+      claudeModelSel.dispatchEvent(new Event("change", { bubbles: true }));
+      await new Promise<void>((r) => window.setTimeout(r, 10));
+      expect(providerSettings.claude.model).toBe("claude-opus-5-5");
+      expect(providerSettings.antigravity.model).toBe("gemini-4-neon");
+
+      // Click `Sign in with Claude` -> triggers POST /v1/ai/providers/claude:login and unlocks `Use Claude`
+      const loginBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="ai-provider-login-claude"]'
+      )!;
+      expect(loginBtn !== null).toBe(true);
+      loginBtn.click();
+      await new Promise<void>((r) => window.setTimeout(r, 20));
+      expect(loginTriggeredFor).toBe("claude");
+
+      const useClaudeBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="ai-provider-use-claude"]'
+      )!;
+      expect(useClaudeBtn !== null).toBe(true);
+      useClaudeBtn.click();
+      await new Promise<void>((r) => window.setTimeout(r, 10));
+      expect(aiSvc.snapshot.config.provider).toBe("claude");
+      expect(host.querySelector('[data-testid="ai-provider-badge-claude"]')?.textContent).toBe(
+        "Active"
+      );
+
+      card.destroy();
+    } finally {
+      fetchSpy.restore();
+      if (prevSaved === null) {
+        window.localStorage.removeItem("slaprf.backend.url");
+      } else {
+        window.localStorage.setItem("slaprf.backend.url", prevSaved);
+      }
+      await probeCapabilities();
+    }
+  });
 });

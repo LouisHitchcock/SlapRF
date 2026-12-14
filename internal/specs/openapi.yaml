@@ -9661,7 +9661,7 @@ paths:
   /v1/ai/config:
     put:
       tags: [AI & MCP]
-      summary: Update In-App AI Assistant settings (`enabled`, `provider`, `effort`, `speakReplies`)
+      summary: Update In-App AI Assistant settings (`enabled`, `provider`, `effort`, `speakReplies`, and per-provider `providerSettings`)
       operationId: putAiAssistantConfig
       requestBody:
         required: true
@@ -9679,9 +9679,23 @@ paths:
                   type: string
                 effort:
                   type: string
-                  enum: [low, medium, high]
+                  enum: [low, medium, high, xhigh, max]
+                fallbackModel:
+                  type: string
                 speakReplies:
                   type: boolean
+                providerSettings:
+                  type: object
+                  additionalProperties:
+                    type: object
+                    properties:
+                      model:
+                        type: string
+                      effort:
+                        type: string
+                        enum: [low, medium, high, xhigh, max]
+                      fallbackModel:
+                        type: string
       responses:
         "200":
           description: Updated In-App AI Assistant status snapshot
@@ -9692,6 +9706,39 @@ paths:
                 additionalProperties: true
         "400":
           $ref: "#/components/responses/BadRequestError"
+
+  /v1/ai/providers/{provider}:login:
+    post:
+      tags: [AI & MCP]
+      summary: Launch interactive browser OAuth sign-in for an installed local AI provider (`agy` or `claude`)
+      operationId: loginAiAssistantProvider
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [antigravity, claude]
+      responses:
+        "200":
+          description: Interactive sign-in launched or already signed in
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  provider:
+                    type: string
+                  loggedIn:
+                    type: boolean
+                  started:
+                    type: boolean
+                  authUrl:
+                    type: string
+        "422":
+          description: Selected AI CLI binary is not installed on the host machine
 
   /v1/ai/chat:
     post:

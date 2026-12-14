@@ -8,7 +8,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -289,5 +291,144 @@ func TestAIAssistantConfigPersistenceAndStreaming(t *testing.T) {
 	const wantGEC = "973A9FF0FA5FFDDC-018934B0E77E8C809F2BB8DF9206C96D1D95D4846AE5D1406D3BB0C5EE3AC93B"
 	if gotGEC := computeEdgeSecMSGECV2(1734156000); gotGEC != wantGEC {
 		t.Fatalf("computeEdgeSecMSGECV2(1734156000) = %q, want %q", gotGEC, wantGEC)
+	}
+}
+
+func TestPerProviderModelEffortSettingsAndClaudeDesktopDiscovery(t *testing.T) {
+	// 1. Verify Claude Desktop (`Claude.app` / `claude-code/<ver>/...`) bundled binary discovery picks highest semver
+	root := t.TempDir()
+	binName := "claude"
+	if runtime.GOOS == "windows" {
+		binName = "claude.exe"
+	}
+	olderBin := filepath.Join(root, "2.1.90", "hash-old", "claude.app", "Contents", "MacOS", binName)
+	newerBin := filepath.Join(root, "2.1.345", "e2e7c90ab5e3", "claude.app", "Contents", "MacOS", binName)
+	for _, p := range []string{olderBin, newerBin} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", p, err)
+		}
+		if err := os.WriteFile(p, []byte("#!/bin/sh\necho 2.1.345\n"), 0o755); err != nil {
+			t.Fatalf("write %s: %v", p, err)
+		}
+	}
+	if got := lookupClaudeDesktopBundledBinary(root); got != newerBin {
+		t.Fatalf("lookupClaudeDesktopBundledBinary() = %q, want %q", got, newerBin)
+	}
+
+	// 2. Verify independent per-provider `providerSettings` (`gemini-4-neon` + `high` vs `claude-opus-5-5` + `max` + `fallbackModel: sonnet`)
+	dbPath := filepath.Join(t.TempDir(), "ai-providers-test.db")
+	srv := NewServer(Config{
+		DBPath:   dbPath,
+		StaticFS: fstest.MapFS{"index.html": {Data: []byte("<html></html>")}},
+	})
+	defer srv.Close()
+
+	var mu sync.Mutex
+	var lastArgs []string
+	srv.aiMgr.mu.Lock()
+	srv.aiMgr.providers = []AIProviderInfo{
+		{
+			ID:         AIProviderAntigravity,
+			Name:       "Gemini",
+			BinaryName: "agy",
+			Installed:  true,
+			LoggedIn:   true,
+			Account:    "pilot@slaprf.app",
+			BinaryPath: "/mock/bin/mock-agy",
+			Models:     defaultGeminiModels(),
+			Efforts:    []string{"low", "medium", "high", "xhigh"},
+		},
+		{
+			ID:             AIProviderClaude,
+			Name:           "Claude",
+			BinaryName:     "claude",
+			Installed:      true,
+			LoggedIn:       true,
+			Account:        "pilot@claude.ai",
+			BinaryPath:     "/mock/bin/mock-claude",
+			Models:         defaultClaudeModels(),
+			Efforts:        []string{"low", "medium", "high", "xhigh", "max"},
+			FallbackModels: defaultClaudeFallbackModels(),
+		},
+	}
+	srv.aiMgr.cmdBuilder = func(_ context.Context, binary string, args []string, _ string) aiExecProcess {
+		mu.Lock()
+		lastArgs = append([]string{binary}, args...)
+		mu.Unlock()
+		if strings.Contains(binary, "agy") {
+			return &fakeAIProcess{
+				stdoutLines: []string{
+					`{"event":"result","result":{"conversation_id":"agy-c1","status":"SUCCESS","response":"Gemini Neon done."}}`,
+				},
+			}
+		}
+		return &fakeAIProcess{
+			stdoutLines: []string{
+				`{"type":"result","subtype":"success","session_id":"claude-s1","is_error":false,"result":"Claude Opus done."}`,
+			},
+		}
+	}
+	srv.aiMgr.mu.Unlock()
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	putReq, _ := http.NewRequest(
+		http.MethodPut,
+		ts.URL+"/v1/ai/config",
+		bytes.NewBufferString(`{
+			"enabled": true,
+			"provider": "antigravity",
+			"providerSettings": {
+				"antigravity": {"model": "gemini-4-neon", "effort": "xhigh"},
+				"claude": {"model": "claude-opus-5-5", "effort": "max", "fallbackModel": "sonnet"}
+			}
+		}`),
+	)
+	putReq.Header.Set("Content-Type", "application/json")
+	putRes, err := http.DefaultClient.Do(putReq)
+	if err != nil {
+		t.Fatalf("PUT /v1/ai/config: %v", err)
+	}
+	var snap AIAssistantStatus
+	_ = json.NewDecoder(putRes.Body).Decode(&snap)
+	_ = putRes.Body.Close()
+
+	if snap.Config.ProviderSettings[AIProviderAntigravity].Model != "gemini-4-neon" ||
+		snap.Config.ProviderSettings[AIProviderClaude].Model != "claude-opus-5-5" ||
+		snap.Config.ProviderSettings[AIProviderClaude].FallbackModel != "sonnet" {
+		t.Fatalf("unexpected providerSettings: %+v", snap.Config.ProviderSettings)
+	}
+
+	// Run Gemini prompt -> passes `--model gemini-4-neon` and `--effort xhigh`
+	r1, err := http.Post(ts.URL+"/v1/ai/chat", "application/json", bytes.NewBufferString(`{"prompt":"Check status"}`))
+	if err != nil {
+		t.Fatalf("POST /v1/ai/chat gemini: %v", err)
+	}
+	_ = collectSSEEvents(t, r1.Body)
+	_ = r1.Body.Close()
+
+	mu.Lock()
+	agyJoined := strings.Join(lastArgs, " ")
+	mu.Unlock()
+	if !strings.Contains(agyJoined, "--model gemini-4-neon") || !strings.Contains(agyJoined, "--effort xhigh") {
+		t.Fatalf("expected gemini-4-neon + xhigh in agy args, got %q", agyJoined)
+	}
+
+	// Run Claude prompt -> passes `--model claude-opus-5-5`, `--effort max`, and `--fallback-model sonnet` without overwriting Gemini!
+	r2, err := http.Post(ts.URL+"/v1/ai/chat", "application/json", bytes.NewBufferString(`{"prompt":"Check status","provider":"claude"}`))
+	if err != nil {
+		t.Fatalf("POST /v1/ai/chat claude: %v", err)
+	}
+	_ = collectSSEEvents(t, r2.Body)
+	_ = r2.Body.Close()
+
+	mu.Lock()
+	claudeJoined := strings.Join(lastArgs, " ")
+	mu.Unlock()
+	if !strings.Contains(claudeJoined, "--model claude-opus-5-5") ||
+		!strings.Contains(claudeJoined, "--effort max") ||
+		!strings.Contains(claudeJoined, "--fallback-model sonnet") {
+		t.Fatalf("expected claude-opus-5-5 + max + fallback sonnet in claude args, got %q", claudeJoined)
 	}
 }

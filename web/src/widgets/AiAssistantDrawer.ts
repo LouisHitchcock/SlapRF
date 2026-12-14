@@ -947,7 +947,7 @@ export class AiAssistantDrawer extends Component {
     this.providersEl.innerHTML = loggedInProviders
       .map((p) => {
         const isActive = snap.config.provider === p.id;
-        const shortName = p.id === "antigravity" ? "Antigravity" : "Claude";
+        const shortName = p.id === "antigravity" ? "Gemini" : "Claude";
         return `
           <button
             type="button"

@@ -3277,6 +3277,30 @@ html[data-theme="light"] .bar-time {
 .mcp-ai-voice-row {
   padding-top: 2px;
 }
+.mcp-provider-settings-box.is-active-provider {
+  border-color: var(--border-strong);
+}
+.mcp-provider-box-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.mcp-provider-account-line {
+  margin-top: 5px;
+  font-size: 12px;
+  color: var(--text-2);
+  font-weight: 500;
+}
+.mcp-ai-model-select {
+  min-width: 215px;
+}
+@media (max-width: 600px) {
+  .mcp-ai-model-select {
+    min-width: 0;
+    width: 100%;
+  }
+}
 
 /* TopBar AI & Voice Pill */
 .topbar-ai-pill {

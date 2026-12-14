@@ -888,6 +888,14 @@ func (s *Server) RegisterAPIRoutes(mux *http.ServeMux) {
 	// Built-in AI Race Director & Voice Assistant (Antigravity `agy` & Claude Code `claude`) + Raw YAML API Specs
 	mux.HandleFunc("GET /v1/ai/status", s.handleAIStatus)
 	mux.HandleFunc("PUT /v1/ai/config", s.handleAIConfig)
+	mux.HandleFunc("POST /v1/ai/providers/{provider}", func(w http.ResponseWriter, r *http.Request) {
+		raw := r.PathValue("provider")
+		if strings.HasSuffix(raw, ":login") {
+			s.handleAIProviderLogin(w, r)
+			return
+		}
+		http.NotFound(w, r)
+	})
 	mux.HandleFunc("POST /v1/ai/chat", s.handleAIChatStream)
 	mux.HandleFunc("POST /v1/ai/tts", s.handleAITTS)
 	mux.HandleFunc("POST /v1/ai/tts/prewarm", s.handleAITTSPrewarm)

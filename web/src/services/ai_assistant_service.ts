@@ -16,7 +16,19 @@ import { getLatestUIViewContext } from "./ui_context_tracker";
 export type { AIAudioOutputDevice, AIAudioOutputSnapshot };
 
 export type AIProviderID = "antigravity" | "claude";
-export type AIEffortLevel = "low" | "medium" | "high";
+export type AIEffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
+
+export interface AIModelOption {
+  id: string;
+  label: string;
+  description?: string;
+}
+
+export interface AIProviderSettings {
+  model?: string;
+  effort?: AIEffortLevel;
+  fallbackModel?: string;
+}
 
 export interface AIProviderInfo {
   id: AIProviderID;
@@ -28,6 +40,9 @@ export interface AIProviderInfo {
   binaryPath?: string;
   version?: string;
   detail: string;
+  models?: AIModelOption[];
+  efforts?: AIEffortLevel[];
+  fallbackModels?: AIModelOption[];
 }
 
 export interface AIAssistantConfig {
@@ -36,6 +51,7 @@ export interface AIAssistantConfig {
   model?: string;
   effort?: AIEffortLevel;
   speakReplies: boolean;
+  providerSettings?: Partial<Record<AIProviderID, AIProviderSettings>>;
 }
 
 export interface AIAssistantStatusResponse {
@@ -83,6 +99,7 @@ export interface AIAssistantSnapshot {
   interimTranscript: string;
   voiceError: string;
   audioOutput: AIAudioOutputSnapshot;
+  loggingInProvider: AIProviderID | null;
 }
 
 export interface VoiceSessionFinishPolicy {
@@ -158,11 +175,22 @@ export function stripMarkdownForSpeech(raw: string): string {
 
 type Listener = (snap: AIAssistantSnapshot) => void;
 
+function normalizeEffortLevel(raw: unknown): AIEffortLevel {
+  if (raw === "medium" || raw === "high" || raw === "xhigh" || raw === "max") {
+    return raw;
+  }
+  return "low";
+}
+
 const DEFAULT_CONFIG: AIAssistantConfig = {
   enabled: false,
   provider: "antigravity",
   effort: "low",
   speakReplies: true,
+  providerSettings: {
+    antigravity: { effort: "low" },
+    claude: { effort: "low" },
+  },
 };
 
 let nextMsgSeq = 1;
@@ -182,6 +210,8 @@ export class AiAssistantService {
   private holdToTalk = false;
   private interimTranscript = "";
   private voiceError = "";
+  private loggingInProvider: AIProviderID | null = null;
+  private loginPollTimer: number | null = null;
 
   private syncedOnce = false;
   private activeAbort: AbortController | null = null;
@@ -334,6 +364,7 @@ export class AiAssistantService {
       interimTranscript: this.interimTranscript,
       voiceError: this.voiceError,
       audioOutput: this.audioOutput.snapshot,
+      loggingInProvider: this.loggingInProvider,
     };
   }
 
@@ -377,10 +408,109 @@ export class AiAssistantService {
     }
   }
 
+  public getProviderSettings(provider: AIProviderID): AIProviderSettings {
+    const ps = this.config.providerSettings?.[provider];
+    return {
+      model: ps?.model ?? (this.config.provider === provider ? this.config.model ?? "" : ""),
+      effort: normalizeEffortLevel(
+        ps?.effort ?? (this.config.provider === provider ? this.config.effort : "low")
+      ),
+      fallbackModel: ps?.fallbackModel ?? "",
+    };
+  }
+
+  public async updateProviderSettings(
+    provider: AIProviderID,
+    patch: AIProviderSettings
+  ): Promise<void> {
+    const current = this.getProviderSettings(provider);
+    const merged: AIProviderSettings = { ...current, ...patch };
+    await this.updateConfig({
+      providerSettings: {
+        ...(this.config.providerSettings ?? {}),
+        [provider]: merged,
+      },
+    });
+  }
+
+  public async startProviderLogin(provider: AIProviderID): Promise<void> {
+    if (!this.isRuntimeEligible()) return;
+    this.stopLoginPoll();
+    this.loggingInProvider = provider;
+    this.emit();
+    try {
+      const res = await fetch(resolveBackendUrl(`/v1/ai/providers/${provider}:login`), {
+        method: "POST",
+      });
+      if (!res.ok) {
+        this.loggingInProvider = null;
+        this.emit();
+        return;
+      }
+      const data = (await res.json()) as { loggedIn?: boolean; authUrl?: string };
+      if (data.loggedIn) {
+        this.loggingInProvider = null;
+        await this.refreshNow(true);
+        return;
+      }
+      // Poll `/v1/ai/status?refresh=1` every 2s for up to 60s until interactive browser OAuth completes
+      if (typeof window !== "undefined") {
+        let attempts = 0;
+        const poll = async () => {
+          attempts++;
+          await this.refreshNow(true);
+          const nowLoggedIn = this.providers.some((p) => p.id === provider && p.loggedIn);
+          if (nowLoggedIn) {
+            this.stopLoginPoll();
+            this.loggingInProvider = null;
+            // Automatically switch to the newly signed-in provider if the current provider isn't signed in
+            const activeOk = this.providers.some(
+              (p) => p.id === this.config.provider && p.loggedIn
+            );
+            if (!activeOk) {
+              await this.updateConfig({ provider, enabled: true });
+            } else {
+              this.emit();
+            }
+            return;
+          }
+          if (attempts >= 30 || this.loggingInProvider !== provider) {
+            this.stopLoginPoll();
+            this.loggingInProvider = null;
+            this.emit();
+            return;
+          }
+          this.loginPollTimer = window.setTimeout(() => void poll(), 2000);
+        };
+        this.loginPollTimer = window.setTimeout(() => void poll(), 2000);
+      }
+    } catch {
+      this.loggingInProvider = null;
+      this.emit();
+    }
+  }
+
+  private stopLoginPoll(): void {
+    if (this.loginPollTimer !== null && typeof window !== "undefined") {
+      window.clearTimeout(this.loginPollTimer);
+    }
+    this.loginPollTimer = null;
+  }
+
   public async updateConfig(patch: Partial<AIAssistantConfig>): Promise<void> {
     if (!this.isRuntimeEligible()) return;
-    const prev = { ...this.config };
-    this.config = { ...this.config, ...patch };
+    const prev: AIAssistantConfig = {
+      ...this.config,
+      providerSettings: this.config.providerSettings ? { ...this.config.providerSettings } : undefined,
+    };
+    const nextProviderSettings = patch.providerSettings
+      ? { ...(this.config.providerSettings ?? {}), ...patch.providerSettings }
+      : this.config.providerSettings;
+    this.config = {
+      ...this.config,
+      ...patch,
+      providerSettings: nextProviderSettings,
+    };
     if (patch.enabled === false) {
       this.drawerOpen = false;
       this.stopVoiceListening();
@@ -1069,15 +1199,31 @@ export class AiAssistantService {
     this.loaded = true;
     this.serverSupported = Boolean(data.supported);
     if (data.config) {
+      const activeProv: AIProviderID = data.config.provider === "claude" ? "claude" : "antigravity";
+      const rawPS = data.config.providerSettings ?? {};
+      const providerSettings: Partial<Record<AIProviderID, AIProviderSettings>> = {
+        antigravity: {
+          model: rawPS.antigravity?.model ?? (activeProv === "antigravity" ? data.config.model : ""),
+          effort: normalizeEffortLevel(
+            rawPS.antigravity?.effort ?? (activeProv === "antigravity" ? data.config.effort : "low")
+          ),
+          fallbackModel: rawPS.antigravity?.fallbackModel ?? "",
+        },
+        claude: {
+          model: rawPS.claude?.model ?? (activeProv === "claude" ? data.config.model : ""),
+          effort: normalizeEffortLevel(
+            rawPS.claude?.effort ?? (activeProv === "claude" ? data.config.effort : "low")
+          ),
+          fallbackModel: rawPS.claude?.fallbackModel ?? "",
+        },
+      };
       this.config = {
         enabled: Boolean(data.config.enabled),
-        provider: data.config.provider === "claude" ? "claude" : "antigravity",
+        provider: activeProv,
         model: data.config.model,
-        effort:
-          data.config.effort === "medium" || data.config.effort === "high"
-            ? data.config.effort
-            : "low",
+        effort: normalizeEffortLevel(data.config.effort),
         speakReplies: data.config.speakReplies !== false,
+        providerSettings,
       };
     }
     this.providers = Array.isArray(data.providers)
@@ -1086,6 +1232,13 @@ export class AiAssistantService {
           loggedIn: Boolean(p.loggedIn),
         }))
       : [];
+    if (
+      this.loggingInProvider &&
+      this.providers.some((p) => p.id === this.loggingInProvider && p.loggedIn)
+    ) {
+      this.stopLoginPoll();
+      this.loggingInProvider = null;
+    }
     this.activeConversationId = data.activeConversationId ?? "";
     this.serverBusy = Boolean(data.busy);
     const anyLoggedIn = this.providers.some((p) => p.installed && p.loggedIn);

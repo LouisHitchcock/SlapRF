@@ -2578,10 +2578,19 @@ export class ApiClient {
         } catch {
           // ignore
         }
-        void usbPool.attachBackendMode(this.simMode);
-        void this.refresh().catch(() => undefined);
+        await this.refresh().catch(() => undefined);
+        await usbPool.attachBackendMode(this.simMode);
+        if (this.simMode) {
+          await usbPool.suspendRealAndRestoreSim();
+          await usbPool.syncSimHubFromBackend();
+        } else {
+          await usbPool.suspendSimAndRestoreReal();
+        }
       } else if (this.backendMode && this.store.timingHardwareMode !== prevHwMode) {
-        void usbPool.attachBackendMode(this.simMode);
+        await usbPool.attachBackendMode(this.simMode);
+        if (this.simMode) {
+          await usbPool.syncSimHubFromBackend();
+        }
       }
     } catch {
       // Ignore transient poll errors
@@ -2705,6 +2714,13 @@ export class ApiClient {
         this.lastStateSyncPath = "";
         await this.pollStatus();
         await this.refresh().catch(() => undefined);
+        if (this.backendMode) {
+          if (this.simMode) {
+            await usbPool.syncSimHubFromBackend();
+          } else {
+            await usbPool.syncFromBackend();
+          }
+        }
         if (!this.backendMode) {
           await this.persistBrowserEnginesIfDemo();
         }

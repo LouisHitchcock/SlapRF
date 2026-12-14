@@ -4,6 +4,8 @@ import { Announcer } from "../services/announcer";
 import { AiAssistantService } from "../services/ai_assistant_service";
 import { ApiClient } from "../services/api_client";
 import { probeCapabilities } from "../services/capabilities";
+import { bindSimSerialStore, resetSimulatedTimerFirmwareStates } from "../services/sim_serial_port";
+import { usbPool } from "../services/timer_console";
 import {
   applyRemoteUICommand,
   executeRemoteUIRPC,
@@ -19,7 +21,7 @@ import { AppStore } from "../state/store";
 import { Sidebar } from "../layout/Sidebar";
 import { AiAssistantDrawer } from "../widgets/AiAssistantDrawer";
 import { McpSettingsCard } from "../widgets/McpSettingsCard";
-import { describe, expect, it, makeMockApiClient, mountHtml, spyOn } from "./harness";
+import { describe, expect, it, makeMockApiClient, makeStore, mountHtml, spyOn } from "./harness";
 
 describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
   it("registers the full SlapRF MCP tool catalog on document.modelContext and executes tools end-to-end", async () => {
@@ -459,6 +461,82 @@ describe("WebMCPBridge, UI remote control, and Settings AI & MCP card", () => {
       sidebar.destroy();
     } finally {
       router.destroyWindowListeners();
+      fetchSpy.restore();
+      if (prevSaved === null) {
+        window.localStorage.removeItem("slaprf.backend.url");
+      } else {
+        window.localStorage.setItem("slaprf.backend.url", prevSaved);
+      }
+      await probeCapabilities();
+    }
+  });
+
+  it("syncs usbPool.mainConsole with /v1/sim/slaprf/hub-usb without loopback PUTs when AI connects simulated Hub", async () => {
+    const prevSaved = window.localStorage.getItem("slaprf.backend.url");
+    let backendHubConnected = false;
+    let putCount = 0;
+
+    const fetchSpy = spyOn(window, "fetch");
+    fetchSpy.mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method || "GET").toUpperCase();
+      if (url.endsWith("/v1/capabilities")) {
+        return new Response(
+          JSON.stringify({
+            portable: true,
+            version: "0.0.16",
+            hostname: "race-desk",
+            storageBackend: "bbolt",
+            nativeEngine: true,
+            nativeUsb: true,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.includes("/v1/sim/slaprf/hub-usb")) {
+        if (method === "PUT") {
+          putCount++;
+          const parsed = JSON.parse(String(init?.body || "{}")) as { connected?: boolean };
+          backendHubConnected = Boolean(parsed.connected);
+        }
+        return new Response(JSON.stringify({ connected: backendHubConnected }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/v1/sim/slaprf/usb-hellos")) {
+        return new Response(new Uint8Array(0), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof window.fetch);
+
+    try {
+      window.localStorage.setItem("slaprf.backend.url", "http://127.0.0.1:8090");
+      await probeCapabilities();
+
+      const store = makeStore({ simulatorRunning: true, timingHardwareMode: "slaprf" });
+      resetSimulatedTimerFirmwareStates();
+      bindSimSerialStore(store);
+      await usbPool.disconnectSimulatedPorts();
+      expect(usbPool.mainConsole.connected).toBe(false);
+
+      // Simulate backend MCP/REST setting /v1/sim/slaprf/hub-usb = true and firing state_sync
+      backendHubConnected = true;
+      await usbPool.syncSimHubFromBackend();
+      expect(usbPool.mainConsole.connected).toBe(true);
+      expect(usbPool.mainConsole.lastStatus?.label).toBe("H1");
+      expect(putCount).toBe(0);
+
+      // Simulate backend MCP/REST setting /v1/sim/slaprf/hub-usb = false and firing state_sync
+      backendHubConnected = false;
+      await usbPool.syncSimHubFromBackend();
+      expect(usbPool.mainConsole.connected).toBe(false);
+      expect(putCount).toBe(0);
+    } finally {
+      await usbPool.disconnectSimulatedPorts();
       fetchSpy.restore();
       if (prevSaved === null) {
         window.localStorage.removeItem("slaprf.backend.url");

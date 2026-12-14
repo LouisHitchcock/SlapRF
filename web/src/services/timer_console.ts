@@ -25,6 +25,7 @@ import {
   portTransportLabel,
   recordSerialPortMeta,
   SimulatedSerialPort,
+  withSuppressedSimHubUsbNotify,
 } from "./sim_serial_port";
 
 export interface SlapRFNetworkDiscoveredDevice {
@@ -2216,6 +2217,7 @@ export class UsbConnectionPool {
   private savedSimSlots: Array<{ slotIndex: 0 | 1; timerId: number }> = [];
   private savedSimDebugSlot = 0;
   private restoringSimPorts = false;
+  private syncingSimHub = false;
   private backendUsbWs: WebSocket | null = null;
   private backendUsbWsPath = "";
   private backendUsbReconnectTimer: number | null = null;
@@ -2428,16 +2430,18 @@ export class UsbConnectionPool {
         this.savedSimSlots = [{ slotIndex: 0, timerId: hub.timerId }];
       }
     }
-    if (this.savedSimSlots.length === 0 && capabilitiesSnapshot().portable && !window.slaprfWasm) {
+    if (capabilitiesSnapshot().portable && !capabilitiesSnapshot().demoMode) {
       try {
         const res = await fetch(resolveBackendUrl("/v1/sim/slaprf/hub-usb"), { cache: "no-store" });
         if (res.ok) {
           const data = (await res.json()) as { connected?: boolean };
           if (data.connected) {
             const hub = listSimulatedTimers().find((t) => t.isHub && t.poweredOn);
-            if (hub) {
-              this.savedSimSlots = [{ slotIndex: 0, timerId: hub.timerId }];
+            if (hub && !this.savedSimSlots.some((s) => s.slotIndex === 0)) {
+              this.savedSimSlots = [{ slotIndex: 0, timerId: hub.timerId }, ...this.savedSimSlots];
             }
+          } else {
+            this.savedSimSlots = this.savedSimSlots.filter((s) => s.slotIndex !== 0);
           }
         }
       } catch {
@@ -2460,6 +2464,62 @@ export class UsbConnectionPool {
       this.restoringSimPorts = false;
       this.persistActiveSimSlots();
       this.notify();
+    }
+  }
+
+  /**
+   * Mirrors the Go server's authoritative simulated Hub connection state (`GET /v1/sim/slaprf/hub-usb`)
+   * into `slots[0]` (`mainConsole`) whenever an external AI / MCP / REST call plugs or unplugs the
+   * simulated Hub or toggles Simulation Mode, keeping `NetworkView` and `TopBar` in instant sync.
+   */
+  public async syncSimHubFromBackend(): Promise<void> {
+    if (!capabilitiesSnapshot().portable || capabilitiesSnapshot().demoMode || !isSimulatedUsbMode()) {
+      return;
+    }
+    if (this.syncingSimHub || this.restoringSimPorts) return;
+    this.syncingSimHub = true;
+    try {
+      await this.reconcileSimulatedPorts();
+      const res = await fetch(resolveBackendUrl("/v1/sim/slaprf/hub-usb"), { cache: "no-store" });
+      if (!res.ok) return;
+      const data = (await res.json()) as { connected?: boolean };
+      const wantConnected = Boolean(data.connected);
+      const main = this.slots[0];
+
+      if (wantConnected) {
+        const hub =
+          listSimulatedTimers().find((t) => t.isHub && t.poweredOn) ??
+          listSimulatedTimers().find((t) => t.poweredOn);
+        if (!hub) return;
+        const alreadyOnHub =
+          main.connected &&
+          isSimulatedSerialPort(main.rawPort) &&
+          main.rawPort.simulatedTimerId === hub.timerId;
+        if (!alreadyOnHub) {
+          await withSuppressedSimHubUsbNotify(async () => {
+            await this.connectSimulatedTimer(hub.timerId, 0).catch(() => undefined);
+          });
+        }
+        if (isBleHardwareMode()) {
+          setPairedSimBleHub({
+            fp: (main.lastStatus?.fp || hub.fingerprint || "SIM").toUpperCase(),
+            label: main.lastStatus?.label || hub.label || "H1",
+            timerId: hub.timerId,
+          });
+        }
+        this.persistActiveSimSlots();
+        this.notify();
+      } else if (main.connected && isSimulatedSerialPort(main.rawPort)) {
+        await withSuppressedSimHubUsbNotify(async () => {
+          await main.disconnectCleanly().catch(() => undefined);
+        });
+        this.persistActiveSimSlots();
+        this.notify();
+      }
+    } catch {
+      // ignore transient network error
+    } finally {
+      this.syncingSimHub = false;
     }
   }
 

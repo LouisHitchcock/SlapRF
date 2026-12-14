@@ -183,9 +183,15 @@ func (s *Server) registerHardwareSimAndStreamTools() {
 					return val, err
 				case "connect":
 					_, val, err := s.callAPIJSON(ctx, "POST", "/v1/laprf/connections", cfgObj)
+					if err == nil {
+						s.followUI(ctx, args, "network", "", "", "network", "debug", "practice", "races")
+					}
 					return val, err
 				case "disconnect":
 					_, val, err := s.callAPIJSON(ctx, "DELETE", fmt.Sprintf("/v1/laprf/connections/%d", tid), nil)
+					if err == nil {
+						s.followUI(ctx, args, "network", "", "", "network", "debug", "practice", "races")
+					}
 					return val, err
 				case "sync":
 					_, val, err := s.callAPIJSON(ctx, "POST", "/v1/laprf:sync", map[string]any{})
@@ -208,9 +214,15 @@ func (s *Server) registerHardwareSimAndStreamTools() {
 					return val, err
 				case "connect":
 					_, val, err := s.callAPIJSON(ctx, "POST", base+"/connections", cfgObj)
+					if err == nil {
+						s.followUI(ctx, args, "network", "", "", "network", "debug", "practice", "races")
+					}
 					return val, err
 				case "disconnect":
 					_, val, err := s.callAPIJSON(ctx, "DELETE", fmt.Sprintf("%s/connections/%d", base, tid), nil)
+					if err == nil {
+						s.followUI(ctx, args, "network", "", "", "network", "debug", "practice", "races")
+					}
 					return val, err
 				case "sync":
 					_, val, err := s.callAPIJSON(ctx, "POST", base+":sync", map[string]any{})
@@ -306,13 +318,18 @@ func (s *Server) registerHardwareSimAndStreamTools() {
 
 	// 28. sim_hardware_manage
 	s.registerTool(Tool{
-		Name:        "sim_hardware_manage",
-		Description: "Manage simulated hardware benches inside Simulation mode: plug/unplug simulated Hub H1 USB cable ('hub_usb'), manage simulated PoE Ethernet bridge ('poe_bridge'), add/reset/flash/erase/toggle-power simulated SlapRF boards ('slaprf_board'), manage simulated LapRF ('laprf'), RotorHazard ('rotorhazard'), or FPVGate ('fpvgate') units, or inspect/mutate the simulated MultiGP chapter ('multigp').",
+		Name: "sim_hardware_manage",
+		Description: "Manage simulated hardware benches inside Simulation mode: plug/unplug simulated Hub H1 connection ('hub_usb' with action='set', connected=true — required so simulated SlapRF timers H1/T1..T6 come online on Track and Network!), " +
+			"manage simulated PoE Ethernet bridge ('poe_bridge'), add/reset/flash/erase/toggle-power simulated SlapRF boards ('slaprf_board' — pass role='hub' & label='H1' or role='timer' & label='T1'..'T6' when adding or flashing so the board is flashed and ready), " +
+			"manage simulated LapRF ('laprf'), RotorHazard ('rotorhazard'), or FPVGate ('fpvgate') units, or inspect/mutate the simulated MultiGP chapter ('multigp').",
 		InputSchema: objSchema(map[string]any{
 			"target":    propEnum("Simulated subsystem target", "hub_usb", "poe_bridge", "slaprf_board", "laprf", "rotorhazard", "fpvgate", "multigp"),
 			"action":    propString("Operation: for hub_usb ('get'|'set'); for poe_bridge ('discover'|'status'|'action'); for slaprf_board ('add'|'reset'|'delete'|'toggle_power'|'erase'|'flash'|'rssi'); for laprf/rotorhazard/fpvgate ('discover'|'add'|'reset'|'delete'|'action'|'scan'); for multigp ('get_admin'|'admin_action')"),
 			"timerId":   propInt("Simulated timerId when targeting a specific board/unit"),
-			"connected": propBool("USB cable plugged state when target='hub_usb' and action='set'"),
+			"connected": propBool("Simulated Hub H1 connected state when target='hub_usb' and action='set' (set true to bring simulated H1 and Spoke timers T1..T6 online)"),
+			"role":      propEnum("Timer firmware role when target='slaprf_board' and action='add' or 'flash'", "hub", "timer"),
+			"label":     propString("Timer label (e.g. 'H1' for hub, 'T1'..'T6' for spoke timers) when target='slaprf_board' and action='add' or 'flash'"),
+			"board":     propString("Optional ESP32-C5 board variant ID (e.g. 'xiao_c5', 'waveshare_c5_wifi6_kit') when target='slaprf_board'"),
 			"payload":   propObject("Optional request body for add, flash, action, scan, or admin_action"),
 		}, "target", "action"),
 		Annotations: mutAnnotations("Manage Simulated Hardware Benches", false),
@@ -320,10 +337,20 @@ func (s *Server) registerHardwareSimAndStreamTools() {
 			target := argStr(args, "target")
 			act := argStr(args, "action")
 			tid := argInt(args, "timerId", 0)
-			payload := args["payload"]
-			if payload == nil {
-				payload = map[string]any{}
+			payloadMap := map[string]any{}
+			if rawMap, ok := args["payload"].(map[string]any); ok {
+				for k, v := range rawMap {
+					payloadMap[k] = v
+				}
 			}
+			for _, k := range []string{"role", "label", "board"} {
+				if v := argStr(args, k); v != "" {
+					if _, exists := payloadMap[k]; !exists {
+						payloadMap[k] = v
+					}
+				}
+			}
+			var payload any = payloadMap
 
 			switch target {
 			case "hub_usb":
@@ -336,6 +363,9 @@ func (s *Server) registerHardwareSimAndStreamTools() {
 					return nil, errors.New("connected boolean is required for hub_usb set")
 				}
 				_, val, err := s.callAPIJSON(ctx, "PUT", "/v1/sim/slaprf/hub-usb", map[string]any{"connected": conn})
+				if err == nil {
+					s.followUI(ctx, args, "network", "", "", "network", "debug", "practice", "races")
+				}
 				return val, err
 
 			case "poe_bridge":

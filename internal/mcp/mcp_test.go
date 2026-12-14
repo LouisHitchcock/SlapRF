@@ -940,6 +940,32 @@ func TestMCPBracketEditorControlsAndFullSpecDiscovery(t *testing.T) {
 	if isErr || !strings.Contains(bodyStr, "openapi: 3.1.0") {
 		t.Fatalf("GET /v1/specs/openapi.yaml failed: %s", txt)
 	}
+
+	// 7. Verify sim_hardware_manage role/label top-level fields and hub_usb connect
+	_, isErr, txt = callTool(t, ts.URL, sid, 11, "sim_control", map[string]any{
+		"action":  "configure",
+		"running": true,
+	})
+	if isErr {
+		t.Fatalf("sim_control enable failed: %s", txt)
+	}
+	_, isErr, txt = callTool(t, ts.URL, sid, 12, "sim_hardware_manage", map[string]any{
+		"target": "slaprf_board",
+		"action": "add",
+		"role":   "timer",
+		"label":  "T5",
+	})
+	if isErr || !strings.Contains(txt, `"timerLabel": "T5"`) {
+		t.Fatalf("expected flashed simulated Spoke T5 from role/label args, got: %s", txt)
+	}
+	hubConn, isErr, txt := callTool(t, ts.URL, sid, 13, "sim_hardware_manage", map[string]any{
+		"target":    "hub_usb",
+		"action":    "set",
+		"connected": true,
+	})
+	if isErr || hubConn["connected"] != true {
+		t.Fatalf("expected hub_usb set connected=true, got: %s", txt)
+	}
 }
 
 func toStrings(v any) []string {

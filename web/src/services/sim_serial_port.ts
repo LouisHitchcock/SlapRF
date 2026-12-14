@@ -245,12 +245,24 @@ function syncDiagStateToWasm(
   }
 }
 
+let suppressSimHubUsbNotifyDepth = 0;
+
+export async function withSuppressedSimHubUsbNotify<T>(fn: () => Promise<T>): Promise<T> {
+  suppressSimHubUsbNotifyDepth++;
+  try {
+    return await fn();
+  } finally {
+    suppressSimHubUsbNotifyDepth = Math.max(0, suppressSimHubUsbNotifyDepth - 1);
+  }
+}
+
 export async function notifySimHubUsbConnected(connected: boolean): Promise<void> {
-  if (window.slaprfWasm) {
+  if (suppressSimHubUsbNotifyDepth > 0) return;
+  if (capabilitiesSnapshot().demoMode && window.slaprfWasm) {
     window.slaprfWasm.setSimHubUsbConnected?.(connected);
     return;
   }
-  if (!capabilitiesSnapshot().portable) return;
+  if (!capabilitiesSnapshot().portable || capabilitiesSnapshot().demoMode) return;
   await fetch(resolveBackendUrl("/v1/sim/slaprf/hub-usb"), {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
@@ -259,12 +271,14 @@ export async function notifySimHubUsbConnected(connected: boolean): Promise<void
 }
 
 function flushSimHubHellosToPort(port: SimulatedSerialPort): void {
-  const hellos = window.slaprfWasm?.flushSimHubHellos?.();
-  if (hellos && hellos.byteLength > 0) {
-    port.emitHubStreamBytes(hellos);
+  if (capabilitiesSnapshot().demoMode) {
+    const hellos = window.slaprfWasm?.flushSimHubHellos?.();
+    if (hellos && hellos.byteLength > 0) {
+      port.emitHubStreamBytes(hellos);
+    }
     return;
   }
-  if (capabilitiesSnapshot().portable && !window.slaprfWasm) {
+  if (capabilitiesSnapshot().portable) {
     void fetch(resolveBackendUrl("/v1/sim/slaprf/usb-hellos"), { method: "GET" })
       .then((r) => (r.ok ? r.arrayBuffer() : null))
       .then((buf) => {

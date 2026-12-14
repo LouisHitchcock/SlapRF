@@ -1378,6 +1378,9 @@ func (m *Manager) handleHubBinaryFrame(slot *connSlot, frame []byte) {
 		if tdmaSlot == 1 {
 			slot.hubOwnFrames++
 			slot.hubLastDbm = dbm
+			if m.traits.SynthesizeLiveFromBinary {
+				synthLiveEvents = unwrapSingleSampleLocked(slot, frame)
+			}
 		}
 	}
 	synth := m.synthesizeHubStatusLocked(slot, nowMs)
@@ -1446,6 +1449,23 @@ func halfCodeToIntDbm(code byte) int {
 		v = 0
 	}
 	return v
+}
+
+func unwrapSingleSampleLocked(slot *connSlot, frame []byte) []map[string]any {
+	if len(frame) < ingest.SingleFrameLen {
+		return nil
+	}
+	var w [17]byte
+	w[0] = ingest.FrameMagic0
+	w[1] = ingest.FrameMagicWindow
+	w[2] = frame[2]
+	w[3] = 1
+	w[4] = frame[4]
+	w[5] = frame[5]
+	w[6] = frame[6]
+	w[7] = frame[3]
+	copy(w[8:16], frame[7:15])
+	return unwrapWindowSamplesLocked(slot, w[:], 1)
 }
 
 func unwrapWindowSamplesLocked(slot *connSlot, frame []byte, sampleCount int) []map[string]any {

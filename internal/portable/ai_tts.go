@@ -101,10 +101,8 @@ var (
 	edgeClockSkewMu   sync.RWMutex
 	edgeClockSkewSecs float64
 
-	warmEdgeMu      sync.Mutex
-	warmEdgeConn    *websocket.Conn
-	warmEdgeExpires time.Time
-	warmEdgeDialing bool
+	edgeWarmOnceMu  sync.Mutex
+	edgeTLSWarmedAt time.Time
 
 	edgeWSHTTPClient = &http.Client{
 		Transport: &http.Transport{
@@ -442,58 +440,26 @@ func writeEdgeSpeechConfig(ctx context.Context, conn *websocket.Conn) error {
 	return conn.Write(ctx, websocket.MessageText, []byte(cfgMsg))
 }
 
+// prewarmEdgeTTSSocketAsync pre-populates the DNS cache, TLS 1.3 session ticket cache, and server
+// clock-skew offset (`edgeClockSkewSecs`) without holding an idle unconfigured WebSocket open
+// (Bing silently blackholes WebSockets that do not send `Path:ssml` immediately after upgrade).
 func prewarmEdgeTTSSocketAsync() {
-	warmEdgeMu.Lock()
-	if warmEdgeDialing || (warmEdgeConn != nil && time.Now().Before(warmEdgeExpires)) {
-		warmEdgeMu.Unlock()
+	edgeWarmOnceMu.Lock()
+	if time.Since(edgeTLSWarmedAt) < 45*time.Second {
+		edgeWarmOnceMu.Unlock()
 		return
 	}
-	stale := warmEdgeConn
-	warmEdgeConn = nil
-	warmEdgeDialing = true
-	warmEdgeMu.Unlock()
-
-	if stale != nil {
-		_ = stale.CloseNow()
-	}
+	edgeTLSWarmedAt = time.Now()
+	edgeWarmOnceMu.Unlock()
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 4500*time.Millisecond)
+		ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
 		defer cancel()
-		// Only pre-dial the TLS + WebSocket handshake; do NOT send `Path:speech.config` yet,
-		// otherwise Bing closes the half-started turn after ~10s while the LLM is running tools!
 		conn, err := dialEdgeWebSocket(ctx)
-		if err == nil {
-			conn.SetReadLimit(4 << 20)
-		}
-
-		warmEdgeMu.Lock()
-		warmEdgeDialing = false
 		if err == nil && conn != nil {
-			if warmEdgeConn != nil {
-				_ = warmEdgeConn.CloseNow()
-			}
-			warmEdgeConn = conn
-			warmEdgeExpires = time.Now().Add(3200 * time.Millisecond)
+			_ = conn.Close(websocket.StatusNormalClosure, "")
 		}
-		warmEdgeMu.Unlock()
 	}()
-}
-
-func acquireWarmEdgeSocket() *websocket.Conn {
-	warmEdgeMu.Lock()
-	conn := warmEdgeConn
-	exp := warmEdgeExpires
-	warmEdgeConn = nil
-	warmEdgeMu.Unlock()
-
-	if conn != nil && time.Now().Before(exp) {
-		return conn
-	}
-	if conn != nil {
-		_ = conn.CloseNow()
-	}
-	return nil
 }
 
 func synthesizeOnEdgeConn(ctx context.Context, conn *websocket.Conn, text, voice string, alreadyConfigured bool) ([]byte, error) {
@@ -559,19 +525,6 @@ func synthesizeOnEdgeConn(ctx context.Context, conn *websocket.Conn, text, voice
 }
 
 func synthesizeEdgeWebSocketMP3(ctx context.Context, text, voice string) ([]byte, error) {
-	// 1. Fast path: try pre-warmed TLS+WebSocket connection with a tight sub-context
-	// so an idle socket never stalls synthesis before falling through to TLS-resumed fresh dial.
-	if warm := acquireWarmEdgeSocket(); warm != nil {
-		prewarmEdgeTTSSocketAsync()
-		warmCtx, warmCancel := context.WithTimeout(ctx, 1800*time.Millisecond)
-		mp3, err := synthesizeOnEdgeConn(warmCtx, warm, text, voice, false)
-		warmCancel()
-		if err == nil {
-			return mp3, nil
-		}
-	}
-
-	// 2. Fresh HTTP/1.1 TLS-resumed socket path (bounded to 4s so offline/blocked networks fail over rapidly).
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -581,7 +534,9 @@ func synthesizeEdgeWebSocketMP3(ctx context.Context, text, voice string) ([]byte
 	if err != nil {
 		return nil, err
 	}
-	prewarmEdgeTTSSocketAsync()
+	edgeWarmOnceMu.Lock()
+	edgeTLSWarmedAt = time.Now()
+	edgeWarmOnceMu.Unlock()
 	return synthesizeOnEdgeConn(dialCtx, conn, text, voice, false)
 }
 

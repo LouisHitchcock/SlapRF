@@ -337,6 +337,10 @@ export class PracticeView extends Component {
               : undefined
           ),
         showCheckboxes: () => this.mobilePracticeTab === "signals",
+        filterPilot: (pilot) => {
+          if (this.mobilePracticeTab !== "signals") return true;
+          return this.getPracticeSignalsCandidates().some((c) => c.slotIndex === pilot.slotIndex);
+        },
         isSlotChecked: (slot) => {
           const sel = this.resolvePracticeSignalsSelectedSlots();
           return sel.length === 0 || sel.includes(slot);
@@ -472,10 +476,12 @@ export class PracticeView extends Component {
           if (this.store.liveFocus !== null) {
             this.trendsExplicitAll = false;
             this.lastFocusedPracticePilotSlot = this.store.liveFocus;
-            this.practiceSignalsInitialized = true;
-            this.practiceSignalsSelectedSlots.clear();
-            this.practiceSignalsSelectedSlots.add(this.store.liveFocus);
-            this.practiceSignalsChart?.setPilotSlotOverride(this.store.liveFocus);
+            if (this.getPracticeSignalsCandidates().some((c) => c.slotIndex === this.store.liveFocus)) {
+              this.practiceSignalsInitialized = true;
+              this.practiceSignalsSelectedSlots.clear();
+              this.practiceSignalsSelectedSlots.add(this.store.liveFocus);
+              this.practiceSignalsChart?.setPilotSlotOverride(this.store.liveFocus);
+            }
           }
         }
         if (!this.isViewActive) return;
@@ -771,9 +777,16 @@ export class PracticeView extends Component {
   }
 
   private ensureSinglePilotFocusForMobileTab(tab: MobilePracticeTab): void {
+    const sigSlotSet =
+      tab === "signals"
+        ? new Set(this.getPracticeSignalsCandidates().map((c) => c.slotIndex))
+        : null;
     if (this.store.liveFocus !== null) {
       this.lastFocusedPracticePilotSlot = this.store.liveFocus;
-      if (!this.practiceSignalsInitialized || this.practiceSignalsSelectedSlots.size === 1) {
+      if (
+        (sigSlotSet ? sigSlotSet.has(this.store.liveFocus) : true) &&
+        (!this.practiceSignalsInitialized || this.practiceSignalsSelectedSlots.size === 1)
+      ) {
         this.practiceSignalsInitialized = true;
         this.practiceSignalsSelectedSlots.clear();
         this.practiceSignalsSelectedSlots.add(this.store.liveFocus);
@@ -794,7 +807,9 @@ export class PracticeView extends Component {
     ) {
       return;
     }
-    const enabled = this.workspaceStore.enabledPilots;
+    const enabled = sigSlotSet
+      ? this.workspaceStore.enabledPilots.filter((p) => sigSlotSet.has(p.slotIndex))
+      : this.workspaceStore.enabledPilots;
     if (enabled.length === 0) return;
     const cur = this.store.liveFocus;
     if (cur === null || !enabled.some((p) => p.slotIndex === cur)) {
@@ -828,7 +843,7 @@ export class PracticeView extends Component {
       this.lastSyncedLiveFocus = preferred;
       this.store.setLiveFocus(preferred);
     }
-    if (this.store.liveFocus !== null) {
+    if (this.store.liveFocus !== null && enabled.some((p) => p.slotIndex === this.store.liveFocus)) {
       this.lastFocusedPracticePilotSlot = this.store.liveFocus;
       if (tab !== "signals" || !this.practiceSignalsInitialized || this.practiceSignalsSelectedSlots.size === 1) {
         this.practiceSignalsInitialized = true;
@@ -858,7 +873,10 @@ export class PracticeView extends Component {
     if (nextTab === "overview") {
       if (this.store.liveFocus !== null) {
         this.lastFocusedPracticePilotSlot = this.store.liveFocus;
-        if (!this.practiceSignalsInitialized || this.practiceSignalsSelectedSlots.size === 1) {
+        if (
+          this.getPracticeSignalsCandidates().some((c) => c.slotIndex === this.store.liveFocus) &&
+          (!this.practiceSignalsInitialized || this.practiceSignalsSelectedSlots.size === 1)
+        ) {
           this.practiceSignalsInitialized = true;
           this.practiceSignalsSelectedSlots.clear();
           this.practiceSignalsSelectedSlots.add(this.store.liveFocus);
@@ -3836,20 +3854,24 @@ export class PracticeView extends Component {
     }> = [];
     const seen = new Set<number>();
     const sess = this.store.selectedPracticeSession;
-    for (const sp of sess?.pilots ?? []) {
-      if (sp.slotIndex > 0 && !seen.has(sp.slotIndex)) {
-        seen.add(sp.slotIndex);
-        const gp = this.store.pilot(sp.slotIndex);
-        candidates.push({
-          slotIndex: sp.slotIndex,
-          callsign: sp.callsign || gp?.callsign || `Pilot ${sp.slotIndex}`,
-          color: sp.color || gp?.color || "#38bdf8",
-          channelLabel: formatBandChannelShort(sp.band ?? gp?.band, sp.channel || gp?.channel || 0),
-        });
+    if (sess) {
+      for (const sp of sess.pilots ?? []) {
+        const ch = sp.channel ?? 0;
+        if (sp.slotIndex > 0 && ch > 0 && !seen.has(sp.slotIndex)) {
+          seen.add(sp.slotIndex);
+          const gp = this.store.pilot(sp.slotIndex);
+          candidates.push({
+            slotIndex: sp.slotIndex,
+            callsign: sp.callsign || gp?.callsign || `Pilot ${sp.slotIndex}`,
+            color: sp.color || gp?.color || "#38bdf8",
+            channelLabel: formatBandChannelShort(sp.band ?? gp?.band, ch),
+          });
+        }
       }
+      return candidates;
     }
     for (const gp of this.store.enabledPilots) {
-      if (gp.slotIndex > 0 && !seen.has(gp.slotIndex)) {
+      if (gp.slotIndex > 0 && gp.enabled && gp.channel > 0 && !seen.has(gp.slotIndex)) {
         seen.add(gp.slotIndex);
         candidates.push({
           slotIndex: gp.slotIndex,
@@ -3866,12 +3888,13 @@ export class PracticeView extends Component {
     candidates = this.getPracticeSignalsCandidates()
   ): number[] {
     if (candidates.length === 0) return [];
+    const hadExplicitSelection = this.practiceSignalsSelectedSlots.size > 0;
     for (const s of Array.from(this.practiceSignalsSelectedSlots)) {
       if (!candidates.some((c) => c.slotIndex === s)) {
         this.practiceSignalsSelectedSlots.delete(s);
       }
     }
-    if (!this.practiceSignalsInitialized) {
+    if (!this.practiceSignalsInitialized || (hadExplicitSelection && this.practiceSignalsSelectedSlots.size === 0)) {
       this.practiceSignalsInitialized = true;
       const focusSlot = this.store.liveFocus;
       const initSlot =
@@ -3978,7 +4001,11 @@ export class PracticeView extends Component {
     const candidates = this.getPracticeSignalsCandidates();
     if (candidates.length === 0) {
       this.disposePracticeSignalsChart();
-      host.innerHTML = `<div class="rc-panel-body is-signals-body"><div class="note" style="padding:12px 4px">No pilots in this practice session yet.</div></div>`;
+      const hasSessionPilots = (this.store.selectedPracticeSession?.pilots?.length ?? 0) > 0;
+      const emptyNote = hasSessionPilots
+        ? "No active pilots enabled on the track."
+        : "No pilots in this practice session yet.";
+      host.innerHTML = `<div class="rc-panel-body is-signals-body"><div class="note" style="padding:12px 4px">${emptyNote}</div></div>`;
       return;
     }
     const selectedSlots = this.resolvePracticeSignalsSelectedSlots(candidates);

@@ -4,6 +4,7 @@ import { icons } from "../core/icons";
 import { formatBandChannelShort } from "../core/vtx_channels";
 import { practiceStats } from "../state/analysis";
 import { AppStore } from "../state/store";
+import { PilotSlot } from "../types/models";
 
 const IDLE_REFRESH_MS = 5000;
 
@@ -19,6 +20,8 @@ export interface PilotPickerOptions {
   showCheckboxes?: () => boolean;
   isSlotChecked?: (slotIndex: number) => boolean;
   onToggleCheck?: (slotIndex: number) => void;
+  /** Optional filter predicate (e.g. hiding disabled/unassigned pilots on Signals). */
+  filterPilot?: (pilot: PilotSlot) => boolean;
 }
 
 /** Row of pilot chips. Used by the live view (with "All") and pilot analysis. */
@@ -41,6 +44,7 @@ export class PilotPicker extends Component {
       showCheckboxes: opts?.showCheckboxes,
       isSlotChecked: opts?.isSlotChecked,
       onToggleCheck: opts?.onToggleCheck,
+      filterPilot: opts?.filterPilot,
     };
     el.classList.add("pilot-picker-shell");
     el.innerHTML = `
@@ -262,7 +266,8 @@ export class PilotPicker extends Component {
 
   private render(): void {
     const selected = this.opts.value();
-    const enabled = this.store.enabledPilots;
+    const rawEnabled = this.store.enabledPilots;
+    const enabled = this.opts.filterPilot ? rawEnabled.filter(this.opts.filterPilot) : rawEnabled;
     const withChecks = Boolean(this.opts.showCheckboxes?.());
     const checkedSlots = withChecks
       ? enabled.filter((p) => Boolean(this.opts.isSlotChecked?.(p.slotIndex))).map((p) => p.slotIndex)

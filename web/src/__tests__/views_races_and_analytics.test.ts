@@ -4480,4 +4480,109 @@ describe("PracticeView — AI Training, Pack Loop & Fast Pack Triage", () => {
       view.destroy();
     }
   });
+
+  it("hides disabled track pilots (unassigned channel=0 or toggled off with historical laps) from Signals pills", async () => {
+    location.hash = "#/practice/session-1";
+    const p1 = makePilot(1, { callsign: "Din", enabled: true, band: 1, channel: 1, frequencyMhz: 5658, color: "#ef4444" });
+    const p2 = makePilot(2, { callsign: "Morbid", enabled: true, band: 1, channel: 2, frequencyMhz: 5695, color: "#3b82f6" });
+    const p3 = makePilot(3, { callsign: "Ramon", enabled: false, band: 1, channel: 0, frequencyMhz: 0, color: "#10b981" });
+    const p4 = makePilot(4, { callsign: "OneEye", enabled: false, band: 1, channel: 3, frequencyMhz: 5732, color: "#f59e0b" });
+    const g1 = makeGate(1, { name: "H1", timerLabel: "H1", role: "START_FINISH" });
+
+    const sess = makePracticeSession("session-468605-3", {
+      name: "Session 1",
+      active: true,
+      pilots: [
+        { slotIndex: 1, callsign: "Din", color: "#ef4444", band: 1, channel: 1, frequencyMhz: 5658 },
+        { slotIndex: 2, callsign: "Morbid", color: "#3b82f6", band: 1, channel: 2, frequencyMhz: 5695 },
+        { slotIndex: 3, callsign: "Ramon", color: "#10b981", band: 1, channel: 0, frequencyMhz: 0 },
+      ],
+      trackInitialized: true,
+      trackSnapshot: [g1],
+      laps: [
+        makeLap(1, 1, 12.4, { callsign: "Din" }),
+        makeLap(2, 4, 11.8, { callsign: "OneEye" }),
+      ],
+      crossings: [
+        makeCrossing(1, 1, 1, { callsign: "Din", frequencyMhz: 5658 }),
+        makeCrossing(2, 1, 3, { callsign: "Ramon", frequencyMhz: 5695 }),
+        makeCrossing(3, 1, 4, { callsign: "OneEye", frequencyMhz: 5732 }),
+      ],
+    });
+
+    const store = makeStore();
+    store.hydrate({
+      ...storeSnapshotFrom(store),
+      pilots: [p1, p2, p3, p4],
+      gates: [g1],
+      laps: sess.laps,
+      crossings: sess.crossings,
+      practiceState: {
+        initialized: true,
+        activeSessionId: "session-468605-3",
+        selectedSessionId: "session-468605-3",
+        sessions: [sess],
+      },
+    });
+
+    const { api } = makeMockApiClient(store);
+    const root = mountHtml('<div id="prac-sig-disabled-host" style="width:1360px;height:820px"></div>');
+    const host = root.querySelector<HTMLElement>("#prac-sig-disabled-host")!;
+    const view = new PracticeView(host, store, api);
+    try {
+      await flushMicrotasks();
+      host.querySelector<HTMLButtonElement>('[data-practice-mobile-tab="signals"]')!.click();
+      await flushMicrotasks();
+
+      const sigHost = host.querySelector<HTMLElement>('[data-slot="mobile-signals"]')!;
+      const sigPillSlots = Array.from(
+        sigHost.querySelectorAll<HTMLButtonElement>("[data-practice-sig-pilot]")
+      ).map((b) => b.dataset.practiceSigPilot);
+      expect(sigPillSlots).toEqual(["all", "1", "2"]);
+      expect(sigHost.querySelector('[data-practice-sig-pilot="all"] .mono.note')?.textContent?.trim()).toBe("2");
+
+      // Mobile PilotPicker on Signals tab also excludes disabled slots 3 and 4
+      const pickerHost = host.querySelector<HTMLElement>('[data-slot="picker"]')!;
+      const mobilePickerSlots = Array.from(
+        pickerHost.querySelectorAll<HTMLButtonElement>("button[data-pilot]")
+      ).map((b) => b.dataset.pilot);
+      expect(mobilePickerSlots).toEqual(["all", "1", "2"]);
+
+      // Select Morbid (slot 2), then disable Morbid on the track (channel=0) -> pill 2 disappears and selection falls back to Din (slot 1)
+      sigHost.querySelector<HTMLButtonElement>('[data-practice-sig-pilot="2"]')!.click();
+      await flushMicrotasks();
+      const updatedSess = {
+        ...sess,
+        pilots: [
+          { slotIndex: 1, callsign: "Din", color: "#ef4444", band: 1, channel: 1, frequencyMhz: 5658 },
+          { slotIndex: 2, callsign: "Morbid", color: "#3b82f6", band: 1, channel: 0, frequencyMhz: 0 },
+          { slotIndex: 3, callsign: "Ramon", color: "#10b981", band: 1, channel: 0, frequencyMhz: 0 },
+        ],
+      };
+      store.hydrate({
+        ...storeSnapshotFrom(store),
+        pilots: [p1, { ...p2, enabled: false, channel: 0, frequencyMhz: 0 }, p3, p4],
+        gates: [g1],
+        laps: sess.laps,
+        crossings: sess.crossings,
+        practiceState: {
+          initialized: true,
+          activeSessionId: "session-468605-3",
+          selectedSessionId: "session-468605-3",
+          sessions: [updatedSess],
+        },
+      });
+      await flushMicrotasks();
+
+      const afterSlots = Array.from(
+        sigHost.querySelectorAll<HTMLButtonElement>("[data-practice-sig-pilot]")
+      ).map((b) => b.dataset.practiceSigPilot);
+      expect(afterSlots).toEqual(["all", "1"]);
+      expect(
+        sigHost.querySelector<HTMLButtonElement>('[data-practice-sig-pilot="1"]')?.classList.contains("is-active")
+      ).toBe(true);
+    } finally {
+      view.destroy();
+    }
+  });
 });

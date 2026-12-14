@@ -2389,7 +2389,7 @@ export class RacesView extends Component {
 
     if (heat) {
       for (const s of heat.seats) {
-        if (s.pilotSlotIndex > 0 && !seen.has(s.pilotSlotIndex)) {
+        if (s.pilotSlotIndex > 0 && s.channel > 0 && !seen.has(s.pilotSlotIndex)) {
           seen.add(s.pilotSlotIndex);
           candidates.push({
             slotIndex: s.pilotSlotIndex,
@@ -2420,30 +2420,35 @@ export class RacesView extends Component {
       ) {
         const sp = this.store.pilot(rp.slotIndex);
         if (sp) {
-          seen.add(rp.slotIndex);
           const seatCh = seatChannelBySlot.get(rp.slotIndex);
-          candidates.push({
-            slotIndex: rp.slotIndex,
-            callsign: rp.callsign || sp.callsign,
-            color: rp.color || sp.color || "#38bdf8",
-            channelLabel: formatBandChannelShort(
-              rp.band ?? seatCh?.band ?? sp.band,
-              rp.channel || seatCh?.channel || sp.channel
-            ),
-          });
+          const effChannel = rp.channel || seatCh?.channel || (sp.enabled ? sp.channel : 0);
+          if (effChannel > 0) {
+            seen.add(rp.slotIndex);
+            candidates.push({
+              slotIndex: rp.slotIndex,
+              callsign: rp.callsign || sp.callsign,
+              color: rp.color || sp.color || "#38bdf8",
+              channelLabel: formatBandChannelShort(
+                rp.band ?? seatCh?.band ?? sp.band,
+                effChannel
+              ),
+            });
+          }
         }
       }
     }
 
-    for (const sp of this.store.pilots) {
-      if (sp.enabled && sp.slotIndex > 0 && !seen.has(sp.slotIndex)) {
-        seen.add(sp.slotIndex);
-        candidates.push({
-          slotIndex: sp.slotIndex,
-          callsign: sp.callsign,
-          color: sp.color || "#38bdf8",
-          channelLabel: formatBandChannelShort(sp.band, sp.channel),
-        });
+    if (!heat && (race.roster?.length ?? 0) === 0) {
+      for (const sp of this.store.pilots) {
+        if (sp.enabled && sp.channel > 0 && sp.slotIndex > 0 && !seen.has(sp.slotIndex)) {
+          seen.add(sp.slotIndex);
+          candidates.push({
+            slotIndex: sp.slotIndex,
+            callsign: sp.callsign,
+            color: sp.color || "#38bdf8",
+            channelLabel: formatBandChannelShort(sp.band, sp.channel),
+          });
+        }
       }
     }
 
